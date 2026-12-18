@@ -69,7 +69,7 @@ enum Cmd {
         #[arg(long)]
         show_email: bool,
     },
-    /// Start the agent in a home signed in to this account.
+    /// Start the agent as an account (in a home signed in to it), or in a given home.
     Run {
         account: String,
         /// Arguments passed to the agent.
@@ -165,6 +165,8 @@ enum HomesCmd {
     Ignore { homes: Vec<String> },
     /// Follow a directory the user names.
     Add { path: PathBuf },
+    /// Sign in (or switch account) in a home, through the agent's own login.
+    Login { home: String },
     /// Who a home has been signed in as over time.
     History {
         home: String,
@@ -568,6 +570,7 @@ fn homes_cmd(cmd: HomesCmd) -> Result<u8> {
             let r = sync(&reg, &Host::new(), &store, LimitMode::Cached, false)?;
             r.errors.iter().for_each(|e| eprintln!("fleet: {e}"));
         }
+        HomesCmd::Login { home } => return home_login(&store, &home),
         HomesCmd::History {
             home,
             json,
@@ -583,6 +586,64 @@ fn homes_cmd(cmd: HomesCmd) -> Result<u8> {
         }
     }
     Ok(0)
+}
+
+/// Run the agent's own login in a followed home, then report who is signed in.
+/// Fleet keeps the old login in the home's history, so nothing is lost by switching.
+fn home_login(store: &Store, home: &str) -> Result<u8> {
+    let h = store.resolve_home(home)?;
+    if h.status != HomeStatus::Followed {
+        bail!(
+            "{} is not followed; follow it first: fleet homes adopt {}",
+            h.label,
+            h.label
+        );
+    }
+    let labels = store.labels()?;
+    let before = store.current_login(&h.id)?.and_then(|l| l.account);
+    let running = store
+        .sessions(true, false)?
+        .iter()
+        .filter(|s| s.session.home_id == h.id)
+        .count();
+    println!(
+        "Signing in at {} ({}). The login is the agent's own: Fleet never sees your password or token.",
+        h.label,
+        h.path.display()
+    );
+    if let Some(a) = &before {
+        println!(
+            "Signed in now as {}. Fleet keeps that in this home's history.",
+            account_name(a, &labels)
+        );
+    }
+    if running > 0 {
+        println!(
+            "{running} session(s) are running in this home; they may switch to the new login."
+        );
+    }
+    let reg = registry(store, &[]);
+    let adapter = reg
+        .get(&h.agent)
+        .cloned()
+        .context("no adapter for that home's agent")?;
+    let code = run_spec(&adapter.login_command(&h.to_home()))?;
+    if code != 0 {
+        eprintln!("fleet: the login exited with status {code}");
+    }
+    run_sync(store, LimitMode::Cached, false)?;
+    match store.current_login(&h.id)?.and_then(|l| l.account) {
+        Some(a) if Some(&a) == before.as_ref() => {
+            println!("Still signed in as {}.", account_name(&a, &labels))
+        }
+        Some(a) => println!(
+            "Signed in as {}. Name it with: fleet accounts label {} <name>",
+            account_name(&a, &labels),
+            a
+        ),
+        None => println!("Not signed in."),
+    }
+    Ok(exit_code(code))
 }
 
 fn run(cmd: Cmd) -> Result<u8> {
@@ -654,8 +715,11 @@ fn run(cmd: Cmd) -> Result<u8> {
         Cmd::Run { account, args } => {
             let st = Store::open_default()?;
             run_sync(&st, LimitMode::Cached, false)?;
-            let key = st.resolve_account(&account)?;
-            let home = home_for_account(&st, &key)?;
+            // A followed home runs right there; otherwise it names an account.
+            let home = match st.resolve_home(&account) {
+                Ok(h) if h.status == HomeStatus::Followed => h,
+                _ => home_for_account(&st, &st.resolve_account(&account)?)?,
+            };
             let reg = registry(&st, &[]);
             let adapter = reg
                 .get(&home.agent)

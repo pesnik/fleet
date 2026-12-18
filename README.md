@@ -39,6 +39,8 @@ fleet account add personal           # new home + Claude Code's own login; Fleet
 fleet run work -- --model sonnet     # start claude signed in as "work"
 fleet continue <session> --as personal   # resume a conversation under another account or in another home (asks first)
 
+fleet run ess                        # start Claude Code in a home (or as an account)
+fleet homes login ess                # sign in or switch account in a home (the agent's own login)
 fleet sessions --waiting             # sessions waiting on you
 fleet sessions --recent              # recent conversations, running or ended, with titles and ids to continue
 fleet usage --since 7d --by account  # or home | project | model | day | session | provider

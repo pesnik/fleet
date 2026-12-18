@@ -24,6 +24,7 @@ header .sp{flex:1}
 button{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:7px;padding:4px 9px;cursor:pointer}
 button:hover{border-color:var(--mut)}
 button.pri{background:var(--acc);border-color:var(--acc);color:#fff}
+button.small{font-size:11.5px;padding:2px 7px}
 button.ghost{background:none;border-color:transparent;padding:3px 6px;color:var(--mut)}
 button.ghost:hover{color:var(--fg);border-color:var(--line)}
 button:disabled{opacity:.5;cursor:default}
@@ -87,7 +88,7 @@ footer{display:flex;align-items:center;gap:8px;padding:7px 12px;border-top:1px s
   <footer><span id="foot"></span><span class="sp" style="flex:1"></span><button class="ghost" id="quit">Quit</button></footer>
 </div>
 <script>
-const S={tab:'accounts',status:null,sessions:null,recent:null,sview:'running',homes:null,usage:{},range:'7d',busy:{},err:{},edit:null};
+const S={tab:'accounts',hist:{},confirm:null,status:null,sessions:null,recent:null,sview:'running',homes:null,usage:{},range:'7d',busy:{},err:{},edit:null};
 let seq=0;const pend={};
 function call(cmd,args={}){return new Promise(res=>{const id=++seq;pend[id]=res;window.ipc.postMessage(JSON.stringify({id,cmd,args}))})}
 window.fleet={recv(id,r){const f=pend[id];delete pend[id];f&&f(r)},
@@ -246,20 +247,46 @@ function vUsage(){
   return h;
 }
 
+function homeActions(x,cur){
+  const id=esc(x.id),sure=S.confirm===x.id;
+  let h=`<div class="row" style="margin-top:7px;gap:4px;flex-wrap:wrap">`+
+    `<button class="ghost small" data-act="login" data-h="${id}" title="Runs Claude Code's own login in this folder">${cur?'Switch account':'Sign in'}</button>`+
+    `<button class="ghost small" data-act="history" data-h="${id}">${S.hist[x.id]?'Hide history':'History'}</button>`+
+    `<button class="ghost small" data-act="reveal" data-h="${id}">Show in Finder</button>`+
+    `<span style="flex:1"></span>`+
+    (sure?`<span class="small mut">Stop reading this folder?</span><button class="ghost small" data-act="nocancel">Cancel</button><button class="small" style="color:var(--bad)" data-act="unfollow" data-h="${id}">Unfollow</button>`
+         :`<button class="ghost small" data-act="askunfollow" data-h="${id}">Unfollow</button>`)+`</div>`;
+  const hist=S.hist[x.id];
+  if(hist){
+    h+=`<div style="margin-top:6px;border-top:1px solid var(--line);padding-top:6px">`;
+    if(hist==='loading')h+=`<span class="spin"></span>`;
+    else if(!hist.length)h+=`<div class="small mut">No logins recorded yet.</div>`;
+    else for(const l of [...hist].reverse()){
+      const who=l.account?(accountName(l.account)||l.account_label||l.account):'signed out';
+      h+=`<div class="row small" style="padding:2px 0"><span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(who)}${l.plan?` <span class="mut">· ${esc(l.plan)}</span>`:''}</span><span class="mut" style="white-space:nowrap">${l.first_seen?new Date(l.first_seen).toLocaleString([], {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}):''} → ${l.last_seen?ago(l.last_seen):'now'}</span></div>`;
+    }
+    h+=`</div>`;
+  }
+  return h;
+}
+
 function vHomes(){
   if(!S.homes)return S.err.homes?`<div class="err">${esc(S.err.homes)}</div>`:`<div class="empty"><span class="spin"></span></div>`;
   const order={proposed:0,followed:1,ignored:2};
   const list=[...S.homes].sort((a,b)=>(order[a.status]??3)-(order[b.status]??3)||a.label.localeCompare(b.label));
   const prop=list.filter(h=>h.status==='proposed').length;
-  let h=`<div class="row" style="margin-bottom:8px"><div class="small mut" style="flex:1">Folders where Claude Code keeps its login and history. Fleet reads only the ones you follow.</div>${prop?'<button class="pri" data-act="adoptall">Follow all</button>':''}</div>`;
+  let h=S.err.homes?`<div class="err">${esc(S.err.homes)}</div>`:'';
+  h+=`<div class="row" style="margin-bottom:8px"><div class="small mut" style="flex:1">Folders where Claude Code keeps its login and history. Fleet reads only the ones you follow.</div>${prop?'<button class="pri" data-act="adoptall">Follow all</button>':''}</div>`;
   for(const x of list){
     const cur=x.current?.account?(accountName(x.current.account)||x.current.account_name):null;
     h+=`<div class="card" style="padding:9px 12px"><div class="row"><div class="name">${esc(x.label)}</div><span class="chip">${esc(x.status)}</span><span style="flex:1"></span>`+
       (x.status==='proposed'?`<button class="ghost" data-act="ignore" data-h="${esc(x.id)}">Ignore</button><button class="pri" data-act="adopt" data-h="${esc(x.id)}">Follow</button>`:'')+
       (x.status==='ignored'?`<button class="ghost" data-act="adopt" data-h="${esc(x.id)}">Follow</button>`:'')+
+      (x.status==='followed'?`<button data-act="openhome" data-h="${esc(x.id)}" title="Start Claude Code in this folder">Open</button>`:'')+
       `</div><div class="small mut" style="margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(x.path)}">${esc(x.path)}</div>`+
       `<div class="small" style="margin-top:3px">${cur?'Signed in as <b>'+esc(cur)+'</b>':'<span class="mut">Not signed in</span>'}`+
-      (x.accounts_seen?.length>1?` <span class="mut">· ${x.accounts_seen.length} accounts over time</span>`:'')+`</div></div>`;
+      (x.accounts_seen?.length>1?` <span class="mut">· ${x.accounts_seen.length} accounts over time</span>`:'')+`</div>`+
+      (x.status==='followed'?homeActions(x,cur):'')+`</div>`;
   }
   return h;
 }
@@ -289,6 +316,11 @@ document.addEventListener('click',async e=>{
   if(act==='label'){S.edit=b.dataset.a;render()}
   else if(act==='savelabel')saveLabel(b.dataset.a);
   else if(act==='run'){const r=await call('run',{account:b.dataset.a});if(!r.ok){S.err.status=r.error;render()}}
+  else if(act==='openhome'||act==='login'||act==='reveal'){const r=await call(act,{home:b.dataset.h});if(!r.ok){S.err.homes=r.error;render()}}
+  else if(act==='history'){const k=b.dataset.h;if(S.hist[k]){delete S.hist[k];render();return}S.hist[k]='loading';render();const r=await call('history',{home:k});S.hist[k]=r.ok?r.data:[];if(!r.ok)S.err.homes=r.error;render()}
+  else if(act==='askunfollow'){S.confirm=b.dataset.h;render()}
+  else if(act==='nocancel'){S.confirm=null;render()}
+  else if(act==='unfollow'){S.confirm=null;const r=await call('ignore',{home:b.dataset.h});if(!r.ok)S.err.homes=r.error;load('homes');load('status')}
   else if(act==='adopt'||act==='ignore'||act==='adoptall'){b.disabled=true;const r=await call(act,{home:b.dataset.h});if(!r.ok)S.err.homes=r.error;load('homes');load('status')}
 });
 document.addEventListener('change',async e=>{
@@ -297,6 +329,7 @@ document.addEventListener('change',async e=>{
   if(!r.ok){S.err.sessions=r.error;render()}else sel.value='';
 });
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!S.edit)call('hide')});
+if(window.__fleetStartTab&&window.__fleetStartTab!=='accounts')fleet.tab(window.__fleetStartTab);
 render();loadAll();
 </script>
 </body>

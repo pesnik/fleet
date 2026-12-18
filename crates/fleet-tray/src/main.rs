@@ -80,6 +80,12 @@ fn command_for(cmd: &str, args: &Value) -> Result<Vec<String>, String> {
         "adopt" => vec!["homes".into(), "adopt".into(), need("home")?],
         "ignore" => vec!["homes".into(), "ignore".into(), need("home")?],
         "adoptall" => v(&["homes", "adopt", "--all"]),
+        "history" => vec![
+            "homes".into(),
+            "history".into(),
+            need("home")?,
+            "--json".into(),
+        ],
         "label" => vec![
             "accounts".into(),
             "label".into(),
@@ -113,19 +119,19 @@ fn run_fleet(argv: &[String]) -> Value {
 /// Open a terminal running `fleet <args>`, for commands that need one: `run`,
 /// and `continue`, which shows its plan and asks before it starts.
 fn open_in_terminal(args: &[&str]) -> Value {
+    // Values come from the panel: no flags (only the fixed `--as`), no control
+    // characters; each is single-quoted for the shell, so paths with spaces work.
     let safe = |a: &str| {
-        a == "--as"
-            || (!a.is_empty()
-                && !a.starts_with('-')
-                && a.chars()
-                    .all(|c| c.is_ascii_alphanumeric() || ":/._-".contains(c)))
+        a == "--as" || (!a.is_empty() && !a.starts_with('-') && !a.chars().any(char::is_control))
     };
     if !args.iter().all(|a| safe(a)) {
         return json!({"ok": false, "error": "unexpected name"});
     }
-    let mut line = format!("'{}'", fleet_bin().display());
+    let quote = |a: &str| format!("'{}'", a.replace('\'', "'\\''"));
+    let mut line = quote(&fleet_bin().display().to_string());
     for a in args {
-        line.push_str(&format!(" '{a}'"));
+        line.push(' ');
+        line.push_str(&quote(a));
     }
     #[cfg(target_os = "macos")]
     let r = Command::new("osascript")
@@ -146,6 +152,31 @@ fn open_in_terminal(args: &[&str]) -> Value {
     match r {
         Ok(s) if s.success() => json!({"ok": true}),
         Ok(_) => json!({"ok": false, "error": "could not open a terminal"}),
+        Err(e) => json!({"ok": false, "error": e.to_string()}),
+    }
+}
+
+/// Show a followed home's folder in the file manager. The path comes from
+/// fleet's own list of homes, never from the panel.
+fn reveal(home_id: &str) -> Value {
+    let homes = run_fleet(&["homes".into(), "--json".into()]);
+    let path = homes["data"].as_array().and_then(|hs| {
+        hs.iter()
+            .find(|h| h["id"].as_str() == Some(home_id))
+            .and_then(|h| h["path"].as_str().map(str::to_string))
+    });
+    let Some(path) = path else {
+        return json!({"ok": false, "error": "unknown home"});
+    };
+    let opener = if cfg!(target_os = "macos") {
+        "open"
+    } else if cfg!(windows) {
+        "explorer"
+    } else {
+        "xdg-open"
+    };
+    match Command::new(opener).arg(&path).status() {
+        Ok(_) => json!({"ok": true}),
         Err(e) => json!({"ok": false, "error": e.to_string()}),
     }
 }
@@ -248,7 +279,14 @@ fn main() {
         .build(&event_loop)
         .expect("window");
     let ipc_proxy = Mutex::new(proxy.clone());
+    // Test mode (`FLEET_TRAY_OPEN=<tab>`): open on that tab and stay open without focus.
+    let test_tab = std::env::var("FLEET_TRAY_OPEN").ok();
+    let start_tab = test_tab
+        .as_deref()
+        .filter(|t| ["accounts", "sessions", "recent", "usage", "homes"].contains(t))
+        .unwrap_or("accounts");
     let webview = WebViewBuilder::new()
+        .with_initialization_script(format!("window.__fleetStartTab='{start_tab}';"))
         .with_html(HTML)
         .with_ipc_handler(move |req| {
             if let Ok(p) = ipc_proxy.lock() {
@@ -279,7 +317,7 @@ fn main() {
                     .build()
                     .ok();
                 spawn(&proxy, 0, || run_fleet(&["status".into(), "--json".into()]));
-                // `FLEET_TRAY_OPEN=1` opens the panel at start (for screenshots and testing).
+                // Test mode opens the panel at start (for screenshots and testing).
                 if std::env::var_os("FLEET_TRAY_OPEN").is_some() {
                     let r = tray
                         .as_ref()
@@ -289,11 +327,6 @@ fn main() {
                             size: tao::dpi::PhysicalSize::new(40, 48),
                         });
                     show_at(&window, &webview, r);
-                    if let Ok(t) = std::env::var("FLEET_TRAY_OPEN") {
-                        if ["accounts", "sessions", "recent", "usage", "homes"].contains(&t.as_str()) {
-                            let _ = webview.evaluate_script(&format!("fleet.tab('{t}')"));
-                        }
-                    }
                 }
             }
             Event::UserEvent(UserEvent::Tick) => {
@@ -344,6 +377,26 @@ fn main() {
                             || json!({"ok": false, "error": "missing account"}),
                         ),
                     },
+                    "openhome" | "login" => match arg(&args, "home") {
+                        Some(h) => {
+                            window.set_visible(false);
+                            let argv: Vec<&str> = if cmd == "login" {
+                                vec!["homes", "login"]
+                            } else {
+                                vec!["run"]
+                            };
+                            spawn(&proxy, id, move || {
+                                let mut a = argv;
+                                a.push(&h);
+                                open_in_terminal(&a)
+                            });
+                        }
+                        None => spawn(&proxy, id, || json!({"ok": false, "error": "missing home"})),
+                    },
+                    "reveal" => match arg(&args, "home") {
+                        Some(h) => spawn(&proxy, id, move || reveal(&h)),
+                        None => spawn(&proxy, id, || json!({"ok": false, "error": "missing home"})),
+                    },
                     "continue" => match (arg(&args, "session"), arg(&args, "home")) {
                         (Some(sid), Some(h)) => {
                             window.set_visible(false);
@@ -382,7 +435,7 @@ fn main() {
             Event::WindowEvent {
                 event: WindowEvent::Focused(false),
                 ..
-            } => window.set_visible(false),
+            } if test_tab.is_none() => window.set_visible(false),
             _ => {}
         }
     });
@@ -403,7 +456,7 @@ mod tests {
 
     #[test]
     fn terminal_refuses_odd_names() {
-        assert_eq!(open_in_terminal(&["run", "a'b"])["ok"], false);
+        assert_eq!(open_in_terminal(&["run", "a\nb"])["ok"], false);
         assert_eq!(open_in_terminal(&["run", "--danger"])["ok"], false);
     }
 
