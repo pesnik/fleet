@@ -1,10 +1,19 @@
 # Fleet (working name)
 
-A local-first, open-source hub for coding-agent usage. It shows the usage limits, live sessions and token use of every agent profile on your machine, and exposes them through a CLI, a localhost API and an MCP server so other tools (status bars, dashboards, agents themselves) can ask "which profile has room left?".
+A local-first, open-source hub for coding-agent usage. It shows each of your **accounts'** usage limits, the sessions running on your machine and the tokens they use, and exposes them through a CLI, a localhost API and an MCP server, so status bars, dashboards and agents can ask "which account has room left?".
 
-Claude Code is the first supported agent; the kernel is agent-agnostic and other agents plug in as adapters. Design and rationale: [docs/RESEARCH.md](docs/RESEARCH.md).
+Claude Code is the first supported agent. The kernel is agent-agnostic, and other agents plug in as adapters. Design and research: [docs/RESEARCH.md](docs/RESEARCH.md).
 
-> Not affiliated with or endorsed by Anthropic. Fleet never reads, stores or forwards login credentials, never proxies model traffic and never switches accounts for you.
+> Not affiliated with or endorsed by Anthropic. Fleet never reads, stores or forwards login credentials, never proxies model traffic, and never switches accounts on its own.
+
+## Accounts, not folders
+
+People run several accounts in many ways: one config folder per account, signing a folder in to another account when a limit hits, tools that swap credentials, shared folders, conversations moved between accounts, Claude Code pointed at other vendors. Fleet works with all of them because it tracks **accounts**:
+
+- Limits, usage and cost belong to an account (and its organization), never to a folder.
+- Each config folder ("home") has a **login history**. When it's signed in to another account, Fleet records the change; it never rewrites the past.
+- Each request is credited to the account that served it, from Claude Code's own records in the transcript, then from the home's login history. If neither is known, it's shown as unknown rather than guessed.
+- A conversation copied between homes is counted once.
 
 ## Install
 
@@ -15,21 +24,36 @@ cargo install --path crates/fleet-cli
 ## Use
 
 ```sh
-fleet status            # limits per quota group, from what's already on disk
-fleet status --probe    # refresh: runs `claude -p /usage` once per group (no model call, no transcript), at most every 15 min
-fleet status --check    # exit 0 ok, 10 ≥80 %, 11 ≥100 %, 20 no data, 30 error
-fleet sessions          # live agent sessions (--waiting: those waiting on you)
-fleet usage --since 7d --by project   # tokens by project|model|day|profile|session
-fleet profiles
-fleet serve             # http://127.0.0.1:7878/v1/{status,sessions,usage,profiles}, bearer token in the data dir
-fleet mcp               # stdio MCP server: fleet_status, fleet_sessions, fleet_usage
+fleet status             # each account's limits, and where it's signed in
+fleet status --probe     # refresh via `claude -p /usage` (no model call), at most every 15 min per account
+fleet status --check     # exit 0 ok, 10 ≥80 %, 11 ≥100 %, 20 no data, 30 error
+
+fleet homes              # config homes Fleet follows or found; current login; accounts seen
+fleet homes adopt --all  # follow every home it found (it only follows your default home on its own)
+fleet homes history <home>
+
+fleet accounts                       # accounts, with labels
+fleet accounts label <account> work  # name an account
+fleet account add personal           # new home + Claude Code's own login; Fleet never sees the token
+
+fleet run work -- --model sonnet     # start claude signed in as "work"
+fleet continue <session> --as personal   # resume a conversation under another account (asks first)
+
+fleet sessions --waiting             # sessions waiting on you
+fleet usage --since 7d --by account  # or home | project | model | day | session | provider
+fleet serve                          # http://127.0.0.1:7878/v1/{status,accounts,homes,sessions,usage}
+fleet mcp                            # stdio MCP server (read-only)
 ```
 
-Every command accepts `--json`. The first `fleet usage` reads all transcripts and can take a while; later runs read only what was appended.
+Every listing accepts `--json`. The first `fleet usage` reads all transcripts and can take a while; later runs read only what was appended.
 
-### Profiles
+### Homes Fleet looks for
 
-The Claude Code adapter finds `~/.claude` (default) and every `~/.claude-*` directory with its own `.claude.json`, which is how people run several accounts with `CLAUDE_CONFIG_DIR`. Add other locations with `FLEET_CLAUDE_DIRS=dir1:dir2`. Profiles signed in to the same account and organization share limits, so Fleet groups them and shows each group once.
+Fleet follows the agent's default home on its own and **proposes** others for you to confirm: `~/.claude-*`, cloak profiles, claudenv accounts, `~/.config/claude`, folders in `FLEET_CLAUDE_DIRS`, homes you add with `fleet homes add`, and homes created by `fleet account add`. No single naming habit is assumed.
+
+### Continuing on another account
+
+`fleet continue` copies the conversation's transcript into a home signed in to the other account (never overwriting) and runs `claude --resume` there. It tells you the cost first: the new account can't reuse the old one's prompt cache, so the first reply re-reads the whole conversation. It only ever runs when you ask. Check your plan's terms before using several accounts.
 
 ### Use from Claude Code (MCP)
 
@@ -40,13 +64,13 @@ claude mcp add fleet -- fleet mcp
 ## How it works
 
 ```
-adapters (one per agent) ──► Host (capability broker: refuses credential files, enforces each adapter's manifest)
-          │
+adapters (one per agent) ──► Host (capability broker: refuses credential files and settings.json,
+          │                        enforces each adapter's declared reads, writes and programs)
           ▼
-sync ──► append-only event log (SQLite) ──► projections ──► CLI · HTTP API · MCP
+sync ──► append-only event log + login timelines (SQLite) ──► projections ──► CLI · HTTP API · MCP
 ```
 
-- `crates/fleet-core`: domain model, adapter trait, Host, event store, sync. Knows nothing about any specific agent.
+- `crates/fleet-core`: domain model, adapter trait, Host, store, sync. Knows nothing about any specific agent.
 - `crates/fleet-claude`: the Claude Code adapter.
 - `crates/fleet-cli`: the `fleet` binary.
 

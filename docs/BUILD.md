@@ -1,6 +1,6 @@
 # 0.2 build spec: accounts, not folders
 
-Read `docs/RESEARCH.md` §4 (rules R1–R9), §6.1 (practices P1–P10, model rules M1–M8) and §8.1–8.5 first. 0.1 keyed everything on config dirs; 0.2 keys limits, usage and cost on **accounts**, gives each **home** (config dir) a login timeline, and attributes each request from Claude Code's own owner stamps. The 0.1 code is in `docs/v01/` for reference: reuse what still fits (probe parsing, limit mapping, transcript tailing, axum server, MCP framing, rendering).
+Read `docs/RESEARCH.md` §4 (rules R1–R9), §6.1 (practices P1–P10, model rules M1–M8) and §8.1–8.5 first. 0.1 keyed everything on config dirs; 0.2 keys limits, usage and cost on **accounts**, gives each **home** (config dir) a login timeline, and attributes each request from Claude Code's own owner stamps. The 0.1 code is in git history (commit `3318563`) for reference: reuse what still fits (probe parsing, limit mapping, transcript tailing, axum server, MCP framing, rendering).
 
 ## Ground rules (all workers)
 

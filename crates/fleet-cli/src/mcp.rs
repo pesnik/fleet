@@ -22,6 +22,7 @@ impl Backend for Live {
         crate::run_sync(&store, LimitMode::Cached, tool == "fleet_usage")?;
         let v = match tool {
             "fleet_status" => crate::status_json(&store, &[])?,
+            "fleet_homes" => crate::homes_json(&store)?,
             "fleet_sessions" => crate::sessions_json(
                 &store,
                 false,
@@ -32,7 +33,7 @@ impl Backend for Live {
             "fleet_usage" => crate::usage_json(
                 &store,
                 args.get("since").and_then(Value::as_str).unwrap_or("7d"),
-                args.get("by").and_then(Value::as_str).unwrap_or("project"),
+                args.get("by").and_then(Value::as_str).unwrap_or("account"),
             )?,
             other => anyhow::bail!("unknown tool {other}"),
         };
@@ -40,11 +41,15 @@ impl Backend for Live {
     }
 }
 
-/// Tool output goes to a model: never include email addresses.
+/// Tool output goes to a model: never include email addresses (personal org
+/// names are often an address too).
 fn strip_emails(mut v: Value) -> Value {
     match &mut v {
         Value::Object(m) => {
             m.remove("email");
+            if let Some(Value::String(org)) = m.get_mut("org_name") {
+                *org = crate::render::mask_emails(org, false);
+            }
             m.values_mut().for_each(|x| *x = strip_emails(x.take()));
         }
         Value::Array(a) => a.iter_mut().for_each(|x| *x = strip_emails(x.take())),
@@ -57,23 +62,29 @@ fn tools() -> Value {
     json!([
         {
             "name": "fleet_status",
-            "description": "Usage limits per quota group (which profiles share them, percent used, when they reset).",
+            "description": "Accounts with their plan, limits (percent used, when they reset), and the homes each is signed in at.",
+            "inputSchema": {"type": "object", "properties": {}},
+            "annotations": {"readOnlyHint": true}
+        },
+        {
+            "name": "fleet_homes",
+            "description": "Config homes with their current login, the accounts seen there and how often the login changed.",
             "inputSchema": {"type": "object", "properties": {}},
             "annotations": {"readOnlyHint": true}
         },
         {
             "name": "fleet_sessions",
-            "description": "Running agent sessions and their state.",
+            "description": "Running agent sessions, their state and the account serving them.",
             "inputSchema": {"type": "object", "properties": {
                 "waiting": {"type": "boolean", "description": "Only sessions waiting on the user"}}},
             "annotations": {"readOnlyHint": true}
         },
         {
             "name": "fleet_usage",
-            "description": "Token usage summed per group.",
+            "description": "Token usage summed per group, with how each request was attributed.",
             "inputSchema": {"type": "object", "properties": {
                 "since": {"type": "string", "description": "Window such as 90m, 12h, 7d, 2w (default 7d)"},
-                "by": {"type": "string", "enum": ["project", "model", "day", "profile", "session"]}}},
+                "by": {"type": "string", "enum": ["account", "home", "project", "model", "day", "session", "provider"]}}},
             "annotations": {"readOnlyHint": true}
         }
     ])
@@ -199,7 +210,7 @@ mod tests {
     }
 
     #[test]
-    fn lists_three_readonly_tools() {
+    fn lists_four_readonly_tools() {
         let r = rpc(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}));
         let names: Vec<_> = r["result"]["tools"]
             .as_array()
@@ -207,7 +218,15 @@ mod tests {
             .iter()
             .map(|t| t["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names, ["fleet_status", "fleet_sessions", "fleet_usage"]);
+        assert_eq!(
+            names,
+            [
+                "fleet_status",
+                "fleet_homes",
+                "fleet_sessions",
+                "fleet_usage"
+            ]
+        );
     }
 
     #[test]
@@ -256,7 +275,12 @@ mod tests {
 
     #[test]
     fn emails_are_stripped() {
-        let v = strip_emails(json!({"groups":[{"email":"a@b.c","plan":"pro"}]}));
-        assert_eq!(v, json!({"groups":[{"plan":"pro"}]}));
+        let v = strip_emails(
+            json!({"accounts":[{"email":"a@b.c","plan":"pro","org_name":"a.b@example.com's Organization"}]}),
+        );
+        assert_eq!(
+            v,
+            json!({"accounts":[{"plan":"pro","org_name":"<email>'s Organization"}]})
+        );
     }
 }

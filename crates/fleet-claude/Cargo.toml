@@ -10,6 +10,7 @@ fleet-core.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+dirs.workspace = true
 chrono.workspace = true
 
 [target.'cfg(unix)'.dependencies]

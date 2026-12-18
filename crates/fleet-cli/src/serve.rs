@@ -118,20 +118,46 @@ fn api(r: Result<Value>) -> ApiResult {
 pub fn router(st: Arc<AppState>) -> Router {
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
-        .route("/v1/status", get(|State(s): State<Arc<AppState>>| async move {
-            api(crate::status_json(&s.store.lock().unwrap(), &[]))
-        }))
-        .route("/v1/sessions", get(|State(s): State<Arc<AppState>>, Query(q): Query<HashMap<String, String>>| async move {
-            api(crate::sessions_json(&s.store.lock().unwrap(), flag(&q, "all"), flag(&q, "waiting")))
-        }))
-        .route("/v1/usage", get(|State(s): State<Arc<AppState>>, Query(q): Query<HashMap<String, String>>| async move {
-            let since = q.get("since").map_or("7d", String::as_str);
-            let by = q.get("by").map_or("project", String::as_str);
-            api(crate::usage_json(&s.store.lock().unwrap(), since, by))
-        }))
-        .route("/v1/profiles", get(|State(s): State<Arc<AppState>>| async move {
-            api(s.store.lock().unwrap().profiles().and_then(|p| Ok(serde_json::to_value(p)?)))
-        }))
+        .route(
+            "/v1/status",
+            get(|State(s): State<Arc<AppState>>| async move {
+                api(crate::status_json(&s.store.lock().unwrap(), &[]))
+            }),
+        )
+        .route(
+            "/v1/accounts",
+            get(|State(s): State<Arc<AppState>>| async move {
+                api(crate::accounts_json(&s.store.lock().unwrap()))
+            }),
+        )
+        .route(
+            "/v1/homes",
+            get(|State(s): State<Arc<AppState>>| async move {
+                api(crate::homes_json(&s.store.lock().unwrap()))
+            }),
+        )
+        .route(
+            "/v1/sessions",
+            get(
+                |State(s): State<Arc<AppState>>, Query(q): Query<HashMap<String, String>>| async move {
+                    api(crate::sessions_json(
+                        &s.store.lock().unwrap(),
+                        flag(&q, "all"),
+                        flag(&q, "waiting"),
+                    ))
+                },
+            ),
+        )
+        .route(
+            "/v1/usage",
+            get(
+                |State(s): State<Arc<AppState>>, Query(q): Query<HashMap<String, String>>| async move {
+                    let since = q.get("since").map_or("7d", String::as_str);
+                    let by = q.get("by").map_or("account", String::as_str);
+                    api(crate::usage_json(&s.store.lock().unwrap(), since, by))
+                },
+            ),
+        )
         .layer(middleware::from_fn_with_state(st.clone(), guard))
         .with_state(st)
 }
@@ -247,6 +273,13 @@ mod tests {
             get_status("/v1/usage?by=bogus", Some("127.0.0.1:7878"), Some(&good)).await,
             StatusCode::BAD_REQUEST
         );
+        for path in ["/v1/accounts", "/v1/homes", "/v1/usage?by=home"] {
+            assert_eq!(
+                get_status(path, Some("127.0.0.1:7878"), Some(&good)).await,
+                StatusCode::OK,
+                "{path}"
+            );
+        }
         assert_eq!(
             get_status(
                 "/v1/sessions?all=&waiting=true",

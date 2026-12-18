@@ -3,7 +3,7 @@
 use crate::ID;
 use anyhow::Result;
 use chrono::{DateTime, Utc};
-use fleet_core::{AdapterManifest, Host, Profile, Session, SessionStatus};
+use fleet_core::{AdapterManifest, Home, Host, Session, SessionStatus};
 use serde_json::Value;
 
 fn is_alive(pid: u32) -> bool {
@@ -26,8 +26,8 @@ fn millis(v: &Value, key: &str) -> Option<DateTime<Utc>> {
     DateTime::from_timestamp_millis(v.get(key)?.as_i64()?)
 }
 
-pub(crate) fn list(m: &AdapterManifest, host: &Host, profile: &Profile) -> Result<Vec<Session>> {
-    let dir = profile.home.join("sessions");
+pub(crate) fn list(m: &AdapterManifest, host: &Host, home: &Home) -> Result<Vec<Session>> {
+    let dir = home.path.join("sessions");
     if !host.exists(m, &dir) {
         return Ok(vec![]);
     }
@@ -56,7 +56,7 @@ pub(crate) fn list(m: &AdapterManifest, host: &Host, profile: &Profile) -> Resul
         let s = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
         out.push(Session {
             agent: ID.into(),
-            profile_id: profile.id.clone(),
+            home_id: home.id.clone(),
             session_id: s("sessionId").unwrap_or_else(|| pid.to_string()),
             pid: Some(pid),
             alive: is_alive(pid),

@@ -1,8 +1,13 @@
 //! Plain-text output. Email addresses are only shown when asked for.
 
+use crate::StatusData;
 use chrono::{DateTime, Utc};
-use fleet_core::store::{ProfileView, QuotaGroupView, UsageRow};
-use fleet_core::{Session, SessionStatus};
+use fleet_core::store::{
+    account_name, AccountView, HomeRecord, HomeView, LoginInterval, SessionView, UsageRow,
+};
+use fleet_core::sync::SyncReport;
+use fleet_core::SessionStatus;
+use std::collections::BTreeMap;
 use std::fmt::Write;
 
 pub fn fmt_secs(secs: i64) -> String {
@@ -19,30 +24,75 @@ fn pct(p: Option<f64>) -> String {
     p.map_or("   ?".into(), |p| format!("{p:>3.0}%"))
 }
 
-pub fn status(groups: &[QuotaGroupView], show_email: bool) -> String {
-    let mut o = String::new();
-    if groups.is_empty() {
-        return "no profiles found\n".into();
+fn ago(t: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    format!("{} ago", fmt_secs((now - t).num_seconds().max(0)))
+}
+
+/// Replace anything that looks like an email address (personal orgs are often
+/// named after one).
+pub fn mask_emails(text: &str, show: bool) -> String {
+    if show {
+        return text.to_string();
     }
-    for g in groups {
-        let labels: Vec<&str> = g.profiles.iter().map(|p| p.label.as_str()).collect();
-        let mut head = format!("{}  [{}]", g.agent, labels.join(", "));
-        if let Some(p) = &g.plan {
-            write!(head, "  plan {p}").ok();
-        }
-        if let Some(org) = &g.org_name {
-            write!(head, "  org {}", mask_emails(org, show_email)).ok();
-        }
-        if show_email {
-            if let Some(e) = &g.email {
-                write!(head, "  {e}").ok();
+    text.split(' ')
+        .map(|w| match w.find('@') {
+            Some(i) if i > 0 && w[i + 1..].contains('.') => {
+                let tail = w[i + 1..]
+                    .find(['\'', ','])
+                    .map(|j| &w[i + 1 + j..])
+                    .unwrap_or("");
+                format!("<email>{tail}")
             }
-        }
+            _ => w.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn details(
+    plan: &Option<String>,
+    org: &Option<String>,
+    email: &Option<String>,
+    show: bool,
+) -> String {
+    let mut s = String::new();
+    if let Some(p) = plan {
+        write!(s, "  plan {p}").ok();
+    }
+    if let Some(o) = org {
+        write!(s, "  org {}", mask_emails(o, show)).ok();
+    }
+    if let (true, Some(e)) = (show, email) {
+        write!(s, "  {e}").ok();
+    }
+    s
+}
+
+fn labels_of(refs: &[fleet_core::store::HomeRef]) -> String {
+    refs.iter()
+        .map(|h| h.label.as_str())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+pub fn status(data: &StatusData, show_email: bool, now: DateTime<Utc>) -> String {
+    let mut o = String::new();
+    if data.accounts.is_empty() {
+        o.push_str("no signed-in accounts found\n");
+    }
+    for a in &data.accounts {
+        let mut head = a.name.clone();
+        head.push_str(&details(&a.plan, &a.org_name, &a.email, show_email));
         writeln!(o, "{head}").ok();
-        if g.limits.is_empty() {
+        if a.homes_now.is_empty() {
+            writeln!(o, "  signed in at: (nowhere right now)").ok();
+        } else {
+            writeln!(o, "  signed in at: {}", labels_of(&a.homes_now)).ok();
+        }
+        if a.limits.is_empty() {
             writeln!(o, "  no limit data").ok();
         }
-        for l in &g.limits {
+        for l in &a.limits {
             let w = &l.window;
             let name = match &w.scope {
                 Some(s) => format!("{} ({s})", w.native_kind),
@@ -52,10 +102,7 @@ pub fn status(groups: &[QuotaGroupView], show_email: bool) -> String {
                 "reset".to_string()
             } else {
                 w.resets_at.map_or("-".into(), |r| {
-                    format!(
-                        "resets in {}",
-                        fmt_secs((r - Utc::now()).num_seconds().max(0))
-                    )
+                    format!("resets in {}", fmt_secs((r - now).num_seconds().max(0)))
                 })
             };
             let src = format!("{:?}", w.source).to_lowercase();
@@ -68,20 +115,31 @@ pub fn status(groups: &[QuotaGroupView], show_email: bool) -> String {
             .ok();
         }
     }
+    if !data.not_signed_in.is_empty() {
+        writeln!(o, "Not signed in: {}", labels_of(&data.not_signed_in)).ok();
+    }
+    if data.proposed_homes > 0 {
+        writeln!(
+            o,
+            "{} homes found but not followed: run fleet homes",
+            data.proposed_homes
+        )
+        .ok();
+    }
     o
 }
 
 /// 0 ok, 10 any limit >= 80%, 11 any >= 100%, 20 no limit data.
-pub fn check_code(groups: &[QuotaGroupView]) -> u8 {
-    let pcts: Vec<f64> = groups
+pub fn check_code(accounts: &[AccountView]) -> u8 {
+    let pcts: Vec<f64> = accounts
         .iter()
-        .flat_map(|g| &g.limits)
+        .flat_map(|a| &a.limits)
         .filter_map(|l| l.window.percent)
         .collect();
     if pcts.is_empty() {
         return 20;
     }
-    let max = pcts.iter().cloned().fold(0.0, f64::max);
+    let max = pcts.iter().copied().fold(0.0, f64::max);
     if max >= 100.0 {
         11
     } else if max >= 80.0 {
@@ -91,12 +149,138 @@ pub fn check_code(groups: &[QuotaGroupView]) -> u8 {
     }
 }
 
-pub fn sessions(list: &[Session], now: DateTime<Utc>) -> String {
+pub fn accounts(list: &[AccountView], show_email: bool) -> String {
+    if list.is_empty() {
+        return "no accounts found\n".into();
+    }
+    let mut o = String::new();
+    for a in list {
+        let key = if a.label.is_some() {
+            format!("  ({})", account_name(&a.account, &BTreeMap::new()))
+        } else {
+            String::new()
+        };
+        writeln!(
+            o,
+            "{}{key}{}",
+            a.name,
+            details(&a.plan, &a.org_name, &a.email, show_email)
+        )
+        .ok();
+        let now = if a.homes_now.is_empty() {
+            "nowhere right now".to_string()
+        } else {
+            labels_of(&a.homes_now)
+        };
+        let last = a
+            .last_activity
+            .map_or("no activity".into(), |t| ago(t, Utc::now()));
+        writeln!(
+            o,
+            "  signed in at: {now}; seen in {} homes; {last}",
+            a.homes_seen
+        )
+        .ok();
+    }
+    o
+}
+
+pub fn homes(list: &[HomeView], show_email: bool, now: DateTime<Utc>) -> String {
+    if list.is_empty() {
+        return "no homes found\n".into();
+    }
+    let mut o = String::new();
+    for h in list {
+        let status = serde_json::to_value(h.home.status)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .unwrap_or_default();
+        writeln!(
+            o,
+            "{:<14} {status:<9} {:<12} {}",
+            h.home.label,
+            h.home.layout,
+            h.home.path.display()
+        )
+        .ok();
+        match &h.current {
+            Some(c) if c.account.is_some() => {
+                writeln!(
+                    o,
+                    "  signed in as {}{}  since {}",
+                    c.account_name.as_deref().unwrap_or("?"),
+                    details(&c.plan, &c.org_name, &c.email, show_email),
+                    ago(c.since, now)
+                )
+                .ok();
+            }
+            Some(_) => {
+                writeln!(o, "  not signed in").ok();
+            }
+            None => {
+                writeln!(o, "  no login observed").ok();
+            }
+        }
+        if h.accounts_seen.len() > 1 || h.login_changes > 0 {
+            let seen: Vec<String> = h
+                .accounts_seen
+                .iter()
+                .map(|a| format!("{} ({} requests)", a.name, a.requests))
+                .collect();
+            writeln!(
+                o,
+                "  accounts seen: {}; login changed {} times",
+                seen.join(", "),
+                h.login_changes
+            )
+            .ok();
+        }
+    }
+    o
+}
+
+pub fn history(
+    home: &HomeRecord,
+    list: &[LoginInterval],
+    show_email: bool,
+    now: DateTime<Utc>,
+) -> String {
+    if list.is_empty() {
+        return format!("no logins observed in {} yet\n", home.label);
+    }
+    let mut o = String::new();
+    writeln!(o, "{} ({})", home.label, home.path.display()).ok();
+    for i in list {
+        let who = match &i.account {
+            Some(a) => i
+                .account_label
+                .clone()
+                .unwrap_or_else(|| account_name(a, &BTreeMap::new())),
+            None => "signed out".into(),
+        };
+        let provider = i
+            .provider
+            .as_deref()
+            .map_or(String::new(), |p| format!("  via {p}"));
+        writeln!(
+            o,
+            "  {} .. {}  {who}{}{provider}",
+            i.first_seen.format("%Y-%m-%d %H:%M"),
+            ago(i.last_seen, now),
+            details(&i.plan, &i.org_name, &i.email, show_email),
+        )
+        .ok();
+    }
+    o
+}
+
+pub fn sessions(list: &[SessionView], now: DateTime<Utc>) -> String {
     if list.is_empty() {
         return "no sessions\n".into();
     }
     let mut o = String::new();
-    for s in list {
+    for v in list {
+        let s = &v.session;
         let status = match s.status {
             SessionStatus::Working => "working",
             SessionStatus::Idle => "idle",
@@ -114,7 +298,8 @@ pub fn sessions(list: &[Session], now: DateTime<Utc>) -> String {
         let alive = if s.alive { "" } else { "  (gone)" };
         writeln!(
             o,
-            "{status:<8} {since:>6}  {}  {}{alive}",
+            "{status:<8} {since:>6}  {:<14} {}  {}{alive}",
+            v.account_name.as_deref().unwrap_or("-"),
             s.name.as_deref().unwrap_or(&s.session_id),
             cwd
         )
@@ -130,7 +315,7 @@ pub fn usage(rows: &[UsageRow], by: &str) -> String {
     let mut o = String::new();
     writeln!(
         o,
-        "{by:<40} {:>8} {:>12} {:>12} {:>14} {:>12}",
+        "{by:<36} {:>8} {:>12} {:>12} {:>14} {:>12}  attribution (stamped/timeline/unknown)",
         "requests", "input", "output", "cache read", "cache write"
     )
     .ok();
@@ -139,51 +324,51 @@ pub fn usage(rows: &[UsageRow], by: &str) -> String {
             .key
             .chars()
             .rev()
-            .take(40)
+            .take(36)
             .collect::<Vec<_>>()
             .into_iter()
             .rev()
             .collect();
         writeln!(
             o,
-            "{key:<40} {:>8} {:>12} {:>12} {:>14} {:>12}",
+            "{key:<36} {:>8} {:>12} {:>12} {:>14} {:>12}  {}/{}/{}",
             r.requests,
             r.input_tokens,
             r.output_tokens,
             r.cache_read_tokens,
-            r.cache_write_5m_tokens + r.cache_write_1h_tokens
+            r.cache_write_5m_tokens + r.cache_write_1h_tokens,
+            r.stamped,
+            r.timeline,
+            r.unknown
         )
         .ok();
     }
     o
 }
 
-pub fn profiles(list: &[ProfileView], show_email: bool) -> String {
-    if list.is_empty() {
-        return "no profiles found\n".into();
+pub fn sync_summary(r: &SyncReport, labels: &BTreeMap<String, String>) -> String {
+    let mut o = format!(
+        "synced {} homes, {} new events, {} probed, {} login changes, {} errors\n",
+        r.homes,
+        r.new_events,
+        r.probed.len(),
+        r.login_changes.len(),
+        r.errors.len()
+    );
+    let name = |a: &Option<String>| {
+        a.as_deref()
+            .map_or("signed out".to_string(), |a| account_name(a, labels))
+    };
+    for c in &r.login_changes {
+        writeln!(o, "  {}: {} -> {}", c.home, name(&c.from), name(&c.to)).ok();
     }
-    let mut o = String::new();
-    for p in list {
-        let mut line = format!(
-            "{:<12} {}  {}",
-            p.profile.label,
-            p.profile.agent,
-            p.profile.home.display()
-        );
-        if let Some(i) = &p.identity {
-            write!(line, "  plan {}", i.plan.as_deref().unwrap_or("?")).ok();
-            if let Some(org) = &i.org_name {
-                write!(line, "  org {}", mask_emails(org, show_email)).ok();
-            }
-            if show_email {
-                if let Some(e) = &i.email {
-                    write!(line, "  {e}").ok();
-                }
-            }
-        } else {
-            line.push_str("  not signed in");
-        }
-        writeln!(o, "{line}").ok();
+    if !r.proposed_homes.is_empty() {
+        writeln!(
+            o,
+            "{} homes found but not followed: run fleet homes",
+            r.proposed_homes.len()
+        )
+        .ok();
     }
     o
 }
@@ -191,6 +376,49 @@ pub fn profiles(list: &[ProfileView], show_email: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fleet_core::store::{HomeRef, LimitView};
+    use fleet_core::{LimitKind, LimitWindow, Source, Unit};
+
+    fn account(pcts: &[f64]) -> AccountView {
+        AccountView {
+            account: "anthropic:abcdef123456:o1".into(),
+            label: Some("work".into()),
+            name: "work".into(),
+            vendor: "anthropic".into(),
+            plan: Some("max".into()),
+            org_name: Some("a.b@example.com's Organization".into()),
+            email: Some("a.b@example.com".into()),
+            homes_now: vec![HomeRef {
+                id: "h".into(),
+                label: "default".into(),
+            }],
+            homes_seen: 1,
+            limits: pcts
+                .iter()
+                .map(|p| LimitView {
+                    window: LimitWindow {
+                        agent: "a".into(),
+                        home_id: "h".into(),
+                        account: None,
+                        kind: LimitKind::Rolling,
+                        native_kind: "five_hour".into(),
+                        scope: None,
+                        unit: Unit::Percent,
+                        percent: Some(*p),
+                        used: None,
+                        limit: None,
+                        resets_at: None,
+                        severity: None,
+                        source: Source::Cache,
+                        observed_at: Utc::now(),
+                    },
+                    reset_passed: false,
+                    age_secs: 60,
+                })
+                .collect(),
+            last_activity: None,
+        }
+    }
 
     #[test]
     fn durations() {
@@ -198,34 +426,33 @@ mod tests {
         assert_eq!(fmt_secs(2 * 3600 + 13 * 60), "2h13m");
         assert_eq!(fmt_secs(3 * 86400 + 4 * 3600), "3d4h");
     }
-}
 
-/// Replace anything that looks like an email address (personal orgs are often named after one).
-fn mask_emails(text: &str, show: bool) -> String {
-    if show {
-        return text.to_string();
+    #[test]
+    fn check_codes() {
+        assert_eq!(check_code(&[]), 20);
+        assert_eq!(check_code(&[account(&[10.0, 79.9])]), 0);
+        assert_eq!(check_code(&[account(&[10.0, 80.0])]), 10);
+        assert_eq!(check_code(&[account(&[100.0])]), 11);
+        assert_eq!(check_code(&[account(&[])]), 20);
     }
-    text.split(' ')
-        .map(|w| {
-            let at = w.find('@');
-            match at {
-                Some(i) if i > 0 && w[i + 1..].contains('.') => {
-                    let tail = w[i + 1..]
-                        .find(['\'', ','])
-                        .map(|j| &w[i + 1 + j..])
-                        .unwrap_or("");
-                    format!("<email>{tail}")
-                }
-                _ => w.to_string(),
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-}
 
-#[cfg(test)]
-mod mask_tests {
-    use super::mask_emails;
+    #[test]
+    fn status_hides_emails_unless_asked() {
+        let data = StatusData {
+            accounts: vec![account(&[42.0])],
+            not_signed_in: vec![HomeRef {
+                id: "x".into(),
+                label: "old".into(),
+            }],
+            proposed_homes: 2,
+        };
+        let plain = status(&data, false, Utc::now());
+        assert!(!plain.contains("example.com"), "{plain}");
+        assert!(plain.contains("signed in at: default"));
+        assert!(plain.contains("Not signed in: old"));
+        assert!(plain.contains("2 homes found but not followed: run fleet homes"));
+        assert!(status(&data, true, Utc::now()).contains("a.b@example.com"));
+    }
 
     #[test]
     fn masks_email_in_org_name() {

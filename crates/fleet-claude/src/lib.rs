@@ -1,51 +1,94 @@
-//! Claude Code adapter: discovers config homes, reads the signed-in account and
-//! cached limits from the state file, runs the official `/usage` probe on
-//! request, lists live sessions and tails transcripts for token usage.
+//! Claude Code adapter: finds config homes in every known layout, reads who is
+//! signed in (state file, `claude auth status`), cached and probed limits, live
+//! sessions, and per-request activity with the agent's own owner stamps.
 //!
 //! All file and process access goes through [`fleet_core::Host`]; credential
-//! files are never opened (rule R1).
+//! files and `settings.json` are never opened (rule R1).
 
 mod activity;
 mod limits;
+mod login;
 mod sessions;
 
-use anyhow::Result;
-use chrono::{DateTime, Utc};
+use anyhow::{anyhow, bail, Result};
 use fleet_core::{
-    ActivityBatch, AdapterManifest, AgentAdapter, AuthKind, Host, Identity, LimitMode, LimitWindow,
-    Profile, Session,
+    ActivityBatch, AdapterManifest, AgentAdapter, ContinuePlan, Home, Host, LaunchSpec, LimitMode,
+    LimitWindow, LoginObservation, Session,
 };
 use serde_json::Value;
 use std::collections::HashSet;
+use std::io::BufRead;
 use std::path::{Path, PathBuf};
 
 /// Adapter id.
 pub const ID: &str = "claude-code";
-const CLAUDE_DIR: &str = ".claude";
+/// Vendor used in account keys.
+pub const VENDOR: &str = "anthropic";
 const STATE_FILE: &str = ".claude.json";
 
 /// The Claude Code adapter.
 pub struct ClaudeCode {
     manifest: AdapterManifest,
-    extra_dirs: Vec<String>,
+    fleet_homes: PathBuf,
+    env_dirs: Vec<String>,
+}
+
+fn fleet_homes_default() -> PathBuf {
+    dirs::data_local_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("fleet/homes")
+        .join(ID)
 }
 
 impl ClaudeCode {
-    /// Adapter with extra profile dirs taken from env `FLEET_CLAUDE_DIRS`
-    /// (colon-separated, `~` allowed).
     pub fn new() -> Self {
-        let extra = std::env::var("FLEET_CLAUDE_DIRS").unwrap_or_default();
-        Self::with_extra_dirs(
-            extra
-                .split(':')
-                .filter(|s| !s.trim().is_empty())
-                .map(|s| s.trim().to_string())
-                .collect(),
-        )
+        Self::with_extra_dirs(vec![])
     }
 
-    /// Adapter with an explicit list of extra profile dirs (`~/` allowed).
-    pub fn with_extra_dirs(extra_dirs: Vec<String>) -> Self {
+    /// `extra_dirs`: homes the user added. Also honours `FLEET_CLAUDE_DIRS`
+    /// (colon-separated, `~` allowed).
+    pub fn with_extra_dirs(extra_dirs: Vec<PathBuf>) -> Self {
+        let env = std::env::var("FLEET_CLAUDE_DIRS").unwrap_or_default();
+        let env_dirs = env
+            .split(':')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+        Self::custom(fleet_homes_default(), env_dirs, extra_dirs)
+    }
+
+    /// Fully explicit and environment-free (for tests and embedding).
+    pub fn custom(fleet_homes: PathBuf, env_dirs: Vec<String>, extra_dirs: Vec<PathBuf>) -> Self {
+        // Home directory patterns (a home is the dir itself).
+        let mut homes: Vec<String> = [
+            "~/.claude",
+            "~/.claude-*",
+            "~/.config/claude",
+            "~/.cloak/profiles/*",
+            "~/.claudenv/accounts/*",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let fleet = fleet_homes
+            .to_string_lossy()
+            .trim_end_matches('/')
+            .to_string();
+        homes.push(format!("{fleet}/*"));
+        for d in &env_dirs {
+            homes.push(d.trim_end_matches('/').to_string());
+        }
+        for d in &extra_dirs {
+            let s = d.to_string_lossy().trim_end_matches('/').to_string();
+            homes.push(s.clone());
+            if let Ok(c) = std::fs::canonicalize(d) {
+                let c = c.to_string_lossy().to_string();
+                if c != s {
+                    homes.push(c);
+                }
+            }
+        }
         let mut reads: Vec<String> = [
             "~/.claude.json",
             "~/.claude",
@@ -54,20 +97,27 @@ impl ClaudeCode {
             "~/.claude-*/**",
             "~/.config/claude",
             "~/.config/claude/**",
+            "~/.cloak/profiles",
+            "~/.cloak/profiles/**",
+            "~/.claudenv/accounts",
+            "~/.claudenv/accounts/**",
         ]
         .iter()
         .map(|s| s.to_string())
         .collect();
-        for d in &extra_dirs {
-            let d = d.trim_end_matches('/');
-            reads.push(d.to_string());
-            reads.push(format!("{d}/**"));
+        reads.push(fleet.clone());
+        reads.push(format!("{fleet}/**"));
+        for h in homes.iter().skip(5).filter(|h| **h != format!("{fleet}/*")) {
+            reads.push(h.clone());
+            reads.push(format!("{h}/**"));
         }
+        let writes = homes.iter().map(|h| format!("{h}/projects/**")).collect();
         Self {
             manifest: AdapterManifest {
                 id: ID,
                 name: "Claude Code",
                 reads,
+                writes,
                 runs: vec!["claude".into()],
                 vendor_terms: vec![
                     "https://code.claude.com/docs/en/legal-and-compliance",
@@ -76,7 +126,8 @@ impl ClaudeCode {
                 ],
                 min_probe_interval_secs: 900,
             },
-            extra_dirs,
+            fleet_homes,
+            env_dirs,
         }
     }
 }
@@ -87,17 +138,41 @@ impl Default for ClaudeCode {
     }
 }
 
-/// The state file (`.claude.json`) that belongs to a profile.
-pub(crate) fn state_file(host: &Host, profile: &Profile) -> PathBuf {
-    if is_default(host, profile) {
+fn canon(p: &Path) -> PathBuf {
+    std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+}
+
+fn dir_name(p: &Path) -> String {
+    p.file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("home")
+        .to_string()
+}
+
+fn is_default_at(home: &Home, user_home: &Path) -> bool {
+    home.layout == "default" || canon(&home.path) == canon(&user_home.join(".claude"))
+}
+
+/// The state file (`.claude.json`) that belongs to a home.
+pub(crate) fn state_file(host: &Host, home: &Home) -> PathBuf {
+    if is_default_at(home, host.home()) {
         host.home().join(STATE_FILE)
     } else {
-        profile.home.join(STATE_FILE)
+        home.path.join(STATE_FILE)
     }
 }
 
-pub(crate) fn is_default(host: &Host, profile: &Profile) -> bool {
-    profile.home == host.home().join(CLAUDE_DIR)
+/// `CLAUDE_CONFIG_DIR` setting for a home: removed for the default home.
+fn config_env(home: &Home) -> (String, Option<String>) {
+    let user = dirs::home_dir().unwrap_or_default();
+    let v = (!is_default_at(home, &user)).then(|| home.path.to_string_lossy().to_string());
+    ("CLAUDE_CONFIG_DIR".into(), v)
+}
+
+/// Env pairs as `Host::run` wants them.
+pub(crate) fn run_env(home: &Home, host: &Host) -> (String, Option<String>) {
+    let v = (!is_default_at(home, host.home())).then(|| home.path.to_string_lossy().to_string());
+    ("CLAUDE_CONFIG_DIR".into(), v)
 }
 
 pub(crate) fn read_json(host: &Host, m: &AdapterManifest, path: &Path) -> Result<Option<Value>> {
@@ -107,16 +182,24 @@ pub(crate) fn read_json(host: &Host, m: &AdapterManifest, path: &Path) -> Result
     Ok(Some(serde_json::from_str(&host.read_to_string(m, path)?)?))
 }
 
-fn label_for(dir: &Path) -> String {
-    let name = dir
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("profile");
-    name.strip_prefix(".claude-")
-        .or_else(|| name.strip_prefix(".claude"))
-        .filter(|s| !s.is_empty())
-        .unwrap_or(name)
-        .to_string()
+impl ClaudeCode {
+    fn make_home(&self, host: &Host, path: &Path, layout: &str, label: String, auto: bool) -> Home {
+        let c = canon(path);
+        // Keep the canonical path only when the manifest lets us read it.
+        let shown = if host.metadata(&self.manifest, &c).is_ok() {
+            c.clone()
+        } else {
+            path.to_path_buf()
+        };
+        Home {
+            agent: ID.into(),
+            id: format!("{ID}:{}", c.display()),
+            label,
+            path: shown,
+            layout: layout.into(),
+            auto,
+        }
+    }
 }
 
 impl AgentAdapter for ClaudeCode {
@@ -124,117 +207,203 @@ impl AgentAdapter for ClaudeCode {
         &self.manifest
     }
 
-    fn discover(&self, host: &Host) -> Result<Vec<Profile>> {
+    fn discover(&self, host: &Host) -> Result<Vec<Home>> {
         let m = &self.manifest;
-        let home = host.home();
-        let mut found: Vec<(PathBuf, String)> = Vec::new();
+        let user = host.home();
+        // (path, layout, label, auto)
+        let mut found: Vec<(PathBuf, &str, String, bool)> = Vec::new();
 
-        let default = home.join(CLAUDE_DIR);
-        if host.exists(m, &default) || host.exists(m, &home.join(STATE_FILE)) {
-            found.push((default, "default".into()));
+        let default = user.join(".claude");
+        if host.exists(m, &default) || host.exists(m, &user.join(STATE_FILE)) {
+            found.push((default, "default", "default".into(), true));
         }
-        for p in host.glob(m, "~/.claude-*").unwrap_or_default() {
-            let is_named = p
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with(".claude-"));
-            if is_named && p.is_dir() && host.exists(m, &p.join(STATE_FILE)) {
-                let label = label_for(&p);
-                found.push((p, label));
+        let xdg = user.join(".config/claude");
+        if host.exists(m, &xdg.join("projects")) {
+            found.push((xdg, "xdg", "xdg".into(), true));
+        }
+        let fleet_pat = format!(
+            "{}/*",
+            self.fleet_homes.to_string_lossy().trim_end_matches('/')
+        );
+        for p in host.glob(m, &fleet_pat).unwrap_or_default() {
+            if p.is_dir() {
+                let l = dir_name(&p);
+                found.push((p, "fleet", l, true));
             }
         }
-        let cfg = home.join(".config/claude");
-        if host.exists(m, &cfg.join("projects")) {
-            found.push((cfg, "config".into()));
-        }
-        for d in &self.extra_dirs {
+        for d in &self.env_dirs {
             let p = host.expand(d.trim_end_matches('/'));
             if host.exists(m, &p) {
-                let label = label_for(&p);
-                found.push((p, label));
+                let l = dir_name(&p);
+                found.push((p, "env", l, true));
+            }
+        }
+        for p in host.glob(m, "~/.claude-*").unwrap_or_default() {
+            let name = dir_name(&p);
+            if let Some(suffix) = name.strip_prefix(".claude-") {
+                if !suffix.is_empty() && p.is_dir() && host.exists(m, &p.join(STATE_FILE)) {
+                    found.push((p.clone(), "claude-dash", suffix.to_string(), false));
+                }
+            }
+        }
+        for (pat, layout) in [
+            ("~/.cloak/profiles/*", "cloak"),
+            ("~/.claudenv/accounts/*", "claudenv"),
+        ] {
+            for p in host.glob(m, pat).unwrap_or_default() {
+                if p.is_dir()
+                    && (host.exists(m, &p.join(STATE_FILE)) || host.exists(m, &p.join("projects")))
+                {
+                    let l = dir_name(&p);
+                    found.push((p, layout, l, false));
+                }
             }
         }
 
         let mut seen = HashSet::new();
         let mut out = Vec::new();
-        for (home_dir, label) in found {
-            let canon = std::fs::canonicalize(&home_dir).unwrap_or_else(|_| home_dir.clone());
-            if !seen.insert(canon) {
-                continue;
+        for (path, layout, label, auto) in found {
+            let home = self.make_home(host, &path, layout, label, auto);
+            if seen.insert(home.id.clone()) {
+                out.push(home);
             }
-            out.push(Profile {
-                agent: ID.into(),
-                id: format!("{ID}:{}", home_dir.display()),
-                label,
-                home: home_dir,
-            });
         }
         Ok(out)
     }
 
-    fn identity(&self, host: &Host, profile: &Profile) -> Result<Option<Identity>> {
-        let m = &self.manifest;
-        let path = state_file(host, profile);
-        let Some(json) = read_json(host, m, &path)? else {
-            return Ok(None);
-        };
-        let observed_at: DateTime<Utc> = host
-            .metadata(m, &path)?
-            .modified()
-            .map(Into::into)
-            .unwrap_or_else(|_| Utc::now());
-        let acct = json.get("oauthAccount").filter(|v| v.is_object());
-        let s = |o: &Value, k: &str| o.get(k).and_then(Value::as_str).map(str::to_string);
-        let plan = acct.and_then(|a| {
-            s(a, "organizationType")
-                .map(|t| t.strip_prefix("claude_").unwrap_or(&t).to_string())
-                .or_else(|| s(a, "billingType"))
-        });
-        Ok(Some(Identity {
-            agent: ID.into(),
-            profile_id: profile.id.clone(),
-            auth: if acct.is_some() {
-                AuthKind::Subscription
-            } else {
-                AuthKind::Unknown
-            },
-            account_id: acct.and_then(|a| s(a, "accountUuid")),
-            org_id: acct.and_then(|a| s(a, "organizationUuid")),
-            org_name: acct.and_then(|a| s(a, "organizationName")),
-            email: acct.and_then(|a| s(a, "emailAddress")),
-            plan,
-            login_expires_at: None,
-            observed_at,
-        }))
+    fn home_at(&self, host: &Host, path: &Path, layout: &str) -> Result<Home> {
+        Ok(self.make_home(host, path, layout, dir_name(path), true))
     }
 
-    fn limits(&self, host: &Host, profile: &Profile, mode: LimitMode) -> Result<Vec<LimitWindow>> {
+    fn login(&self, host: &Host, home: &Home, mode: LimitMode) -> Result<Option<LoginObservation>> {
+        login::observe(&self.manifest, host, home, mode)
+    }
+
+    fn limits(&self, host: &Host, home: &Home, mode: LimitMode) -> Result<Vec<LimitWindow>> {
         if mode == LimitMode::Probe {
-            match limits::probe(&self.manifest, host, profile) {
+            match limits::probe(&self.manifest, host, home) {
                 Ok(Some(v)) => return Ok(v),
                 Ok(None) => eprintln!(
                     "fleet-claude: probe for {} returned no usage report; using cache",
-                    profile.label
+                    home.label
                 ),
                 Err(e) => eprintln!(
                     "fleet-claude: probe for {} failed ({e}); using cache",
-                    profile.label
+                    home.label
                 ),
             }
         }
-        limits::cached(&self.manifest, host, profile)
+        limits::cached(&self.manifest, host, home)
     }
 
-    fn sessions(&self, host: &Host, profile: &Profile) -> Result<Vec<Session>> {
-        sessions::list(&self.manifest, host, profile)
+    fn sessions(&self, host: &Host, home: &Home) -> Result<Vec<Session>> {
+        sessions::list(&self.manifest, host, home)
     }
 
-    fn activity(
+    fn activity(&self, host: &Host, home: &Home, cursor: Option<&Value>) -> Result<ActivityBatch> {
+        activity::scan(&self.manifest, host, home, cursor)
+    }
+
+    fn login_command(&self, home: &Home) -> LaunchSpec {
+        self.launch_command_args(home, vec!["auth".into(), "login".into()])
+    }
+
+    fn launch_command(&self, home: &Home, args: &[String]) -> LaunchSpec {
+        self.launch_command_args(home, args.to_vec())
+    }
+
+    fn continue_session(
         &self,
         host: &Host,
-        profile: &Profile,
-        cursor: Option<&Value>,
-    ) -> Result<ActivityBatch> {
-        activity::scan(&self.manifest, host, profile, cursor)
+        from: &Home,
+        to: &Home,
+        session_id: &str,
+    ) -> Result<ContinuePlan> {
+        let m = &self.manifest;
+        if session_id.is_empty() || session_id.contains(['/', '\\']) || session_id.contains("..") {
+            bail!("invalid session id");
+        }
+        let file = format!("{session_id}.jsonl");
+        let mut src = None;
+        for slug in host
+            .read_dir(m, &from.path.join("projects"))
+            .unwrap_or_default()
+        {
+            if slug.is_dir() && host.exists(m, &slug.join(&file)) {
+                src = Some(slug);
+                break;
+            }
+        }
+        let src_dir =
+            src.ok_or_else(|| anyhow!("session {session_id} not found in {}", from.label))?;
+        let slug = src_dir
+            .file_name()
+            .ok_or_else(|| anyhow!("bad project dir"))?;
+        let dst_dir = to.path.join("projects").join(slug);
+        let src_main = src_dir.join(&file);
+        let dst_main = dst_dir.join(&file);
+
+        let mut copied = Vec::new();
+        if !host.exists(m, &dst_main) {
+            host.copy_new(m, &src_main, &dst_main)?;
+            copied.push(dst_main);
+            let sub_from = src_dir.join(session_id).join("subagents");
+            for f in host.read_dir(m, &sub_from).unwrap_or_default() {
+                if !f.is_file() {
+                    continue;
+                }
+                let dst = dst_dir
+                    .join(session_id)
+                    .join("subagents")
+                    .join(f.file_name().unwrap_or_default());
+                if !host.exists(m, &dst) {
+                    host.copy_new(m, &f, &dst)?;
+                    copied.push(dst);
+                }
+            }
+        }
+
+        let mut launch = self.launch_command_args(to, vec!["--resume".into(), session_id.into()]);
+        launch.cwd = transcript_cwd(host, m, &src_main).filter(|p| p.is_dir());
+        Ok(ContinuePlan {
+            launch,
+            copied,
+            warnings: vec![
+                "The new account can't reuse the old one's prompt cache, so the first reply re-reads the whole conversation and costs more of its limit.".into(),
+                "If the old session was waiting to auto-continue at its reset, that wait no longer applies here.".into(),
+                format!(
+                    "The copy in {} stays as history; new turns are saved in {}.",
+                    from.label, to.label
+                ),
+            ],
+        })
     }
+}
+
+impl ClaudeCode {
+    fn launch_command_args(&self, home: &Home, args: Vec<String>) -> LaunchSpec {
+        LaunchSpec {
+            program: "claude".into(),
+            args,
+            env: vec![config_env(home)],
+            cwd: None,
+        }
+    }
+}
+
+/// First `cwd` recorded in a transcript.
+fn transcript_cwd(host: &Host, m: &AdapterManifest, path: &Path) -> Option<PathBuf> {
+    let rd = host.open_at(m, path, 0).ok()?;
+    for line in rd.lines().map_while(|l| l.ok()) {
+        if !line.contains("\"cwd\"") {
+            continue;
+        }
+        if let Some(c) = serde_json::from_str::<Value>(&line)
+            .ok()
+            .and_then(|v| v.get("cwd").and_then(Value::as_str).map(PathBuf::from))
+        {
+            return Some(c);
+        }
+    }
+    None
 }

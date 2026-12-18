@@ -1,14 +1,14 @@
 //! Usage limits: from the state-file cache, or from the official `/usage` probe.
 
-use crate::{is_default, read_json, state_file, ID};
+use crate::{read_json, run_env, state_file, ID};
 use anyhow::Result;
 use chrono::{DateTime, Utc};
-use fleet_core::{AdapterManifest, Host, LimitKind, LimitWindow, Profile, Source, Unit};
+use fleet_core::{AdapterManifest, Home, Host, LimitKind, LimitWindow, Source, Unit};
 use serde_json::Value;
 use std::time::Duration;
 
 fn base(
-    profile: &Profile,
+    home: &Home,
     native_kind: &str,
     kind: LimitKind,
     source: Source,
@@ -16,8 +16,8 @@ fn base(
 ) -> LimitWindow {
     LimitWindow {
         agent: ID.into(),
-        profile_id: profile.id.clone(),
-        group: None,
+        home_id: home.id.clone(),
+        account: None,
         kind,
         native_kind: native_kind.into(),
         scope: None,
@@ -40,7 +40,7 @@ fn time(v: Option<&Value>) -> Option<DateTime<Utc>> {
 
 /// `extra_usage` object (same shape in the cache and the probe); only when enabled.
 fn extra_usage(
-    profile: &Profile,
+    home: &Home,
     v: Option<&Value>,
     source: Source,
     at: DateTime<Utc>,
@@ -49,7 +49,7 @@ fn extra_usage(
     if e.get("is_enabled").and_then(Value::as_bool) != Some(true) {
         return None;
     }
-    let mut w = base(profile, "extra_usage", LimitKind::Credits, source, at);
+    let mut w = base(home, "extra_usage", LimitKind::Credits, source, at);
     w.percent = e.get("utilization").and_then(Value::as_f64);
     w.used = e.get("used_credits").and_then(Value::as_f64);
     w.limit = e.get("monthly_limit").and_then(Value::as_f64);
@@ -57,7 +57,7 @@ fn extra_usage(
 }
 
 /// Parse the `cachedUsageUtilization` object of a state file.
-pub(crate) fn parse_cached(profile: &Profile, cache: &Value) -> Vec<LimitWindow> {
+pub(crate) fn parse_cached(home: &Home, cache: &Value) -> Vec<LimitWindow> {
     let at = cache
         .get("fetchedAtMs")
         .and_then(Value::as_i64)
@@ -83,7 +83,7 @@ pub(crate) fn parse_cached(profile: &Profile, cache: &Value) -> Vec<LimitWindow>
                 _ => (LimitKind::Other, None),
             },
         };
-        let mut w = base(profile, key, kind, Source::Cache, at);
+        let mut w = base(home, key, kind, Source::Cache, at);
         w.scope = scope;
         w.percent = Some(
             o.get("utilization_precise")
@@ -94,7 +94,7 @@ pub(crate) fn parse_cached(profile: &Profile, cache: &Value) -> Vec<LimitWindow>
         out.push(w);
     }
     out.extend(extra_usage(
-        profile,
+        home,
         util.get("extra_usage"),
         Source::Cache,
         at,
@@ -102,23 +102,19 @@ pub(crate) fn parse_cached(profile: &Profile, cache: &Value) -> Vec<LimitWindow>
     out
 }
 
-pub(crate) fn cached(
-    m: &AdapterManifest,
-    host: &Host,
-    profile: &Profile,
-) -> Result<Vec<LimitWindow>> {
-    let Some(json) = read_json(host, m, &state_file(host, profile))? else {
+pub(crate) fn cached(m: &AdapterManifest, host: &Host, home: &Home) -> Result<Vec<LimitWindow>> {
+    let Some(json) = read_json(host, m, &state_file(host, home))? else {
         return Ok(vec![]);
     };
     Ok(json
         .get("cachedUsageUtilization")
-        .map(|c| parse_cached(profile, c))
+        .map(|c| parse_cached(home, c))
         .unwrap_or_default())
 }
 
 /// Parse stdout of the `/usage` probe (JSON lines). `None` when no line carries a `usage_report`.
 pub(crate) fn parse_probe(
-    profile: &Profile,
+    home: &Home,
     stdout: &str,
     now: DateTime<Utc>,
 ) -> Option<Vec<LimitWindow>> {
@@ -145,11 +141,8 @@ pub(crate) fn parse_probe(
         } else {
             LimitKind::Other
         };
-        let mut w = base(profile, native, kind, Source::UsageProbe, now);
-        w.scope = item
-            .get("scope")
-            .and_then(Value::as_str)
-            .map(str::to_string);
+        let mut w = base(home, native, kind, Source::UsageProbe, now);
+        w.scope = probe_scope(item.get("scope"), native);
         w.percent = item.get("percent").and_then(Value::as_f64);
         w.resets_at = time(item.get("resets_at"));
         w.severity = item
@@ -159,7 +152,7 @@ pub(crate) fn parse_probe(
         out.push(w);
     }
     out.extend(extra_usage(
-        profile,
+        home,
         rl.get("extra_usage"),
         Source::UsageProbe,
         now,
@@ -171,14 +164,10 @@ pub(crate) fn parse_probe(
 pub(crate) fn probe(
     m: &AdapterManifest,
     host: &Host,
-    profile: &Profile,
+    home: &Home,
 ) -> Result<Option<Vec<LimitWindow>>> {
-    let home = profile.home.to_string_lossy();
-    let env = if is_default(host, profile) {
-        ("CLAUDE_CONFIG_DIR", None)
-    } else {
-        ("CLAUDE_CONFIG_DIR", Some(home.as_ref()))
-    };
+    let (ek, ev) = run_env(home, host);
+    let env = (ek.as_str(), ev.as_deref());
     let cwd = host.cache_dir().join("probe");
     let out = host.run(
         m,
@@ -196,10 +185,43 @@ pub(crate) fn probe(
         Duration::from_secs(60),
     )?;
     Ok(parse_probe(
-        profile,
+        home,
         &String::from_utf8_lossy(&out.stdout),
         Utc::now(),
     ))
+}
+
+/// A probe scope is a string in some versions and an object in others
+/// (`{"model":{"display_name":"Fable"},"surface":null}`). Normalize to a short
+/// lowercase name; a scoped limit with an unreadable scope falls back to its
+/// native kind so it never collides with the unscoped window.
+fn probe_scope(v: Option<&Value>, native: &str) -> Option<String> {
+    let v = v?;
+    if v.is_null() {
+        return None;
+    }
+    if let Some(s) = v.as_str() {
+        return Some(s.to_string());
+    }
+    let mut parts = Vec::new();
+    if let Some(m) = v.get("model") {
+        let name = m
+            .get("display_name")
+            .or_else(|| m.get("id"))
+            .and_then(Value::as_str)
+            .or_else(|| m.as_str());
+        if let Some(n) = name {
+            parts.push(n.to_lowercase());
+        }
+    }
+    if let Some(sfc) = v.get("surface").and_then(Value::as_str) {
+        parts.push(sfc.to_lowercase());
+    }
+    if parts.is_empty() {
+        Some(native.to_string())
+    } else {
+        Some(parts.join("/"))
+    }
 }
 
 #[cfg(test)]
@@ -207,12 +229,14 @@ mod tests {
     use super::*;
     use fleet_core::LimitKind;
 
-    fn profile() -> Profile {
-        Profile {
+    fn home() -> Home {
+        Home {
             agent: ID.into(),
             id: "claude-code:/h/.claude".into(),
             label: "default".into(),
-            home: "/h/.claude".into(),
+            path: "/h/.claude".into(),
+            layout: "default".into(),
+            auto: true,
         }
     }
 
@@ -225,7 +249,8 @@ mod tests {
         r#"{"kind":"weekly_all","group":"weekly","percent":63.5,"resets_at":"2026-12-24T00:00:00+00:00","scope":null,"severity":"warning","is_active":true},"#,
         r#"{"kind":"weekly_sonnet","group":"weekly","percent":10,"resets_at":null,"scope":"sonnet","severity":"normal","is_active":false},"#,
         r#"{"kind":"mystery","group":"other","percent":1,"resets_at":null,"scope":null},"#,
-        r#"{"group":"weekly","percent":5}],"#,
+        r#"{"group":"weekly","percent":5},"#,
+        r#"{"kind":"weekly_scoped","group":"weekly","percent":0,"scope":{"model":{"display_name":"Fable"},"surface":null}}],"#,
         r#""extra_usage":{"is_enabled":true,"monthly_limit":2000,"used_credits":500,"utilization":25,"currency":"USD"}}}}"#,
         "\n",
         r#"{"type":"result","subtype":"success"}"#,
@@ -235,8 +260,8 @@ mod tests {
     #[test]
     fn parses_probe_output() {
         let now = Utc::now();
-        let l = parse_probe(&profile(), OUTPUT, now).unwrap();
-        assert_eq!(l.len(), 5); // item without a kind is skipped
+        let l = parse_probe(&home(), OUTPUT, now).unwrap();
+        assert_eq!(l.len(), 6); // item without a kind is skipped
         assert_eq!(
             (l[0].kind.clone(), l[0].native_kind.as_str(), l[0].percent),
             (LimitKind::Rolling, "session", Some(42.0))
@@ -251,8 +276,10 @@ mod tests {
         );
         assert_eq!(l[1].severity.as_deref(), Some("warning"));
         assert_eq!(l[2].scope.as_deref(), Some("sonnet"));
+        let scoped = l.iter().find(|w| w.native_kind == "weekly_scoped").unwrap();
+        assert_eq!(scoped.scope.as_deref(), Some("fable"));
         assert_eq!(l[3].kind, LimitKind::Other);
-        let e = &l[4];
+        let e = &l[5];
         assert_eq!(
             (e.kind.clone(), e.percent, e.used, e.limit),
             (LimitKind::Credits, Some(25.0), Some(500.0), Some(2000.0))
@@ -261,8 +288,8 @@ mod tests {
 
     #[test]
     fn probe_without_report_is_none_and_disabled_extra_skipped() {
-        assert!(parse_probe(&profile(), "{\"type\":\"result\"}\nnope\n", Utc::now()).is_none());
+        assert!(parse_probe(&home(), "{\"type\":\"result\"}\nnope\n", Utc::now()).is_none());
         let off = r#"{"usage_report":{"rate_limits":{"limits":[],"extra_usage":{"is_enabled":false,"monthly_limit":null,"used_credits":null,"utilization":null,"currency":null}}}}"#;
-        assert!(parse_probe(&profile(), off, Utc::now()).unwrap().is_empty());
+        assert!(parse_probe(&home(), off, Utc::now()).unwrap().is_empty());
     }
 }
