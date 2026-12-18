@@ -241,6 +241,28 @@ pub struct SessionView {
     pub account_source: Option<String>,
 }
 
+/// A conversation seen in the request history, alive or not.
+#[derive(Debug, Clone, Serialize)]
+pub struct Conversation {
+    pub agent: String,
+    pub session_id: String,
+    /// The home of its latest request (a continued conversation moves).
+    pub home_id: String,
+    pub home_label: String,
+    pub account: Option<AccountKey>,
+    pub account_name: Option<String>,
+    pub project: Option<String>,
+    pub git_branch: Option<String>,
+    pub first_ts: Option<String>,
+    pub last_ts: Option<String>,
+    pub requests: i64,
+    pub output_tokens: i64,
+    /// Filled by the caller from the agent adapter.
+    pub title: Option<String>,
+    /// A live process is running it right now.
+    pub alive: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GroupBy {
     Account,
@@ -1291,6 +1313,69 @@ impl Store {
 
     /// Token sums per group for requests at or after `since`, with the
     /// attribution grade counts of each row (M3).
+    /// Most recently active conversations (main threads only), newest first.
+    pub fn conversations(
+        &self,
+        since: Option<DateTime<Utc>>,
+        limit: usize,
+    ) -> Result<Vec<Conversation>> {
+        let labels = self.labels()?;
+        let homes: BTreeMap<String, String> = self
+            .home_records(None)?
+            .into_iter()
+            .map(|h| (h.id, h.label))
+            .collect();
+        let alive: BTreeSet<(String, String)> = self
+            .sessions(true, false)?
+            .into_iter()
+            .map(|s| (s.session.agent, s.session.session_id))
+            .collect();
+        let latest = |col: &str, extra: &str| {
+            format!(
+                "(SELECT {col} FROM requests r2 WHERE r2.agent=r.agent AND r2.session_id=r.session_id \
+                 {extra} ORDER BY r2.ts DESC LIMIT 1)"
+            )
+        };
+        let sql = format!(
+            "SELECT agent, session_id, MIN(ts), MAX(ts), COUNT(*), COALESCE(SUM(output_tokens),0), {}, {}, {}, {}
+             FROM requests r WHERE is_subagent=0 AND (?1 IS NULL OR ts >= ?1)
+             GROUP BY agent, session_id ORDER BY MAX(ts) DESC LIMIT ?2",
+            latest("home_id", ""),
+            latest("project", "AND r2.project IS NOT NULL"),
+            latest("git_branch", "AND r2.git_branch IS NOT NULL"),
+            latest("account", "AND r2.account IS NOT NULL"),
+        );
+        let since = since.map(|t| t.to_rfc3339_opts(SecondsFormat::Millis, true));
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(params![since, limit as i64], |r| {
+            Ok(Conversation {
+                agent: r.get(0)?,
+                session_id: r.get(1)?,
+                first_ts: r.get(2)?,
+                last_ts: r.get(3)?,
+                requests: r.get(4)?,
+                output_tokens: r.get(5)?,
+                home_id: r.get(6)?,
+                project: r.get(7)?,
+                git_branch: r.get(8)?,
+                account: r.get(9)?,
+                home_label: String::new(),
+                account_name: None,
+                title: None,
+                alive: false,
+            })
+        })?;
+        let mut out = Vec::new();
+        for c in rows {
+            let mut c = c?;
+            c.home_label = homes.get(&c.home_id).cloned().unwrap_or_default();
+            c.account_name = c.account.as_deref().map(|a| account_name(a, &labels));
+            c.alive = alive.contains(&(c.agent.clone(), c.session_id.clone()));
+            out.push(c);
+        }
+        Ok(out)
+    }
+
     pub fn usage(&self, since: Option<DateTime<Utc>>, by: GroupBy) -> Result<Vec<UsageRow>> {
         let key = match by {
             GroupBy::Account => "COALESCE(account,'')",
@@ -1519,6 +1604,42 @@ mod tests {
     }
 
     const NOW: &str = "2026-03-01T12:00:00Z";
+
+    #[test]
+    fn conversations_newest_first_follow_the_latest_home() {
+        let s = Store::open_in_memory().unwrap();
+        let mut a = req("h1", "a1", 3, "2026-03-01T01:00:00Z", Some("v:A:"));
+        a.session_id = "old".into();
+        s.record_request(&a).unwrap();
+        // "s1" starts in h1, then is continued in h2 as another account.
+        s.record_request(&req("h1", "b1", 1, "2026-03-01T02:00:00Z", Some("v:A:")))
+            .unwrap();
+        s.record_request(&req("h2", "b2", 2, "2026-03-01T03:00:00Z", Some("v:B:")))
+            .unwrap();
+        let mut sub = req("h2", "b3", 50, "2026-03-01T04:00:00Z", Some("v:B:"));
+        sub.is_subagent = true;
+        s.record_request(&sub).unwrap();
+        let list = s.conversations(None, 10).unwrap();
+        assert_eq!(
+            list.iter()
+                .map(|c| c.session_id.as_str())
+                .collect::<Vec<_>>(),
+            ["s1", "old"]
+        );
+        let c = &list[0];
+        assert_eq!(
+            (c.home_id.as_str(), c.account.as_deref()),
+            ("h2", Some("v:B:"))
+        );
+        // Subagent requests don't count as the conversation's own turns.
+        assert_eq!((c.requests, c.output_tokens), (2, 3));
+        assert!(!c.alive);
+        let recent = s
+            .conversations(Some(t("2026-03-01T01:30:00Z")), 10)
+            .unwrap();
+        assert_eq!(recent.len(), 1);
+        assert_eq!(s.conversations(None, 1).unwrap().len(), 1);
+    }
 
     #[test]
     fn login_timeline_extends_and_switches() {

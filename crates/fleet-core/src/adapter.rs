@@ -109,6 +109,12 @@ pub trait AgentAdapter: Send + Sync {
         to: &Home,
         session_id: &str,
     ) -> anyhow::Result<ContinuePlan>;
+
+    /// The conversation's title as the agent shows it (a name the user gave
+    /// it, or one the agent generated), if the agent records one.
+    fn session_title(&self, _host: &Host, _home: &Home, _session_id: &str) -> Option<String> {
+        None
+    }
 }
 
 /// Built-in plugin registry. (Sandboxed WASM and external tiers come later.)

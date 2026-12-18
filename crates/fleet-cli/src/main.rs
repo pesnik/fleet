@@ -98,6 +98,15 @@ enum Cmd {
         /// Only sessions waiting on you.
         #[arg(long)]
         waiting: bool,
+        /// Recent conversations, running or ended, newest first (with titles).
+        #[arg(long, conflicts_with_all = ["all", "waiting"])]
+        recent: bool,
+        /// With --recent: how far back.
+        #[arg(long, default_value = "7d", requires = "recent")]
+        since: String,
+        /// With --recent: how many.
+        #[arg(long, default_value_t = 30, requires = "recent")]
+        limit: usize,
         #[arg(long)]
         json: bool,
     },
@@ -243,6 +252,34 @@ pub fn usage_json(store: &Store, since: &str, by: &str) -> Result<Value> {
 
 pub fn sessions_json(store: &Store, all: bool, waiting: bool) -> Result<Value> {
     Ok(serde_json::to_value(store.sessions(!all, waiting)?)?)
+}
+
+/// Recent conversations with their titles, read through each agent's adapter.
+pub fn recent_conversations(
+    store: &Store,
+    since: &str,
+    limit: usize,
+) -> Result<Vec<fleet_core::store::Conversation>> {
+    let since = Utc::now() - parse_since(since)?;
+    let mut list = store.conversations(Some(since), limit)?;
+    let reg = registry(store, &[]);
+    let host = Host::new();
+    let mut homes = std::collections::BTreeMap::new();
+    for h in store.home_records(None)? {
+        homes.insert(h.id.clone(), h);
+    }
+    for c in &mut list {
+        if let (Some(a), Some(h)) = (reg.get(&c.agent), homes.get(&c.home_id)) {
+            c.title = a.session_title(&host, &h.to_home(), &c.session_id);
+        }
+    }
+    Ok(list)
+}
+
+pub fn recent_json(store: &Store, since: &str, limit: usize) -> Result<Value> {
+    Ok(serde_json::to_value(recent_conversations(
+        store, since, limit,
+    )?)?)
 }
 
 fn print_json(v: &Value) {
@@ -634,7 +671,26 @@ fn run(cmd: Cmd) -> Result<u8> {
             yes,
             args,
         } => continue_as(&session, &account, yes, &args),
-        Cmd::Sessions { all, waiting, json } => {
+        Cmd::Sessions {
+            recent: true,
+            since,
+            limit,
+            json,
+            ..
+        } => {
+            let st = Store::open_default()?;
+            run_sync(&st, LimitMode::Cached, true)?;
+            let list = recent_conversations(&st, &since, limit)?;
+            if json {
+                print_json(&serde_json::to_value(&list)?);
+            } else {
+                print!("{}", render::conversations(&list, Utc::now()));
+            }
+            Ok(0)
+        }
+        Cmd::Sessions {
+            all, waiting, json, ..
+        } => {
             let st = Store::open_default()?;
             run_sync(&st, LimitMode::Cached, false)?;
             let list = st.sessions(!all, waiting)?;

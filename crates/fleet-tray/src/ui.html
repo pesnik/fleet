@@ -65,6 +65,7 @@ h3{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--mut)
 .hb .t{font-size:12px;display:flex;justify-content:space-between;gap:6px;margin-bottom:3px}
 .hb .t span:last-child{color:var(--mut);font-variant-numeric:tabular-nums}
 svg text{fill:var(--mut);font-size:9px}
+.sess select.cont{display:none}.sess:hover select.cont,.sess select.cont:focus{display:block}
 select.cont{margin-top:5px;font:inherit;font-size:11.5px;color:var(--fg);background:var(--card);border:1px solid var(--line);border-radius:6px;padding:2px 4px;max-width:100%}
 .err{color:var(--bad);font-size:12px;padding:6px 2px}
 .spin{display:inline-block;width:10px;height:10px;border:2px solid var(--mut);border-top-color:transparent;border-radius:50%;animation:s .8s linear infinite;vertical-align:-1px}
@@ -86,13 +87,13 @@ footer{display:flex;align-items:center;gap:8px;padding:7px 12px;border-top:1px s
   <footer><span id="foot"></span><span class="sp" style="flex:1"></span><button class="ghost" id="quit">Quit</button></footer>
 </div>
 <script>
-const S={tab:'accounts',status:null,sessions:null,homes:null,usage:{},range:'7d',busy:{},err:{},edit:null,waitingOnly:false};
+const S={tab:'accounts',status:null,sessions:null,recent:null,sview:'running',homes:null,usage:{},range:'7d',busy:{},err:{},edit:null};
 let seq=0;const pend={};
 function call(cmd,args={}){return new Promise(res=>{const id=++seq;pend[id]=res;window.ipc.postMessage(JSON.stringify({id,cmd,args}))})}
 window.fleet={recv(id,r){const f=pend[id];delete pend[id];f&&f(r)},
   push(kind,r){if(kind==='status'&&r.ok){S.status=r.data;render()}},
   shown(){$('#main').scrollTop=0;loadAll()},
-  tab(t){S.tab=t;if(t==='usage')load('usage');render()}};
+  tab(t){if(t==='recent'){S.tab='sessions';S.sview='recent';load('recent')}else S.tab=t;if(t==='usage')load('usage');render()}};
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const noMail=s=>String(s??'').replace(/[^\s@]+@[^\s@]+/g,'•••');
@@ -114,6 +115,7 @@ async function load(kind,force){
   if(kind==='status')r=await call('status');
   else if(kind==='probe')r=await call('probe');
   else if(kind==='sessions')r=await call('sessions');
+  else if(kind==='recent')r=await call('recent');
   else if(kind==='homes')r=await call('homes');
   else if(kind==='usage'){
     const [a,d,m]=await Promise.all([call('usage',{since:S.range,by:'account'}),call('usage',{since:S.range,by:'day'}),call('usage',{since:S.range,by:'model'})]);
@@ -124,7 +126,7 @@ async function load(kind,force){
   else S.err[kind]=r.error||'failed';
   render();
 }
-function loadAll(){load('status');load('sessions');load('homes');if(S.tab==='usage')load('usage')}
+function loadAll(){load('status');load('sessions');load('homes');if(S.tab==='sessions'&&S.sview==='recent')load('recent');if(S.tab==='usage')load('usage')}
 
 function tabs(){
   const waiting=(S.sessions||[]).filter(s=>s.status==='waiting').length;
@@ -181,20 +183,41 @@ function vAccounts(){
   return h;
 }
 
+function contSelect(sid,homeId){
+  const targets=(S.homes||[]).filter(x=>x.status==='followed'&&x.current?.account&&x.id!==homeId);
+  if(!targets.length)return '';
+  return `<select class="cont" data-s="${esc(sid)}" title="Continue this conversation in another folder / account"><option value="">Continue as…</option>${targets.map(x=>`<option value="${esc(x.label)}">${esc(x.label)} · ${esc(accountName(x.current.account)||x.current.account_name)}</option>`).join('')}</select>`;
+}
+function viewSeg(){
+  return `<div class="seg">${[['running','Running'],['waiting','Waiting'],['recent','Recent']].map(([k,l])=>`<button data-sview="${k}" class="${S.sview===k?'on':''}">${l}</button>`).join('')}</div>`;
+}
+function vRecent(){
+  let h=`<div class="row" style="margin-bottom:6px"><div class="small mut" style="flex:1">Last 7 days, running or ended</div>${viewSeg()}</div>`;
+  if(!S.recent)return h+(S.err.recent?`<div class="err">${esc(S.err.recent)}</div>`:`<div class="empty"><span class="spin"></span></div>`);
+  if(!S.recent.length)return h+`<div class="empty">No conversations in the last 7 days.</div>`;
+  h+=`<div class="card" style="padding:2px 10px">`;
+  for(const c of S.recent){
+    const proj=(c.project||'').split('/').filter(Boolean).pop()||'';
+    const acct=accountName(c.account)||c.account_name||'unknown account';
+    h+=`<div class="sess"><div class="dot ${c.alive?'busy':'idle'}" title="${c.alive?'running':'ended'}"></div><div style="flex:1;min-width:0"><div class="row"><div class="name" style="font-size:12.5px" title="${esc(c.title||'')}">${esc(c.title||'(untitled)')}</div><span style="flex:1"></span><span class="small mut" style="white-space:nowrap">${c.last_ts?ago(c.last_ts):''}</span></div><div class="small mut" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(proj)} · ${esc(c.home_label)} · ${esc(acct)} · <span title="${esc(c.session_id)}">${esc(c.session_id.slice(0,8))}</span></div>${contSelect(c.session_id,c.home_id)}</div></div>`;
+  }
+  return h+`</div>`;
+}
+
 function vSessions(){
+  if(S.sview==='recent')return vRecent();
   if(!S.sessions)return S.err.sessions?`<div class="err">${esc(S.err.sessions)}</div>`:`<div class="empty"><span class="spin"></span></div>`;
   let list=[...S.sessions].sort((a,b)=>(b.status==='waiting')-(a.status==='waiting')||Date.parse(b.status_updated_at||0)-Date.parse(a.status_updated_at||0));
   const w=list.filter(s=>s.status==='waiting').length;
-  if(S.waitingOnly)list=list.filter(s=>s.status==='waiting');
-  let h=`<div class="row" style="margin-bottom:6px"><div class="small mut" style="flex:1">${S.sessions.length} running · ${w} waiting on you</div><div class="seg"><button class="${S.waitingOnly?'':'on'}" data-act="wall">All</button><button class="${S.waitingOnly?'on':''}" data-act="wonly">Waiting</button></div></div>`;
-  if(!list.length)return h+`<div class="empty">No ${S.waitingOnly?'waiting ':''}sessions.</div>`;
+  if(S.sview==='waiting')list=list.filter(s=>s.status==='waiting');
+  let h=`<div class="row" style="margin-bottom:6px"><div class="small mut" style="flex:1">${S.sessions.length} running · ${w} waiting</div>${viewSeg()}</div>`;
+  if(!list.length)return h+`<div class="empty">No ${S.sview==='waiting'?'waiting ':'running '}sessions.</div>`;
   h+=`<div class="card" style="padding:2px 10px">`;
   for(const s of list){
     const proj=(s.cwd||'').split('/').filter(Boolean).pop()||'';
     const home=(s.home_id||'').split('/').pop();
     const acct=accountName(s.account)||s.account_name||'unknown account';
-    const targets=(S.homes||[]).filter(x=>x.status==='followed'&&x.current?.account&&x.id!==s.home_id);
-    const cont=targets.length?`<select class="cont" data-s="${esc(s.session_id)}" title="Continue this conversation in another folder / account"><option value="">Continue as…</option>${targets.map(x=>`<option value="${esc(x.label)}">${esc(x.label)} · ${esc(accountName(x.current.account)||x.current.account_name)}</option>`).join('')}</select>`:'';
+    const cont=contSelect(s.session_id,s.home_id);
     h+=`<div class="sess"><div class="dot ${s.status==='waiting'?'waiting':(s.status==='busy'||s.status==='working')?'busy':'idle'}"></div><div style="flex:1;min-width:0"><div class="row"><div class="name" style="font-size:12.5px">${esc(s.name||proj)}</div><span style="flex:1"></span><span class="small mut" style="white-space:nowrap">${esc(s.status||'')}${s.status_updated_at?' · '+ago(s.status_updated_at):''}</span></div><div class="small mut" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(proj)} · ${esc(acct)} · ${esc(home)}</div>${cont}</div></div>`;
   }
   return h+`</div>`;
@@ -257,6 +280,7 @@ async function saveLabel(acct){const v=$('#ed').value.trim();S.edit=null;if(v){c
 document.addEventListener('click',async e=>{
   const b=e.target.closest('button');if(!b)return;
   if(b.dataset.tab){S.tab=b.dataset.tab;if(S.tab==='usage'&&!S.usage[S.range])load('usage');render();$('#main').scrollTop=0;return}
+  if(b.dataset.sview){S.sview=b.dataset.sview;if(S.sview==='recent')load('recent');render();return}
   if(b.dataset.range){S.range=b.dataset.range;render();load('usage');return}
   if(b.id==='refresh'){loadAll();return}
   if(b.id==='probe'){load('probe');return}
@@ -266,7 +290,6 @@ document.addEventListener('click',async e=>{
   else if(act==='savelabel')saveLabel(b.dataset.a);
   else if(act==='run'){const r=await call('run',{account:b.dataset.a});if(!r.ok){S.err.status=r.error;render()}}
   else if(act==='adopt'||act==='ignore'||act==='adoptall'){b.disabled=true;const r=await call(act,{home:b.dataset.h});if(!r.ok)S.err.homes=r.error;load('homes');load('status')}
-  else if(act==='wall'||act==='wonly'){S.waitingOnly=act==='wonly';render()}
 });
 document.addEventListener('change',async e=>{
   const sel=e.target.closest('select.cont');if(!sel||!sel.value)return;

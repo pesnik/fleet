@@ -675,3 +675,30 @@ fn to_dump_check(dump: &str, secret: &str) {
     assert!(!dump.contains("credentials"));
     assert!(!dump.contains("settings.json"));
 }
+
+#[test]
+fn session_title_prefers_the_users_name_then_the_latest_generated_one() {
+    let t = T::new();
+    let (a, h) = (t.adapter(), t.host());
+    let home = t.default_home();
+    let line = |ty: &str, key: &str, v: &str| {
+        format!("{{\"type\":\"{ty}\",\"{key}\":\"{v}\",\"sessionId\":\"x\"}}\n")
+    };
+    t.write(
+        ".claude/projects/-tmp-t/t1.jsonl",
+        &(line("ai-title", "aiTitle", "First guess")
+            + &line("ai-title", "aiTitle", "Better guess")),
+    );
+    assert_eq!(
+        a.session_title(&h, &home, "t1").as_deref(),
+        Some("Better guess")
+    );
+    t.write(
+        ".claude/projects/-tmp-t/t2.jsonl",
+        &(line("custom-title", "customTitle", "My name")
+            + &line("ai-title", "aiTitle", "Generated")),
+    );
+    assert_eq!(a.session_title(&h, &home, "t2").as_deref(), Some("My name"));
+    assert_eq!(a.session_title(&h, &home, "missing"), None);
+    assert_eq!(a.session_title(&h, &home, "../t1"), None);
+}

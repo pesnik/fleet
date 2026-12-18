@@ -393,9 +393,29 @@ impl AgentAdapter for ClaudeCode {
             warnings,
         })
     }
+
+    fn session_title(&self, host: &Host, home: &Home, session_id: &str) -> Option<String> {
+        let path = self.transcript_path(host, home, session_id)?;
+        transcript_title(host, &self.manifest, &path)
+    }
 }
 
 impl ClaudeCode {
+    /// The transcript of `session_id` in `home`: under the project folder
+    /// Claude Code derives from the working directory, else any project folder.
+    fn transcript_path(&self, host: &Host, home: &Home, session_id: &str) -> Option<PathBuf> {
+        if session_id.is_empty() || session_id.contains(['/', '\\']) || session_id.contains("..") {
+            return None;
+        }
+        let m = &self.manifest;
+        let file = format!("{session_id}.jsonl");
+        host.read_dir(m, &home.path.join("projects"))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|d| d.join(&file))
+            .find(|p| host.exists(m, p))
+    }
+
     fn launch_command_args(&self, home: &Home, args: Vec<String>) -> LaunchSpec {
         LaunchSpec {
             program: "claude".into(),
@@ -404,6 +424,50 @@ impl ClaudeCode {
             cwd: None,
         }
     }
+}
+
+/// The title Claude Code shows for a conversation: the last name the user gave
+/// it (`custom-title`), else the last generated one (`ai-title`). Reads the
+/// end of the transcript first, where the latest title usually is.
+fn transcript_title(host: &Host, m: &AdapterManifest, path: &Path) -> Option<String> {
+    const TAIL: u64 = 256 * 1024;
+    let len = host.metadata(m, path).ok()?.len();
+    let scan = |from: u64| {
+        let (mut custom, mut ai) = (None, None);
+        if let Ok(rd) = host.open_at(m, path, from) {
+            for line in rd.lines().map_while(|l| l.ok()) {
+                let custom_line = line.contains("\"type\":\"custom-title\"");
+                if !custom_line && !line.contains("\"type\":\"ai-title\"") {
+                    continue;
+                }
+                let Ok(v) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
+                let t = v
+                    .get(if custom_line {
+                        "customTitle"
+                    } else {
+                        "aiTitle"
+                    })
+                    .and_then(Value::as_str)
+                    .map(|t| t.trim().to_string())
+                    .filter(|t| !t.is_empty());
+                if custom_line {
+                    custom = t.or(custom);
+                } else {
+                    ai = t.or(ai);
+                }
+            }
+        }
+        (custom, ai)
+    };
+    let (custom, ai) = scan(len.saturating_sub(TAIL));
+    if custom.is_some() || ai.is_some() || len <= TAIL {
+        return custom.or(ai);
+    }
+    // A name given early on may only be near the start: read the whole file.
+    let (custom, ai) = scan(0);
+    custom.or(ai)
 }
 
 /// The model, effort and permission mode a conversation last ran with, as

@@ -3,7 +3,8 @@
 use crate::StatusData;
 use chrono::{DateTime, Utc};
 use fleet_core::store::{
-    account_name, AccountView, HomeRecord, HomeView, LoginInterval, SessionView, UsageRow,
+    account_name, AccountView, Conversation, HomeRecord, HomeView, LoginInterval, SessionView,
+    UsageRow,
 };
 use fleet_core::sync::SyncReport;
 use fleet_core::SessionStatus;
@@ -271,6 +272,43 @@ pub fn history(
         )
         .ok();
     }
+    o
+}
+
+/// `fleet sessions --recent`: id prefix (enough for `fleet continue`), age, where, title.
+pub fn conversations(list: &[Conversation], now: DateTime<Utc>) -> String {
+    if list.is_empty() {
+        return "no conversations in that time\n".into();
+    }
+    let mut o = String::new();
+    for c in list {
+        let age = c
+            .last_ts
+            .as_deref()
+            .and_then(|t| t.parse::<DateTime<Utc>>().ok())
+            .map_or("-".into(), |t| fmt_secs((now - t).num_seconds().max(0)));
+        let project = c
+            .project
+            .as_deref()
+            .and_then(|p| p.rsplit('/').next())
+            .unwrap_or("-");
+        let title = c.title.as_deref().unwrap_or("(untitled)");
+        let title: String = if title.chars().count() > 60 {
+            title.chars().take(59).chain(['…']).collect()
+        } else {
+            title.to_string()
+        };
+        let live = if c.alive { "  [running]" } else { "" };
+        writeln!(
+            o,
+            "{}  {age:>6}  {:<16} {:<14} {project:<20} {title}{live}",
+            &c.session_id[..c.session_id.len().min(8)],
+            c.home_label,
+            c.account_name.as_deref().unwrap_or("-"),
+        )
+        .ok();
+    }
+    o.push_str("Continue one elsewhere: fleet continue <id> --as <home or account>\n");
     o
 }
 

@@ -149,6 +149,16 @@ pub fn router(st: Arc<AppState>) -> Router {
             ),
         )
         .route(
+            "/v1/conversations",
+            get(
+                |State(s): State<Arc<AppState>>, Query(q): Query<HashMap<String, String>>| async move {
+                    let since = q.get("since").map_or("7d", String::as_str);
+                    let limit = q.get("limit").and_then(|l| l.parse().ok()).unwrap_or(30usize).min(200);
+                    api(crate::recent_json(&s.store.lock().unwrap(), since, limit))
+                },
+            ),
+        )
+        .route(
             "/v1/usage",
             get(
                 |State(s): State<Arc<AppState>>, Query(q): Query<HashMap<String, String>>| async move {

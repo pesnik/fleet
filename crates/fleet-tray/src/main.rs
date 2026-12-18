@@ -65,6 +65,7 @@ fn command_for(cmd: &str, args: &Value) -> Result<Vec<String>, String> {
         "status" => v(&["status", "--json"]),
         "probe" => v(&["status", "--json", "--probe"]),
         "sessions" => v(&["sessions", "--json"]),
+        "recent" => v(&["sessions", "--recent", "--json", "--limit", "40"]),
         "homes" => v(&["homes", "--json"]),
         "usage" => {
             let since = pick(args, "since", &["1d", "7d", "30d", "90d"], "7d");
@@ -289,7 +290,7 @@ fn main() {
                         });
                     show_at(&window, &webview, r);
                     if let Ok(t) = std::env::var("FLEET_TRAY_OPEN") {
-                        if ["accounts", "sessions", "usage", "homes"].contains(&t.as_str()) {
+                        if ["accounts", "sessions", "recent", "usage", "homes"].contains(&t.as_str()) {
                             let _ = webview.evaluate_script(&format!("fleet.tab('{t}')"));
                         }
                     }
