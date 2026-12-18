@@ -1,0 +1,16 @@
+{
+  "oauthAccount": {
+    "accountUuid": "acc-0002",
+    "organizationUuid": "org-0002",
+    "organizationName": "Other Org",
+    "emailAddress": "other@example.invalid",
+    "billingType": "stripe_subscription"
+  },
+  "cachedUsageUtilization": {
+    "fetchedAtMs": 1797561000000,
+    "utilization": {
+      "five_hour": {"utilization": 80, "resets_at": null},
+      "extra_usage": {"is_enabled": false, "monthly_limit": null, "used_credits": null, "utilization": null}
+    }
+  }
+}

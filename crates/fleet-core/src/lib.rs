@@ -1,0 +1,12 @@
+//! Fleet kernel. Nothing in this crate may mention a specific agent: agent
+//! knowledge lives in adapter crates (see `docs/RESEARCH.md` §8.0–8.2).
+
+pub mod adapter;
+pub mod host;
+pub mod model;
+pub mod store;
+pub mod sync;
+
+pub use adapter::{ActivityBatch, AdapterManifest, AgentAdapter, LimitMode, Registry};
+pub use host::Host;
+pub use model::*;

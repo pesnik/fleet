@@ -1,0 +1,27 @@
+{
+  "numStartups": 3,
+  "oauthAccount": {
+    "accountUuid": "acc-0001",
+    "organizationUuid": "org-0001",
+    "organizationName": "Example Org",
+    "emailAddress": "user@example.invalid",
+    "organizationType": "claude_team",
+    "billingType": "stripe_subscription"
+  },
+  "cachedUsageUtilization": {
+    "fetchedAtMs": 1797561435984,
+    "accountUuid": "acc-0001",
+    "utilization": {
+      "five_hour": {"utilization": 12, "utilization_precise": 12.5, "resets_at": "2026-12-18T07:30:00+00:00"},
+      "seven_day": {"utilization": 27, "resets_at": "2026-12-24T00:00:00+00:00"},
+      "seven_day_opus": null,
+      "seven_day_sonnet": {"utilization": 40.5, "resets_at": null},
+      "seven_day_cowork": {"utilization": 3, "resets_at": null},
+      "future_window": {"utilization": 9, "resets_at": null},
+      "pace": null,
+      "indicator": "ok",
+      "usage_scopes": {"utilization": "not a number"},
+      "extra_usage": {"is_enabled": true, "monthly_limit": 5000, "used_credits": 1250, "utilization": 25}
+    }
+  }
+}
