@@ -14,3 +14,4 @@ serde_json.workspace = true
 chrono.workspace = true
 tray-icon = "0.28"
 tao = "0.38"
+wry = "0.58"
