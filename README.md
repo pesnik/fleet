@@ -1,8 +1,10 @@
+<img src="docs/brand/icon.svg" width="88" align="right" alt="">
+
 # Fleet (working name)
 
 A local-first, open-source hub for coding-agent usage. It shows each of your **accounts'** usage limits, the sessions running on your machine and the tokens they use, and exposes them through a CLI, a localhost API and an MCP server, so status bars, dashboards and agents can ask "which account has room left?".
 
-Claude Code is the first supported agent. The kernel is agent-agnostic, and other agents plug in as adapters. Design and research: [docs/RESEARCH.md](docs/RESEARCH.md).
+Claude Code is the first supported agent. The kernel is agent-agnostic, and other agents plug in as adapters. Design and research: [docs/RESEARCH.md](docs/RESEARCH.md). Look and feel: [docs/design.md](docs/design.md).
 
 > Not affiliated with or endorsed by Anthropic. Fleet never reads, stores or forwards login credentials, never proxies model traffic, and never switches accounts on its own.
 

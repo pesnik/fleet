@@ -3,90 +3,161 @@
 <head>
 <meta charset="utf-8">
 <style>
+/* Fleet design tokens. docs/design.md explains each one. */
 :root{
-  --bg:#f6f6f7;--card:#fff;--fg:#1d1d1f;--mut:#6e6e73;--line:#e4e4e7;--track:#ececef;
-  --ok:#2f9e6b;--warn:#d9822b;--bad:#d64545;--acc:#5b5bd6;--accbg:#ededfc;
+  color-scheme:light dark;
+  /* Type: SF Pro on Apple platforms, Segoe UI Variable on Windows. */
+  --font:-apple-system,BlinkMacSystemFont,"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
+  --font-num:ui-rounded,"SF Pro Rounded",var(--font);
+  /* Space: a 4 px grid. */
+  --s1:4px;--s2:8px;--s3:12px;--s4:16px;
+  /* Radius: concentric. Panel 20, inset 8 → card 12, inset 8 → inner 4; controls are capsules. */
+  --r-panel:20px;--r-card:12px;--r-inner:8px;--r-cap:999px;
+  /* Colour: system semantic colours (fallbacks here, Apple's own below). */
+  --label:rgb(0 0 0/.85);--label-2:rgb(0 0 0/.55);--label-3:rgb(0 0 0/.28);
+  --separator:rgb(0 0 0/.1);--fill:rgb(0 0 0/.06);--fill-2:rgb(0 0 0/.1);
+  --surface:#f5f5f7;--card:#fff;--thumb:#fff;
+  --accent:#007aff;--on-accent:#fff;
+  --ok:#34c759;--warn:#ff9500;--bad:#ff3b30;
+  --shadow:0 1px 2px rgb(0 0 0/.08),0 0 0 .5px rgb(0 0 0/.06);
+  --ease:cubic-bezier(.2,.8,.2,1);
 }
 @media (prefers-color-scheme:dark){:root{
-  --bg:#1c1c1e;--card:#262628;--fg:#f2f2f4;--mut:#9a9aa1;--line:#36363a;--track:#38383c;
-  --ok:#3fb37f;--warn:#eb9a45;--bad:#ef6363;--acc:#8b8bf0;--accbg:#2f2f4a;
+  --label:rgb(255 255 255/.88);--label-2:rgb(255 255 255/.55);--label-3:rgb(255 255 255/.25);
+  --separator:rgb(255 255 255/.1);--fill:rgb(255 255 255/.07);--fill-2:rgb(255 255 255/.12);
+  --surface:#1e1e20;--card:#2a2a2d;--thumb:rgb(255 255 255/.2);
+  --accent:#0a84ff;--ok:#30d158;--warn:#ff9f0a;--bad:#ff453a;
+  --shadow:0 1px 2px rgb(0 0 0/.3),0 0 0 .5px rgb(255 255 255/.06);
 }}
+/* On Apple platforms, take the system's own colours: they follow the
+   person's accent colour, dark mode and Increase Contrast. */
+@supports (color:-apple-system-label){:root{
+  --label:-apple-system-label;--label-2:-apple-system-secondary-label;--label-3:-apple-system-tertiary-label;
+  --separator:-apple-system-separator;--accent:-apple-system-control-accent;
+  --ok:-apple-system-green;--warn:-apple-system-orange;--bad:-apple-system-red;
+}}
+/* Over a material (Liquid Glass, vibrancy, Mica) the page is clear and cards
+   are a light veil, never a second pane of glass. */
+html[data-material]:not([data-material=none]){
+  --surface:transparent;--card:rgb(255 255 255/.55);--thumb:rgb(255 255 255/.9);
+}
+@media (prefers-color-scheme:dark){html[data-material]:not([data-material=none]){
+  --card:rgb(255 255 255/.07);--thumb:rgb(255 255 255/.18);
+}}
+@media (prefers-contrast:more){:root,html[data-material]{
+  --separator:var(--label-3);--card:var(--surface);
+  --shadow:0 0 0 1px var(--label-3);
+}}
+
 *{box-sizing:border-box}
-html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);
-  font:13px/1.35 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;-webkit-user-select:none;user-select:none;overflow:hidden}
+html,body{margin:0;height:100%;background:var(--surface);color:var(--label);
+  font:13px/1.3 var(--font);-webkit-font-smoothing:antialiased;
+  -webkit-user-select:none;user-select:none;overflow:hidden;cursor:default}
 #app{display:flex;flex-direction:column;height:100%}
-header{display:flex;align-items:center;gap:10px;padding:12px 14px 8px}
-header .logo{width:22px;height:22px;border-radius:50%;border:3px solid var(--fg);position:relative;flex:none}
-header .logo:after{content:"";position:absolute;inset:4px;border-radius:50%;background:var(--fg)}
-header h1{font-size:15px;margin:0;font-weight:650}
-header .sub{color:var(--mut);font-size:11.5px}
-header .sp{flex:1}
-button{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:7px;padding:4px 9px;cursor:pointer}
-button:hover{border-color:var(--mut)}
-button.pri{background:var(--acc);border-color:var(--acc);color:#fff}
-button.small{font-size:11.5px;padding:2px 7px}
-button.ghost{background:none;border-color:transparent;padding:3px 6px;color:var(--mut)}
-button.ghost:hover{color:var(--fg);border-color:var(--line)}
-button:disabled{opacity:.5;cursor:default}
-nav{display:flex;gap:2px;padding:0 10px 8px;border-bottom:1px solid var(--line)}
-nav button{border:none;background:none;padding:5px 10px;border-radius:7px;color:var(--mut);font-weight:550}
-nav button.on{background:var(--accbg);color:var(--acc)}
-nav .badge{display:inline-block;min-width:16px;padding:0 4px;margin-left:4px;border-radius:8px;background:var(--warn);color:#fff;font-size:10.5px;line-height:16px;text-align:center}
-main{flex:1;overflow:auto;padding:10px 12px 14px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:11px;padding:11px 12px;margin-bottom:9px}
-.row{display:flex;align-items:center;gap:8px}
-.name{font-weight:650;font-size:13.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.chip{font-size:10.5px;padding:1px 6px;border-radius:6px;background:var(--track);color:var(--mut);white-space:nowrap}
-.mut{color:var(--mut)}.small{font-size:11.5px}
-.where{margin:3px 0 8px;font-size:11.5px;color:var(--mut)}
-.lim{display:grid;grid-template-columns:92px 1fr 40px;gap:8px;align-items:center;margin:5px 0 1px}
-.lim .k{font-size:11.5px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.bar{height:7px;border-radius:4px;background:var(--track);overflow:hidden}
-.bar i{display:block;height:100%;border-radius:4px}
-.lim .p{text-align:right;font-variant-numeric:tabular-nums;font-weight:600;font-size:12px}
-.lim .r{grid-column:2/4;font-size:10.5px;color:var(--mut);margin-top:-3px}
-.stale{opacity:.55}
-.edit{border:1px solid var(--acc);border-radius:6px;padding:2px 6px;font:inherit;background:var(--bg);color:var(--fg);width:150px}
-.banner{background:var(--accbg);border-radius:11px;padding:10px 12px;margin-bottom:10px;display:flex;gap:10px;align-items:center}
-.empty{color:var(--mut);text-align:center;padding:30px 10px}
-.sess{display:flex;gap:9px;align-items:flex-start;padding:8px 2px;border-bottom:1px solid var(--line)}
-.sess:last-child{border:none}
-.dot{width:8px;height:8px;border-radius:50%;margin-top:5px;flex:none}
+svg.i{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;vertical-align:-3px;flex:none}
+
+/* Header: the mark, the name, and a toolbar of capsules. */
+header{display:flex;align-items:center;gap:var(--s2);padding:14px 14px 10px 16px}
+header .mark{width:26px;height:26px;flex:none}
+header h1{font-size:15px;line-height:18px;margin:0;font-weight:650;letter-spacing:-.01em}
+header .sub{color:var(--label-2);font-size:11px;line-height:14px}
+.sp{flex:1}
+
+/* Buttons are capsules: plain (fill), prominent (accent) or borderless. */
+button{font:500 12px/16px var(--font);color:var(--label);background:var(--fill);border:none;border-radius:var(--r-cap);
+  padding:4px 11px;cursor:default;transition:background .16s var(--ease),transform .16s var(--ease);white-space:nowrap}
+button:hover{background:var(--fill-2)}
+button:active{transform:scale(.97)}
+button.pri{background:var(--accent);color:var(--on-accent)}
+button.pri:hover{filter:brightness(1.08)}
+button.small{font-size:11px;padding:2px 9px}
+button.ghost{background:none;color:var(--label-2);padding:3px 8px}
+button.ghost:hover{background:var(--fill);color:var(--label)}
+button.icon{width:26px;height:26px;padding:0;display:inline-grid;place-items:center}
+button:disabled{opacity:.45}
+:focus{outline:none}
+:focus-visible{outline:3px solid color-mix(in srgb,var(--accent) 50%,transparent);outline-offset:1px}
+
+/* Tabs: a segmented control with a raised thumb. */
+nav{display:flex;margin:0 12px 10px;padding:2px;background:var(--fill);border-radius:var(--r-cap)}
+nav button{flex:1;background:none;padding:4px 6px;color:var(--label-2);font-weight:550}
+nav button:hover{background:none;color:var(--label)}
+nav button.on{background:var(--thumb);color:var(--label);box-shadow:var(--shadow)}
+.badge{display:inline-block;min-width:15px;padding:0 4px;margin-left:4px;border-radius:var(--r-cap);background:var(--warn);color:#fff;font:600 10px/15px var(--font-num);text-align:center}
+
+main{flex:1;overflow:auto;padding:0 8px 12px}
+main::-webkit-scrollbar{width:8px}main::-webkit-scrollbar-thumb{background:var(--fill-2);border-radius:var(--r-cap);border:2px solid transparent;background-clip:padding-box}
+
+/* Cards: content sits on these, not on the glass directly. */
+.card{background:var(--card);border-radius:var(--r-card);padding:12px 12px 11px;margin-bottom:var(--s2);box-shadow:var(--shadow)}
+.row{display:flex;align-items:center;gap:var(--s2)}
+.name{font-weight:600;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chip{font:500 10.5px/16px var(--font);padding:0 7px;border-radius:var(--r-cap);background:var(--fill);color:var(--label-2);white-space:nowrap}
+.mut{color:var(--label-2)}.small{font-size:11px;line-height:14px}
+.where{margin:4px 0 8px;font-size:11px;color:var(--label-2)}
+
+/* Meters: one per limit window. */
+.lim{display:grid;grid-template-columns:86px 1fr 44px;column-gap:var(--s2);align-items:center;margin:7px 0 2px}
+.lim .k{font-size:11px;color:var(--label-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bar{height:6px;border-radius:var(--r-cap);background:var(--fill-2);overflow:hidden}
+.bar i{display:block;height:100%;border-radius:var(--r-cap);transition:width .4s var(--ease)}
+.lim .p{text-align:right;font:600 13px/16px var(--font-num);font-variant-numeric:tabular-nums}
+.lim .r{grid-column:2/4;font-size:10.5px;color:var(--label-2);margin-top:1px}
+.stale{opacity:.5}
+.edit{border:none;box-shadow:0 0 0 2px var(--accent);border-radius:var(--r-inner);padding:3px 7px;font:inherit;background:var(--card);color:var(--label);width:160px}
+
+/* Callouts: tinted by meaning. */
+.banner{background:color-mix(in srgb,var(--accent) 12%,var(--card));border-radius:var(--r-card);padding:10px 12px;margin-bottom:var(--s2);display:flex;gap:10px;align-items:center}
+.banner.ok{background:color-mix(in srgb,var(--ok) 14%,var(--card))}
+.note{padding:7px 10px;margin-bottom:var(--s2);border-radius:var(--r-inner);background:color-mix(in srgb,var(--warn) 14%,transparent);font-size:11px;line-height:14px}
+.card .note{margin:8px 0 0}
+.empty{color:var(--label-2);text-align:center;padding:36px 10px}
+
+/* Lists: sessions and conversations. */
+.sess{display:flex;gap:10px;align-items:flex-start;padding:9px 2px;box-shadow:0 .5px 0 var(--separator)}
+.sess:last-child{box-shadow:none}
+.dot{width:8px;height:8px;border-radius:50%;margin-top:4px;flex:none}
 .waiting{background:var(--warn);box-shadow:0 0 0 3px color-mix(in srgb,var(--warn) 25%,transparent)}
-.limited{background:var(--bad)}.busy{background:var(--ok)}.idle{background:var(--mut)}
-.seg{display:inline-flex;background:var(--track);border-radius:8px;padding:2px}
-.seg button{border:none;background:none;padding:3px 10px;border-radius:6px;color:var(--mut)}
-.seg button.on{background:var(--card);color:var(--fg);box-shadow:0 1px 2px #0002}
-.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:10px 0}
-.stat{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:8px 10px}
-.stat b{display:block;font-size:16px;font-variant-numeric:tabular-nums}
-.stat span{font-size:10.5px;color:var(--mut)}
-h3{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--mut);margin:14px 2px 6px;font-weight:600}
-.hb{display:grid;grid-template-columns:1fr 54px;gap:8px;align-items:center;margin:6px 0}
-.hb .t{font-size:12px;display:flex;justify-content:space-between;gap:6px;margin-bottom:3px}
-.hb .t span:last-child{color:var(--mut);font-variant-numeric:tabular-nums}
-svg text{fill:var(--mut);font-size:9px}
+.limited{background:var(--bad)}.busy{background:var(--ok)}.idle{background:var(--label-3)}
+
+.seg{display:inline-flex;background:var(--fill);border-radius:var(--r-cap);padding:2px}
+.seg button{background:none;padding:2px 10px;color:var(--label-2);font-size:11px}
+.seg button:hover{background:none;color:var(--label)}
+.seg button.on{background:var(--thumb);color:var(--label);box-shadow:var(--shadow)}
+
+/* Usage. */
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:var(--s2);margin:10px 0}
+.stat{background:var(--card);border-radius:var(--r-card);padding:9px 11px;box-shadow:var(--shadow)}
+.stat b{display:block;font:600 19px/23px var(--font-num);font-variant-numeric:tabular-nums}
+.stat span{font-size:10.5px;color:var(--label-2)}
+h3{font-size:11px;color:var(--label-2);margin:14px 6px 6px;font-weight:600}
+.hb{display:grid;grid-template-columns:1fr 54px;gap:var(--s2);align-items:center;margin:7px 0}
+.hb .t{font-size:12px;display:flex;justify-content:space-between;gap:6px;margin-bottom:4px}
+.hb .t span:last-child{color:var(--label-2);font-variant-numeric:tabular-nums}
+svg text{fill:var(--label-2);font-size:9px}
+
 .sess select.cont{display:none}.sess:hover select.cont,.sess select.cont:focus,.sess select.cont.show{display:block}
-select.pol{font:inherit;font-size:11px;color:var(--mut);background:none;border:none;padding:0}
-select.cont{margin-top:5px;font:inherit;font-size:11.5px;color:var(--fg);background:var(--card);border:1px solid var(--line);border-radius:6px;padding:2px 4px;max-width:100%}
-.err{color:var(--bad);font-size:12px;padding:6px 2px}
-.spin{display:inline-block;width:10px;height:10px;border:2px solid var(--mut);border-top-color:transparent;border-radius:50%;animation:s .8s linear infinite;vertical-align:-1px}
+select.pol{font:inherit;font-size:11px;color:var(--label-2);background:none;border:none;padding:0}
+select.cont{margin-top:6px;font:500 11px/16px var(--font);color:var(--label);background:var(--fill);border:none;border-radius:var(--r-cap);padding:3px 8px;max-width:100%}
+.err{color:var(--bad);font-size:12px;padding:6px 6px}
+.spin{display:inline-block;width:11px;height:11px;border:1.6px solid var(--label-3);border-top-color:var(--label-2);border-radius:50%;animation:s .8s linear infinite;vertical-align:-2px}
 @keyframes s{to{transform:rotate(360deg)}}
-footer{display:flex;align-items:center;gap:8px;padding:7px 12px;border-top:1px solid var(--line);font-size:11px;color:var(--mut)}
+footer{display:flex;align-items:center;gap:var(--s2);padding:6px 10px 8px 16px;font-size:11px;color:var(--label-2)}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation-duration:2s!important}}
 </style>
 </head>
 <body>
 <div id="app">
   <header>
-    <div class="logo"></div>
+    <svg class="mark" id="mark" viewBox="0 0 24 24" aria-hidden="true"></svg>
     <div><h1>Fleet</h1><div class="sub" id="sub">loading…</div></div>
     <div class="sp"></div>
-    <button class="ghost" id="refresh" title="Refresh">↻</button>
+    <button class="icon" id="refresh" title="Refresh" aria-label="Refresh"></button>
     <button id="probe" title="Read every account's limits again now (Claude Code's own /usage, no model call)">Check limits</button>
   </header>
   <nav id="nav"></nav>
   <main id="main"></main>
-  <footer><span id="foot"></span><span class="sp" style="flex:1"></span><button class="ghost" id="quit">Quit</button></footer>
+  <footer><span id="foot"></span><span class="sp"></span><button class="ghost small" id="quit">Quit Fleet</button></footer>
 </div>
 <script>
 const S={tab:'accounts',pick:null,hist:{},confirm:null,status:null,sessions:null,recent:null,sview:'running',homes:null,usage:{},range:'7d',busy:{},err:{},edit:null};
@@ -97,6 +168,18 @@ window.fleet={recv(id,r){const f=pend[id];delete pend[id];f&&f(r)},
   shown(){$('#main').scrollTop=0;loadAll();load('probe')},
   tab(t){if(t==='recent'){S.tab='sessions';S.sview='recent';load('recent')}else S.tab=t;if(t==='usage')load('usage');render()}};
 const $=s=>document.querySelector(s);
+// Icons: SF Symbols-style strokes (1.6 on a 16 grid, round ends).
+const I={
+  refresh:'<svg class="i" viewBox="0 0 16 16"><path d="M13.2 8a5.2 5.2 0 1 1-1.6-3.75"/><path d="M11.9 1.9v2.6H9.3"/></svg>',
+  pencil:'<svg class="i" viewBox="0 0 16 16"><path d="M10.6 2.9l2.5 2.5L6 12.5l-3.1.6.6-3.1z"/></svg>'};
+// The Fleet mark: a dial opened at the bottom, filled to the highest usage now.
+function dial(p){
+  const at=d=>{const a=(135+d)*Math.PI/180;return [(12+8.5*Math.cos(a)).toFixed(2),(12+8.5*Math.sin(a)).toFixed(2)]};
+  const [sx,sy]=at(0),[ex,ey]=at(270),f=Math.max(0,Math.min(100,p??0))*2.7,[vx,vy]=at(f);
+  return `<path d="M${sx} ${sy}A8.5 8.5 0 1 1 ${ex} ${ey}" stroke="var(--label-3)" stroke-width="2.6" fill="none" stroke-linecap="round"/>`+
+    (p>0?`<path d="M${sx} ${sy}A8.5 8.5 0 ${f>180?1:0} 1 ${vx} ${vy}" stroke="${p>=100?'var(--bad)':p>=80?'var(--warn)':'var(--accent)'}" stroke-width="2.6" fill="none" stroke-linecap="round"/>`:'')+
+    `<circle cx="12" cy="12" r="2.6" fill="var(--label)"/>`;
+}
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const noMail=s=>String(s??'').replace(/[^\s@]+@[^\s@]+/g,'•••');
 function dur(sec){sec=Math.max(0,Math.round(sec));if(sec<60)return sec+'s';if(sec<3600)return Math.floor(sec/60)+'m';
@@ -148,7 +231,7 @@ function accountCard(a){
   let h=`<div class="card"><div class="row">`+
     (editing?`<input class="edit" id="ed" value="${esc(a.label||'')}" placeholder="name this account">`:`<div class="name" title="${esc(a.name)}">${esc(aname(a))}</div>`)+
     `<span style="flex:1"></span>`+
-    (editing?`<button class="ghost" data-act="savelabel" data-a="${esc(a.account)}">Save</button>`:`<button class="ghost" data-act="label" data-a="${esc(a.account)}" title="Rename">✎</button>`)+
+    (editing?`<button class="ghost" data-act="savelabel" data-a="${esc(a.account)}">Save</button>`:`<button class="ghost" data-act="label" data-a="${esc(a.account)}" title="Rename" aria-label="Rename">${I.pencil}</button>`)+
     (a.homes_now.length?`<button data-act="run" data-a="${esc(a.account)}" title="Open Claude Code signed in as this account">Open</button>`:'')+
     `</div><div class="row" style="margin-top:4px;flex-wrap:wrap;gap:5px">`+
     (a.plan?`<span class="chip">${esc(a.plan)}</span>`:'')+
@@ -160,9 +243,9 @@ function accountCard(a){
     const when=l.reset_passed?'reset since last read':(l.resets_at?'resets in '+dur((Date.parse(l.resets_at)-Date.now())/1000):'');
     const read=age<60?'read just now':(old?'last read ':'read ')+dur(age)+' ago';
     const pct=l.percent==null?'–':(old?'≥':'')+Math.round(p)+'%';
-    h+=`<div class="lim ${f&&!old?'':'stale'}"><div class="k" title="${esc(l.native_kind)}">${esc(kname(l))}</div><div class="bar"><i style="width:${Math.min(100,p)}%;background:${f?col(p):'var(--mut)'}"></i></div><div class="p" title="${old?'Usage only goes up until the reset, so this is the least it can be now':''}">${pct}</div><div class="r">${when}${when?' · ':''}${read}${(old||!f)&&S.busy.probe?' · checking…':''}</div></div>`;
+    h+=`<div class="lim ${f&&!old?'':'stale'}"><div class="k" title="${esc(l.native_kind)}">${esc(kname(l))}</div><div class="bar"><i style="width:${Math.min(100,p)}%;background:${f?col(p):'var(--label-2)'}"></i></div><div class="p" title="${old?'Usage only goes up until the reset, so this is the least it can be now':''}">${pct}</div><div class="r">${when}${when?' · ':''}${read}${(old||!f)&&S.busy.probe?' · checking…':''}</div></div>`;
   }
-  if(a.refresh_error)h+=`<div class="small" style="margin-top:6px;padding:6px 8px;border-radius:8px;background:color-mix(in srgb,var(--warn) 14%,transparent)">Can't read live limits in <b>${esc(a.refresh_error.home)}</b>: ${esc(noMail(a.refresh_error.error))}</div>`;
+  if(a.refresh_error)h+=`<div class="note">Can't read live limits in <b>${esc(a.refresh_error.home)}</b>: ${esc(noMail(a.refresh_error.error))}</div>`;
   return h+`</div>`;
 }
 
@@ -172,9 +255,9 @@ function vAccounts(){
   if(st.proposed_homes>0)h+=`<div class="banner"><div style="flex:1"><b>${st.proposed_homes} more folders found</b><div class="small mut">Fleet only reads folders you confirm. Follow them to see every account.</div></div><button class="pri" data-act="adoptall">Follow all</button></div>`;
   if(S.err.probe)h+=`<div class="err">${esc(S.err.probe)}</div>`;
   const best=(S.pick||[]).find(p=>p.verdict==='use');
-  if(best)h+=`<div class="banner" style="background:color-mix(in srgb,var(--ok) 14%,transparent)"><div style="flex:1;min-width:0"><div class="small mut">Use next</div><b>${esc(accountName(best.account)||best.name)}</b> <span class="small mut">in ${esc(best.homes.join(', '))}</span><div class="small mut">${esc(best.reason)}</div></div><button data-act="run" data-a="${esc(best.account)}">Open</button></div>`;
+  if(best)h+=`<div class="banner ok"><div style="flex:1;min-width:0"><div class="small mut">Use next</div><b>${esc(accountName(best.account)||best.name)}</b> <span class="small mut">in ${esc(best.homes.join(', '))}</span><div class="small mut">${esc(best.reason)}</div></div><button data-act="run" data-a="${esc(best.account)}">Open</button></div>`;
   else if(S.pick)h+=`<div class="banner"><div class="small">No account is free right now.</div></div>`;
-  for(const m of st.mixed_homes||[])h+=`<div class="small" style="padding:6px 10px;margin-bottom:8px;border-radius:9px;background:color-mix(in srgb,var(--warn) 14%,transparent)"><b>${esc(m.home.label)}</b> is signed in as ${esc(m.signed_in_as||'nobody')}, but its running sessions use ${esc(m.sessions_on.map(([a,n])=>n+' on '+a).join(', '))}.</div>`;
+  for(const m of st.mixed_homes||[])h+=`<div class="note"><b>${esc(m.home.label)}</b> is signed in as ${esc(m.signed_in_as||'nobody')}, but its running sessions use ${esc(m.sessions_on.map(([a,n])=>n+' on '+a).join(', '))}.</div>`;
   const all=[...(st.accounts||[])].sort((a,b)=>(b.homes_now.length>0)-(a.homes_now.length>0)||peak(b)-peak(a));
   const live=all.filter(a=>a.homes_now.length||a.limits.some(fresh));
   const past=all.filter(a=>!live.includes(a));
@@ -184,11 +267,11 @@ function vAccounts(){
     h+=`<h3>Seen in history · not signed in (${past.length})</h3><div class="card" style="padding:4px 12px">`;
     for(const a of past){
       const editing=S.edit===a.account;
-      h+=`<div class="row" style="padding:6px 0;border-bottom:1px solid var(--line)">`+
+      h+=`<div class="row" style="padding:6px 0;border-bottom:1px solid var(--separator)">`+
         (editing?`<input class="edit" id="ed" value="${esc(a.label||'')}" placeholder="name this account">`:`<div class="name" style="font-size:12.5px;font-weight:550" title="${esc(a.name)}">${esc(aname(a))}</div>`)+
         (a.plan?`<span class="chip">${esc(a.plan)}</span>`:'')+`<span style="flex:1"></span>`+
         `<span class="small mut">${a.last_activity?'active '+ago(a.last_activity):''}</span>`+
-        (editing?`<button class="ghost" data-act="savelabel" data-a="${esc(a.account)}">Save</button>`:`<button class="ghost" data-act="label" data-a="${esc(a.account)}" title="Rename">✎</button>`)+`</div>`;
+        (editing?`<button class="ghost" data-act="savelabel" data-a="${esc(a.account)}">Save</button>`:`<button class="ghost" data-act="label" data-a="${esc(a.account)}" title="Rename" aria-label="Rename">${I.pencil}</button>`)+`</div>`;
     }
     h+=`</div>`;
   }
@@ -250,10 +333,10 @@ function vUsage(){
   if(days.length>1){
     const W=372,H=90,max=Math.max(...days.map(d=>d.requests)),bw=W/days.length;
     h+=`<h3>Requests per day</h3><div class="card" style="padding:8px 8px 4px"><svg width="${W-18}" height="${H+14}" viewBox="0 0 ${W} ${H+14}">`+
-      days.map((d,i)=>{const bh=max?d.requests/max*H:0;return `<rect x="${i*bw+1}" y="${H-bh}" width="${Math.max(1,bw-2)}" height="${bh}" rx="2" fill="var(--acc)"><title>${d.key}: ${d.requests} requests</title></rect>`}).join('')+
+      days.map((d,i)=>{const bh=max?d.requests/max*H:0;return `<rect x="${i*bw+1}" y="${H-bh}" width="${Math.max(1,bw-2)}" height="${bh}" rx="2" fill="var(--accent)"><title>${d.key}: ${d.requests} requests</title></rect>`}).join('')+
       `<text x="0" y="${H+11}">${days[0].key.slice(5)}</text><text x="${W}" y="${H+11}" text-anchor="end">${days[days.length-1].key.slice(5)}</text></svg></div>`;
   }
-  const bars=(rows,label)=>{const mx=Math.max(1,...rows.map(r=>r.requests));return rows.map(r=>`<div class="hb"><div><div class="t"><span>${esc(label(r))}</span><span>${num(r.output_tokens)} out</span></div><div class="bar"><i style="width:${r.requests/mx*100}%;background:var(--acc)"></i></div></div><div class="small mut" style="text-align:right">${num(r.requests)}</div></div>`).join('')};
+  const bars=(rows,label)=>{const mx=Math.max(1,...rows.map(r=>r.requests));return rows.map(r=>`<div class="hb"><div><div class="t"><span>${esc(label(r))}</span><span>${num(r.output_tokens)} out</span></div><div class="bar"><i style="width:${r.requests/mx*100}%;background:var(--accent)"></i></div></div><div class="small mut" style="text-align:right">${num(r.requests)}</div></div>`).join('')};
   const accs=[...u.account].sort((a,b)=>b.requests-a.requests);
   h+=`<h3>By account</h3><div class="card">${accs.length?bars(accs,r=>r.account?(accountName(r.account)||r.key):'unknown account'):'<div class="mut small">No usage in this range.</div>'}</div>`;
   const ms=[...u.model].sort((a,b)=>b.requests-a.requests).slice(0,6);
@@ -273,7 +356,7 @@ function homeActions(x,cur){
          :`<button class="ghost small" data-act="askunfollow" data-h="${id}">Unfollow</button>`)+`</div>`;
   const hist=S.hist[x.id];
   if(hist){
-    h+=`<div style="margin-top:6px;border-top:1px solid var(--line);padding-top:6px">`;
+    h+=`<div style="margin-top:6px;border-top:1px solid var(--separator);padding-top:6px">`;
     if(hist==='loading')h+=`<span class="spin"></span>`;
     else if(!hist.length)h+=`<div class="small mut">No logins recorded yet.</div>`;
     else for(const l of [...hist].reverse()){
@@ -311,7 +394,8 @@ function render(){
   const st=S.status,n=st?.accounts?.length;
   $('#sub').textContent=st?`${n} account${n===1?'':'s'} · ${(S.sessions||[]).length} sessions`:'loading…';
   $('#probe').disabled=!!S.busy.probe;$('#probe').innerHTML=S.busy.probe?'<span class="spin"></span> Checking':'Check limits';
-  $('#refresh').innerHTML=S.busy.status?'<span class="spin"></span>':'↻';
+  $('#refresh').innerHTML=S.busy.status?'<span class="spin"></span>':I.refresh;
+  const pk=Math.max(-1,...(st?.accounts||[]).map(peak));$('#mark').innerHTML=dial(pk<0?null:pk);
   $('#foot').textContent='Updated '+new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'});
   const v={accounts:vAccounts,sessions:vSessions,usage:vUsage,homes:vHomes}[S.tab]();
   const m=$('#main'),top=m.scrollTop;m.innerHTML=v;m.scrollTop=top;
@@ -348,6 +432,7 @@ document.addEventListener('change',async e=>{
 });
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!S.edit)call('hide')});
 if(window.__fleetStartTab&&window.__fleetStartTab!=='accounts')fleet.tab(window.__fleetStartTab);
+call('material').then(r=>{if(r.ok)document.documentElement.dataset.material=r.data});
 render();loadAll();
 setInterval(()=>{if(document.hasFocus()&&!S.busy.probe)load('probe')},60000);
 setInterval(()=>{if(document.hasFocus())render()},15000);

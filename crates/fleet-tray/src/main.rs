@@ -208,21 +208,136 @@ fn peak(status: &Value) -> Option<f64> {
         .reduce(f64::max)
 }
 
-/// A 32×32 ring with a dot, used as a template image so macOS tints it.
-fn icon() -> Icon {
-    let n = 32u32;
-    let mut px = vec![0u8; (n * n * 4) as usize];
-    let c = (n as f32 - 1.0) / 2.0;
-    for y in 0..n {
-        for x in 0..n {
-            let d = ((x as f32 - c).powi(2) + (y as f32 - c).powi(2)).sqrt();
-            if (9.0..=14.5).contains(&d) || d <= 4.0 {
-                let i = ((y * n + x) * 4) as usize;
-                px[i..i + 4].copy_from_slice(&[0, 0, 0, 255]);
+/// The Fleet mark as a menu bar template image: a dial (a ring opened at the
+/// bottom) around a dot. The solid part of the dial is the highest usage now,
+/// the faint part the room left, so the icon reads like a battery gauge.
+/// macOS tints template images for light, dark and tinted menu bars.
+fn icon(peak: Option<f64>) -> Icon {
+    Icon::from_rgba(dial(peak), DIAL, DIAL).expect("icon")
+}
+
+const DIAL: u32 = 36; // 18 pt at 2x
+
+/// The pixels of [`icon`]: black, with the shape in the alpha channel.
+fn dial(peak: Option<f64>) -> Vec<u8> {
+    const N: u32 = DIAL;
+    const SS: u32 = 4; // supersampling per axis
+    let (c, r, hw, dot) = (17.5f32, 12.5f32, 2.6f32, 3.6f32);
+    let sweep = 270.0f32;
+    let fill = peak.map(|p| (p.clamp(0.0, 100.0) as f32) / 100.0 * sweep);
+    let cap = |deg: f32| {
+        let a = (135.0 + deg).to_radians();
+        (c + r * a.cos(), c + r * a.sin())
+    };
+    // Inside the arc from the start up to `to` degrees, with round caps.
+    let on_arc = |x: f32, y: f32, to: f32| {
+        let (dx, dy) = (x - c, y - c);
+        let t = (dy.atan2(dx).to_degrees() - 135.0).rem_euclid(360.0);
+        let near = |(px, py): (f32, f32)| (x - px).hypot(y - py) <= hw;
+        ((dx.hypot(dy) - r).abs() <= hw && t <= to) || near(cap(0.0)) || near(cap(to))
+    };
+    let mut px = vec![0u8; (N * N * 4) as usize];
+    for y in 0..N {
+        for x in 0..N {
+            let mut a = 0.0f32;
+            for sy in 0..SS {
+                for sx in 0..SS {
+                    let fx = x as f32 + (sx as f32 + 0.5) / SS as f32;
+                    let fy = y as f32 + (sy as f32 + 0.5) / SS as f32;
+                    let solid = (fx - c).hypot(fy - c) <= dot
+                        || fill.is_some_and(|f| f > 0.0 && on_arc(fx, fy, f));
+                    a += if solid {
+                        1.0
+                    } else if on_arc(fx, fy, sweep) {
+                        0.32
+                    } else {
+                        0.0
+                    };
+                }
             }
+            let i = ((y * N + x) * 4) as usize;
+            let a = (a / (SS * SS) as f32 * 255.0).round() as u8;
+            px[i..i + 4].copy_from_slice(&[0, 0, 0, a]);
         }
     }
-    Icon::from_rgba(px, n, n).expect("icon")
+    px
+}
+
+/// Corner radius of the panel, matching macOS 26/27 popover panels.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+const RADIUS: f64 = 20.0;
+
+/// The content view wry made, as a window handle for window-vibrancy: the
+/// material has to sit behind the web view, not behind tao's own view.
+#[cfg(target_os = "macos")]
+struct ContentView(std::ptr::NonNull<std::ffi::c_void>);
+
+#[cfg(target_os = "macos")]
+impl raw_window_handle::HasWindowHandle for ContentView {
+    fn window_handle(
+        &self,
+    ) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
+        let raw = raw_window_handle::AppKitWindowHandle::new(self.0);
+        // The view lives as long as the window, which outlives this call.
+        Ok(unsafe { raw_window_handle::WindowHandle::borrow_raw(raw.into()) })
+    }
+}
+
+/// Put the platform's own material behind the panel and say which one, so
+/// the page knows whether to paint a background itself.
+fn apply_material(window: &Window, webview: &WebView) -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        use window_vibrancy::{
+            apply_liquid_glass, apply_vibrancy, LiquidGlassOptions, NSGlassEffectViewStyle,
+            NSVisualEffectMaterial, NSVisualEffectState,
+        };
+        use wry::WebViewExtMacOS;
+        let _ = window;
+        let ns_window = webview.ns_window();
+        let Some(content) = ns_window.contentView() else {
+            return "none";
+        };
+        let host = ContentView(std::ptr::NonNull::from(&*content).cast());
+        let wk = webview.webview();
+        // Liquid Glass (macOS 26+). It follows the person's Clear/Tinted
+        // setting and Reduce Transparency on its own.
+        let glass = LiquidGlassOptions::new(NSGlassEffectViewStyle::Regular)
+            .radius(RADIUS)
+            .content_view(&wk);
+        let kind = if apply_liquid_glass(&host, glass).is_ok() {
+            "glass"
+        } else if apply_vibrancy(
+            &host,
+            NSVisualEffectMaterial::Popover,
+            Some(NSVisualEffectState::Active),
+            Some(RADIUS),
+        )
+        .is_ok()
+        {
+            "vibrancy"
+        } else {
+            "none"
+        };
+        ns_window.invalidateShadow();
+        kind
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = webview;
+        if window_vibrancy::apply_mica(window, None).is_ok() {
+            "mica"
+        } else if window_vibrancy::apply_acrylic(window, None).is_ok() {
+            "acrylic"
+        } else {
+            "none"
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = (window, webview);
+        "none"
+    }
 }
 
 /// The background poll: refresh readings older than 5 minutes (the agent's own
@@ -290,15 +405,22 @@ fn main() {
         });
     }
 
-    let window = WindowBuilder::new()
+    // A material shows through only where the window and page are clear.
+    let clear = cfg!(any(target_os = "macos", target_os = "windows"));
+    let builder = WindowBuilder::new()
         .with_title("Fleet")
         .with_inner_size(LogicalSize::new(WIDTH, HEIGHT))
         .with_decorations(false)
         .with_resizable(false)
         .with_always_on_top(true)
         .with_visible(false)
-        .build(&event_loop)
-        .expect("window");
+        .with_transparent(clear);
+    #[cfg(target_os = "macos")]
+    let builder = {
+        use tao::platform::macos::WindowBuilderExtMacOS;
+        builder.with_has_shadow(true)
+    };
+    let window = builder.build(&event_loop).expect("window");
     let ipc_proxy = Mutex::new(proxy.clone());
     // Test mode (`FLEET_TRAY_OPEN=<tab>`): open on that tab and stay open without focus.
     let test_tab = std::env::var("FLEET_TRAY_OPEN").ok();
@@ -309,6 +431,7 @@ fn main() {
     let webview = WebViewBuilder::new()
         .with_initialization_script(format!("window.__fleetStartTab='{start_tab}';"))
         .with_html(HTML)
+        .with_transparent(clear)
         .with_ipc_handler(move |req| {
             if let Ok(p) = ipc_proxy.lock() {
                 let _ = p.send_event(UserEvent::Ipc(req.into_body()));
@@ -316,6 +439,10 @@ fn main() {
         })
         .build(&window)
         .expect("webview");
+    let material = apply_material(&window, &webview);
+    if test_tab.is_some() {
+        eprintln!("fleet-tray: material {material}");
+    }
 
     // Right-click menu; a left click opens the panel.
     let menu = Menu::new();
@@ -332,7 +459,7 @@ fn main() {
                 tray = TrayIconBuilder::new()
                     .with_menu(Box::new(menu.clone()))
                     .with_menu_on_left_click(false)
-                    .with_icon_templated(icon())
+                    .with_icon_templated(icon(None))
                     .with_title("Fleet")
                     .with_tooltip("Fleet")
                     .build()
@@ -387,6 +514,7 @@ fn main() {
                         *flow = ControlFlow::Exit;
                     }
                     "hide" => window.set_visible(false),
+                    "material" => spawn(&proxy, id, move || json!({"ok": true, "data": material})),
                     "run" => match arg(&args, "account") {
                         Some(a) => {
                             window.set_visible(false);
@@ -446,9 +574,9 @@ fn main() {
                 // Any status reply also refreshes the menu bar title.
                 if let Some(t) = &tray {
                     if reply["ok"].as_bool() == Some(true) && reply["data"]["accounts"].is_array() {
-                        let title =
-                            peak(&reply["data"]).map_or("Fleet".into(), |p| format!("{p:.0}%"));
-                        t.set_title(Some(title));
+                        let p = peak(&reply["data"]);
+                        t.set_title(Some(p.map_or("Fleet".into(), |p| format!("{p:.0}%"))));
+                        let _ = t.set_icon_templated(Some(icon(p)));
                     }
                 }
                 let js = if id == 0 {
@@ -494,5 +622,22 @@ mod tests {
         ]}]});
         assert_eq!(peak(&s), Some(40.0));
         assert_eq!(peak(&json!({"accounts": []})), None);
+    }
+
+    #[test]
+    fn the_dial_fills_with_usage() {
+        // Alpha on the ring at the top (half way round) and at the right
+        // (three quarters round, at 5.5 px from the centre row).
+        let alpha = |p, x: u32, y: u32| dial(p)[((y * DIAL + x) * 4 + 3) as usize];
+        let (top, right) = ((17, 5), (30, 17));
+        assert!(alpha(None, top.0, top.1) < 120, "faint when unknown");
+        assert!(alpha(Some(60.0), top.0, top.1) > 200, "solid past half");
+        assert!(
+            alpha(Some(60.0), right.0, right.1) < 120,
+            "faint beyond 60%"
+        );
+        assert!(alpha(Some(100.0), right.0, right.1) > 200);
+        assert_eq!(alpha(Some(50.0), 17, 34), 0, "open at the bottom");
+        assert_eq!(alpha(Some(50.0), 17, 17), 255, "the dot");
     }
 }
