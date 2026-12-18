@@ -3,9 +3,11 @@ resolver = "2"
 members = ["crates/fleet-core", "crates/fleet-claude", "crates/fleet-cli", "crates/fleet-tray"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 license = "Apache-2.0"
+repository = "https://github.com/pesnik/fleet"
+homepage = "https://github.com/pesnik/fleet"
 rust-version = "1.80"
 
 [workspace.dependencies]
@@ -18,6 +20,10 @@ dirs = "5"
 wait-timeout = "0.2"
 fleet-core = { path = "crates/fleet-core" }
 fleet-claude = { path = "crates/fleet-claude" }
+
+# The profile that 'dist' will build with
+[profile.dist]
+inherits = "release"
 
 [profile.release]
 lto = "thin"

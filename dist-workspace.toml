@@ -1,0 +1,21 @@
+[workspace]
+members = ["cargo:."]
+
+# Config for 'dist'
+[dist]
+cargo-dist-version = "0.34.0"
+ci = "github"
+installers = ["shell", "powershell", "homebrew"]
+tap = "pesnik/homebrew-tap"
+publish-jobs = ["homebrew"]
+targets = ["aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"]
+install-path = "CARGO_HOME"
+install-updater = false
+pr-run-mode = "plan"
+
+# The tray needs GTK, a tray indicator and WebKitGTK on Linux.
+[dist.dependencies.apt]
+libgtk-3-dev = "*"
+libxdo-dev = "*"
+libayatana-appindicator3-dev = "*"
+libwebkit2gtk-4.1-dev = "*"

@@ -1,0 +1,13 @@
+{
+  "name": "fleet",
+  "description": "Fleet: limits, sessions and usage across your coding-agent accounts",
+  "owner": { "name": "Fleet contributors", "url": "https://github.com/pesnik/fleet" },
+  "plugins": [
+    {
+      "name": "fleet",
+      "source": "./plugins/fleet",
+      "description": "Know which account has room, see sessions stopped by a limit, and move work to another account with one command. Needs the fleet CLI.",
+      "category": "productivity"
+    }
+  ]
+}

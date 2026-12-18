@@ -1,8 +1,11 @@
 //! `fleet`: command-line tool, local API server and MCP server.
 
+mod hooks;
 mod mcp;
 mod render;
 mod serve;
+mod setup;
+mod watch;
 
 use anyhow::{bail, Context, Result};
 use chrono::Utc;
@@ -72,6 +75,9 @@ enum Cmd {
     /// Start the agent as an account (in a home signed in to it), or in a given home.
     Run {
         account: String,
+        /// Print the command as JSON (argv, env, cwd, shell) instead of running it.
+        #[arg(long)]
+        plan: bool,
         /// Arguments passed to the agent.
         #[arg(last = true)]
         args: Vec<String>,
@@ -98,6 +104,10 @@ enum Cmd {
         /// With --fresh: print the brief and stop.
         #[arg(long, requires = "fresh")]
         print_brief: bool,
+        /// Prepare (copy the conversation if needed) and print the command as JSON
+        /// instead of running it, for an orchestrator to start in its own pane.
+        #[arg(long)]
+        plan: bool,
         /// Skip Fleet's confirmation. The agent may still ask its own questions
         /// (Claude Code asks about moving another account's session): answer those yourself.
         #[arg(long)]
@@ -140,6 +150,47 @@ enum Cmd {
         /// account | home | project | model | day | session | provider
         #[arg(long, default_value = "account")]
         by: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Wire Fleet into the agents here (follow homes, Claude Code plugin, menu bar app
+    /// at login), showing each change first. --undo reverses it.
+    Setup {
+        /// Accept every step without asking.
+        #[arg(long, short)]
+        yes: bool,
+        /// Print what would change, as JSON, and change nothing.
+        #[arg(long)]
+        plan: bool,
+        /// Remove what fleet setup added.
+        #[arg(long)]
+        undo: bool,
+        /// Also start the menu bar app at login.
+        #[arg(long)]
+        tray: bool,
+        /// Skip the Claude Code plugin.
+        #[arg(long)]
+        no_plugin: bool,
+        /// Print a bundled text and stop: skill (SKILL.md), agents-md (a block for
+        /// AGENTS.md / CLAUDE.md), hooks (the plugin's hooks.json).
+        #[arg(long, value_parser = ["skill", "agents-md", "hooks"], conflicts_with_all = ["yes", "plan", "undo", "tray", "no_plugin"])]
+        print: Option<String>,
+    },
+    /// Entry points for agent hooks (used by the Claude Code plugin): session-start, stop-failure.
+    #[command(hide = true)]
+    Hook {
+        #[arg(value_parser = ["session-start", "stop-failure"])]
+        event: String,
+    },
+    /// Stream changes (sessions stopping at a limit or waiting, logins changing,
+    /// limits crossing 80% / 100%) for orchestrators; JSON lines with --json.
+    Watch {
+        /// Seconds between checks (at least 5).
+        #[arg(long, default_value_t = 30)]
+        interval: u64,
+        /// Check once and exit (reports current notable state).
+        #[arg(long)]
+        once: bool,
         #[arg(long)]
         json: bool,
     },
@@ -366,7 +417,7 @@ pub fn recent_json(store: &Store, since: &str, limit: usize) -> Result<Value> {
     )?)?)
 }
 
-fn print_json(v: &Value) {
+pub(crate) fn print_json(v: &Value) {
     println!("{}", serde_json::to_string_pretty(v).unwrap_or_default());
 }
 
@@ -395,6 +446,82 @@ fn run_spec(spec: &LaunchSpec) -> Result<i32> {
         .status()
         .with_context(|| format!("starting {}", spec.program))?;
     Ok(status.code().unwrap_or(1))
+}
+
+fn sh_quote(s: &str) -> String {
+    if !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_./:=@%+,".contains(c))
+    {
+        s.to_string()
+    } else {
+        format!("'{}'", s.replace('\'', "'\\''"))
+    }
+}
+
+/// A launch as data, for orchestrators that start it in their own pane:
+/// `argv`, `env` (null = unset), `cwd`, and the same as one POSIX shell line.
+pub fn plan_json(spec: &LaunchSpec, extra: Value) -> Value {
+    let mut line = String::new();
+    if let Some(d) = &spec.cwd {
+        line.push_str(&format!("cd {} && ", sh_quote(&d.to_string_lossy())));
+    }
+    let unset: Vec<&str> = spec
+        .env
+        .iter()
+        .filter(|(_, v)| v.is_none())
+        .map(|(k, _)| k.as_str())
+        .collect();
+    if !unset.is_empty() {
+        line.push_str("env");
+        for k in &unset {
+            line.push_str(&format!(" -u {k}"));
+        }
+        line.push(' ');
+    }
+    for (k, v) in &spec.env {
+        if let Some(v) = v {
+            line.push_str(&format!("{k}={} ", sh_quote(v)));
+        }
+    }
+    line.push_str(&sh_quote(&spec.program));
+    for a in &spec.args {
+        line.push(' ');
+        line.push_str(&sh_quote(a));
+    }
+    let mut argv = vec![spec.program.clone()];
+    argv.extend(spec.args.iter().cloned());
+    let env: serde_json::Map<String, Value> = spec
+        .env
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone().map_or(Value::Null, Value::String)))
+        .collect();
+    let mut v = json!({
+        "argv": argv,
+        "env": env,
+        "cwd": spec.cwd,
+        "shell": line,
+    });
+    if let (Some(o), Value::Object(e)) = (v.as_object_mut(), extra) {
+        o.extend(e);
+    }
+    v
+}
+
+/// Ask a person; with no terminal attached, refuse instead of waiting forever.
+pub(crate) fn confirm(question: &str) -> Result<bool> {
+    use std::io::IsTerminal;
+    if !std::io::stdin().is_terminal() {
+        bail!(
+            "this needs a yes from a person, and no terminal is attached. Pass --yes to go ahead, \
+             or --plan to see what it would do, as JSON, without doing it."
+        );
+    }
+    print!("{question} [y/N] ");
+    std::io::stdout().flush().ok();
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    Ok(matches!(line.trim().to_lowercase().as_str(), "y" | "yes"))
 }
 
 fn exit_code(code: i32) -> u8 {
@@ -520,6 +647,7 @@ pub struct ContinueOpts {
     pub fresh: bool,
     pub prompt: Option<String>,
     pub print_brief: bool,
+    pub plan: bool,
     pub yes: bool,
     pub force: bool,
     pub extra: Vec<String>,
@@ -785,6 +913,22 @@ fn continue_as(o: &ContinueOpts) -> Result<u8> {
         );
         (plan.launch, plan.copied, "Continue")
     };
+    if o.plan {
+        print_json(&plan_json(
+            &launch,
+            json!({
+                "mode": if o.fresh { "fresh" } else { "continue" },
+                "session_id": loc.session_id,
+                "from_home": from.label,
+                "home": to.label,
+                "account": to_account,
+                "context_tokens": ctx,
+                "copied": copied,
+                "notes": notes,
+            }),
+        ));
+        return Ok(0);
+    }
     println!(
         "{what} {id8} as {} in {}{}:",
         account_name(&to_account, &labels),
@@ -799,11 +943,21 @@ fn continue_as(o: &ContinueOpts) -> Result<u8> {
         println!("  - {n}");
     }
     if !o.yes {
-        print!("Go ahead? [y/N] ");
-        std::io::stdout().flush().ok();
-        let mut line = String::new();
-        std::io::stdin().read_line(&mut line)?;
-        if !matches!(line.trim().to_lowercase().as_str(), "y" | "yes") {
+        let go = match confirm("Go ahead?") {
+            Ok(go) => go,
+            Err(e) => {
+                for f in &copied {
+                    std::fs::remove_file(f).ok();
+                    for dir in f.ancestors().skip(1).take(3) {
+                        if std::fs::remove_dir(dir).is_err() {
+                            break;
+                        }
+                    }
+                }
+                return Err(e);
+            }
+        };
+        if !go {
             // Leave nothing behind: remove the copies made for this attempt.
             for f in &copied {
                 std::fs::remove_file(f).ok();
@@ -985,6 +1139,29 @@ fn run(cmd: Cmd) -> Result<u8> {
             println!("{}: {policy}", account_name(&key, &st.labels()?));
             Ok(0)
         }
+        Cmd::Setup {
+            yes,
+            plan,
+            undo,
+            tray,
+            no_plugin,
+            print,
+        } => match print {
+            Some(what) => setup::print(&what),
+            None => setup::run(&setup::Opts {
+                yes,
+                plan,
+                undo,
+                tray,
+                no_plugin,
+            }),
+        },
+        Cmd::Hook { event } => Ok(hooks::run(&event)),
+        Cmd::Watch {
+            interval,
+            once,
+            json,
+        } => watch::run(interval, json, once),
         Cmd::Pick { json } => {
             let st = Store::open_default()?;
             run_sync(&st, LimitMode::Cached, false)?;
@@ -1031,7 +1208,11 @@ fn run(cmd: Cmd) -> Result<u8> {
             }
             Ok(0)
         }
-        Cmd::Run { account, args } => {
+        Cmd::Run {
+            account,
+            plan,
+            args,
+        } => {
             let st = Store::open_default()?;
             run_sync(&st, LimitMode::Cached, false)?;
             // A followed home runs right there; otherwise it names an account.
@@ -1044,9 +1225,16 @@ fn run(cmd: Cmd) -> Result<u8> {
                 .get(&home.agent)
                 .cloned()
                 .context("no adapter for that home's agent")?;
-            Ok(exit_code(run_spec(
-                &adapter.launch_command(&home.to_home(), &args),
-            )?))
+            let spec = adapter.launch_command(&home.to_home(), &args);
+            if plan {
+                let account = st.current_login(&home.id)?.and_then(|l| l.account);
+                print_json(&plan_json(
+                    &spec,
+                    json!({"home": home.label, "account": account}),
+                ));
+                return Ok(0);
+            }
+            Ok(exit_code(run_spec(&spec)?))
         }
         Cmd::Continue {
             session,
@@ -1054,10 +1242,12 @@ fn run(cmd: Cmd) -> Result<u8> {
             fresh,
             prompt,
             print_brief,
+            plan,
             yes,
             force,
             args,
         } => continue_as(&ContinueOpts {
+            plan,
             session,
             target: account,
             fresh,
@@ -1153,6 +1343,27 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod brief_tests {
     use super::*;
+
+    #[test]
+    fn plan_shell_line_quotes_what_it_must() {
+        let spec = LaunchSpec {
+            program: "claude".into(),
+            args: vec!["--resume".into(), "s1".into(), "it's a brief".into()],
+            env: vec![
+                ("CLAUDE_CONFIG_DIR".into(), None),
+                ("X".into(), Some("/a b".into())),
+            ],
+            cwd: Some("/w/my repo".into()),
+        };
+        let v = plan_json(&spec, json!({"mode": "fresh"}));
+        assert_eq!(
+            v["shell"],
+            "cd '/w/my repo' && env -u CLAUDE_CONFIG_DIR X='/a b' claude --resume s1 'it'\\''s a brief'"
+        );
+        assert_eq!(v["argv"][3], "it's a brief");
+        assert!(v["env"]["CLAUDE_CONFIG_DIR"].is_null());
+        assert_eq!(v["mode"], "fresh");
+    }
 
     #[test]
     fn brief_has_the_request_where_it_stopped_and_the_transcript() {

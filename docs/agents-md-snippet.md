@@ -1,0 +1,16 @@
+## Coding-agent accounts (Fleet)
+
+Agents on this machine run under several accounts. `fleet`
+(https://github.com/pesnik/fleet) knows their limits and sessions. It never
+makes a model call and never switches accounts by itself.
+
+- Before long work, or when a worker stops at a usage limit, run
+  `fleet pick --json`. Use the first entry whose `verdict` is `use`. Ask the
+  person before using any other.
+- To move a stopped conversation, run
+  `fleet continue <session-id> --as <home> --fresh --plan`, then start the
+  printed `shell` line in a new pane. If its `notes` say the account is in
+  another organization, ask first.
+- To follow workers, run `fleet watch --json`. It emits `session_state` (to
+  `limited` or `waiting`), `limit_threshold` and `login_changed` events.
+- Never sign homes in or out, and never pass `--yes`, unless the person said to.

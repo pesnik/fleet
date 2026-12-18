@@ -1,0 +1,29 @@
+{
+  "description": "Fleet: one line of context when this account is near a limit, and a desktop notification naming the account with room when a turn stops at a limit. Silent otherwise, and silent if fleet is not installed.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v fleet >/dev/null 2>&1 && fleet hook session-start || true",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "StopFailure": [
+      {
+        "matcher": "rate_limit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v fleet >/dev/null 2>&1 && fleet hook stop-failure || true",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,9 +1,11 @@
 [package]
-name = "fleet-cli"
+name = "fleet"
 description = "fleet command-line tool, local API server and MCP server"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
 
 [[bin]]
 name = "fleet"

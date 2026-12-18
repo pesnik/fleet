@@ -764,21 +764,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "fleet-claude"
-version = "0.2.0"
-dependencies = [
- "anyhow",
- "chrono",
- "dirs 5.0.1",
- "fleet-core",
- "libc",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "fleet-cli"
-version = "0.2.0"
+name = "fleet"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -796,8 +783,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "fleet-claude"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "dirs 5.0.1",
+ "fleet-core",
+ "libc",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "fleet-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -812,7 +812,7 @@ dependencies = [
 
 [[package]]
 name = "fleet-tray"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "serde_json",

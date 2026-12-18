@@ -18,8 +18,20 @@ People run several accounts in many ways: one config folder per account, signing
 ## Install
 
 ```sh
-cargo install --path crates/fleet-cli
+brew install pesnik/tap/fleet                 # macOS, Linux
+curl -LsSf https://github.com/pesnik/fleet/releases/latest/download/fleet-installer.sh | sh
+powershell -c "irm https://github.com/pesnik/fleet/releases/latest/download/fleet-installer.ps1 | iex"
 ```
+
+The menu bar app is a separate package: `brew install pesnik/tap/fleet-tray` (or `fleet-tray-installer.sh`). From source: `cargo install --path crates/fleet-cli` (and `crates/fleet-tray`).
+
+Then:
+
+```sh
+fleet setup
+```
+
+It shows each change and asks first: follow the config homes it found, add the Fleet plugin to Claude Code in each of them, and with `--tray` start the menu bar app at login. `fleet setup --plan` prints the changes as JSON without making them; `fleet setup --undo` reverses them. It never edits your repositories.
 
 ## Use
 
@@ -50,6 +62,8 @@ fleet sessions --limited             # sessions stopped by a usage limit, with w
 fleet usage --since 7d --by account  # or home | project | model | day | session | provider
 fleet serve                          # http://127.0.0.1:7878/v1/{status,accounts,homes,sessions,usage}
 fleet mcp                            # stdio MCP server (read-only)
+fleet watch --json                   # a stream of changes, for orchestrators
+fleet setup                          # wire Fleet into your agents (asks first; --undo)
 ```
 
 Every listing accepts `--json`. The first `fleet usage` reads all transcripts and can take a while; later runs read only what was appended.
@@ -62,11 +76,20 @@ Fleet follows the agent's default home on its own and **proposes** others for yo
 
 `fleet continue` copies the conversation's transcript into a home signed in to the other account (never overwriting) and runs `claude --resume` there, from the conversation's own directory, with the model, effort and permission mode it last used (pass your own after `--` to change them; a mode that skips permission checks is never carried over). `--as` takes an account or a home. The menu bar panel offers the same as **Continue as…** on each session. Before it runs, it tells you how big the conversation is (a new account has none of it cached, so every reply re-sends all of it) and suggests `--fresh` above 150k tokens. `--fresh` opens a new conversation whose first message is a brief built from the transcript and the repository, without calling a model: the original request, the latest one, recent commits, uncommitted files, the agent's last messages, the step that was cut off, and the old transcript's path (`--print-brief` shows it). It refuses to continue a session that is still running (`--force` overrides), warns when the other account is in a different organization, and `--prompt` gives the agent a first message. `--yes` skips only Fleet's question: Claude Code asks its own when it opens another account's conversation. It tells you the cost first: the new account can't reuse the old one's prompt cache, so the first reply re-reads the whole conversation. It only ever runs when you ask. Check your plan's terms before using several accounts.
 
-### Use from Claude Code (MCP)
+## With agents
 
-```sh
-claude mcp add fleet -- fleet mcp
-```
+Agents use Fleet through its CLI, which costs no context until they need it. Reads take `--json`, errors go to stderr with a non-zero exit, and nothing waits for a yes when no terminal is attached.
+
+- **Skill.** [`plugins/fleet/skills/fleet/SKILL.md`](plugins/fleet/skills/fleet/SKILL.md) follows the [Agent Skills](https://agentskills.io) format, so Claude Code, Codex, Gemini CLI, OpenCode, Cursor and others can read it. It tells an agent when to reach for Fleet and its rules: recommend, never switch accounts on its own, and ask before moving work to another organization. Install it with `fleet setup` (Claude Code), `npx skills add pesnik/fleet -g` (other agents), or `fleet setup --print skill`.
+- **Claude Code plugin.** It bundles the skill and two hooks, both silent unless there is something to say. **SessionStart** adds one line of context when the session's account is at 80% or more of a limit, or a large resumed conversation's cache has gone cold, and names the account with room. **StopFailure** sends a desktop notification when a turn stops at a usage limit, with the command that moves the work. `fleet setup` installs it from a copy matching your `fleet`; to install from GitHub instead, run `/plugin marketplace add pesnik/fleet`, then `/plugin install fleet@fleet`.
+- **AGENTS.md / CLAUDE.md.** For a manager agent that runs workers, `fleet setup --print agents-md` prints a short block to paste: pick an account, move a stopped worker, follow `fleet watch`.
+- **Orchestrators.** These commands give orchestrators what they need:
+  - `fleet pick --json` says which account has room.
+  - `fleet run <home> --plan` and `fleet continue <session> --as <home> --fresh --plan` prepare a start without running it. They print `argv`, `env`, `cwd` and a `shell` line, so the orchestrator can start the agent in its own pane.
+  - `fleet watch --json` streams events: a session that stopped at a limit or is waiting, a login change, an account crossing 80% or 100%.
+- **MCP**, for clients without a shell: `claude mcp add fleet -- fleet mcp`. It offers 5 small read-only tools.
+
+Fleet is the capacity layer, not the orchestrator: it says which account has room, what has stopped, and how to move it, and your tools or you decide.
 
 ## How it works
 
@@ -80,6 +103,8 @@ sync ──► append-only event log + login timelines (SQLite) ──► projec
 - `crates/fleet-core`: domain model, adapter trait, Host, store, sync. Knows nothing about any specific agent.
 - `crates/fleet-claude`: the Claude Code adapter.
 - `crates/fleet-cli`: the `fleet` binary.
+- `crates/fleet-tray`: the menu bar app.
+- `plugins/fleet`: the Claude Code plugin (skill and hooks); `.claude-plugin/marketplace.json` makes this repository its marketplace.
 
 ## Licence
 
