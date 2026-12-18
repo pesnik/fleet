@@ -1,7 +1,7 @@
 //! The harness adapter seam. One implementation per coding agent.
 
 use crate::host::Host;
-use crate::model::{Home, LimitWindow, LoginObservation, RequestRecord, Session};
+use crate::model::{Home, LimitWindow, LoginObservation, RequestRecord, Session, SessionDigest};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -113,6 +113,16 @@ pub trait AgentAdapter: Send + Sync {
     /// The conversation's title as the agent shows it (a name the user gave
     /// it, or one the agent generated), if the agent records one.
     fn session_title(&self, _host: &Host, _home: &Home, _session_id: &str) -> Option<String> {
+        None
+    }
+
+    /// A digest of the conversation for starting over elsewhere with a brief.
+    fn session_digest(
+        &self,
+        _host: &Host,
+        _home: &Home,
+        _session_id: &str,
+    ) -> Option<SessionDigest> {
         None
     }
 }

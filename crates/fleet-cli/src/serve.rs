@@ -149,6 +149,12 @@ pub fn router(st: Arc<AppState>) -> Router {
             ),
         )
         .route(
+            "/v1/pick",
+            get(|State(s): State<Arc<AppState>>| async move {
+                api(crate::pick_json(&s.store.lock().unwrap()))
+            }),
+        )
+        .route(
             "/v1/conversations",
             get(
                 |State(s): State<Arc<AppState>>, Query(q): Query<HashMap<String, String>>| async move {

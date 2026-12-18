@@ -107,14 +107,44 @@ pub fn status(data: &StatusData, show_email: bool, now: DateTime<Utc>) -> String
                 })
             };
             let src = format!("{:?}", w.source).to_lowercase();
+            // A window that has reset since it was read says nothing about now.
+            let shown = if l.reset_passed {
+                "   ?".to_string()
+            } else {
+                pct(w.percent)
+            };
+            let resets = if l.reset_passed {
+                "unknown now".to_string()
+            } else {
+                resets
+            };
+            let stale = if l.age_secs > 6 * 3600 {
+                "  (old: --refresh)"
+            } else {
+                ""
+            };
             writeln!(
                 o,
-                "  {name:<22} {}  {resets:<18} {src} {} ago",
-                pct(w.percent),
+                "  {name:<22} {shown}  {resets:<18} {src} {} ago{stale}",
                 fmt_secs(l.age_secs)
             )
             .ok();
         }
+    }
+    for m in &data.mixed_homes {
+        let on: Vec<String> = m
+            .sessions_on
+            .iter()
+            .map(|(a, n)| format!("{n} on {a}"))
+            .collect();
+        writeln!(
+            o,
+            "Note: {} is signed in as {}, but its running sessions use another account ({}).",
+            m.home.label,
+            m.signed_in_as.as_deref().unwrap_or("nobody"),
+            on.join(", ")
+        )
+        .ok();
     }
     if !data.not_signed_in.is_empty() {
         writeln!(o, "Not signed in: {}", labels_of(&data.not_signed_in)).ok();
@@ -135,6 +165,7 @@ pub fn check_code(accounts: &[AccountView]) -> u8 {
     let pcts: Vec<f64> = accounts
         .iter()
         .flat_map(|a| &a.limits)
+        .filter(|l| !l.reset_passed)
         .filter_map(|l| l.window.percent)
         .collect();
     if pcts.is_empty() {
@@ -323,6 +354,7 @@ pub fn sessions(list: &[SessionView], now: DateTime<Utc>) -> String {
             SessionStatus::Working => "working",
             SessionStatus::Idle => "idle",
             SessionStatus::Waiting => "WAITING",
+            SessionStatus::Limited => "LIMIT",
             SessionStatus::Shell => "shell",
             SessionStatus::Unknown => "unknown",
         };
@@ -334,9 +366,18 @@ pub fn sessions(list: &[SessionView], now: DateTime<Utc>) -> String {
             .as_ref()
             .map_or("-".into(), |c| c.display().to_string());
         let alive = if s.alive { "" } else { "  (gone)" };
+        let limit = match (s.status == SessionStatus::Limited, s.limit_resets_at) {
+            (true, Some(r)) => format!(
+                "  [{} limit, resets in {}]",
+                s.limit_kind.as_deref().unwrap_or("usage"),
+                fmt_secs((r - now).num_seconds().max(0))
+            ),
+            _ => String::new(),
+        };
         writeln!(
             o,
-            "{status:<8} {since:>6}  {:<14} {}  {}{alive}",
+            "{status:<8} {since:>6}  {}  {:<14} {}  {}{limit}{alive}",
+            &s.session_id[..s.session_id.len().min(8)],
             v.account_name.as_deref().unwrap_or("-"),
             s.name.as_deref().unwrap_or(&s.session_id),
             cwd
@@ -407,6 +448,40 @@ pub fn sync_summary(r: &SyncReport, labels: &BTreeMap<String, String>) -> String
             r.proposed_homes.len()
         )
         .ok();
+    }
+    o
+}
+
+/// `fleet pick`: the recommendation first, then everything else with why.
+pub fn picks(list: &[fleet_core::pick::Pick]) -> String {
+    use fleet_core::pick::Verdict;
+    let mut o = String::new();
+    match list.iter().find(|p| p.verdict == Verdict::Use) {
+        Some(p) => {
+            writeln!(o, "Use {} ({}): {}", p.name, p.homes.join(", "), p.reason).ok();
+            writeln!(
+                o,
+                "  fleet run {}   or   fleet continue <session> --as {}",
+                p.name, p.name
+            )
+            .ok();
+        }
+        None => {
+            writeln!(o, "No account is free to use right now.").ok();
+        }
+    }
+    writeln!(o).ok();
+    for p in list {
+        let v = match p.verdict {
+            Verdict::Use => "use",
+            Verdict::AskFirst => "ask first",
+            Verdict::NearlyOut => "nearly out",
+            Verdict::Unknown => "unknown",
+            Verdict::Blocked => "at limit",
+            Verdict::NotSignedIn => "not signed in",
+            Verdict::Never => "never",
+        };
+        writeln!(o, "  {v:<13} {:<26} {}", p.name, p.reason).ok();
     }
     o
 }
@@ -483,8 +558,22 @@ mod tests {
                 label: "old".into(),
             }],
             proposed_homes: 2,
+            mixed_homes: vec![crate::MixedHome {
+                home: HomeRef {
+                    id: "h".into(),
+                    label: "work".into(),
+                },
+                signed_in_as: Some("new".into()),
+                sessions_on: vec![("old".into(), 3)],
+            }],
         };
         let plain = status(&data, false, Utc::now());
+        assert!(
+            plain.contains(
+                "work is signed in as new, but its running sessions use another account (3 on old)"
+            ),
+            "{plain}"
+        );
         assert!(!plain.contains("example.com"), "{plain}");
         assert!(plain.contains("signed in at: default"));
         assert!(plain.contains("Not signed in: old"));

@@ -35,8 +35,8 @@ struct Cli {
 enum Cmd {
     /// Accounts with their limits, and where each is signed in.
     Status {
-        /// Refresh through the agent's official CLI (rate-limited per account).
-        #[arg(long)]
+        /// Ask the agent for fresh numbers (its official CLI; rate-limited per account).
+        #[arg(long, visible_alias = "refresh")]
         probe: bool,
         /// Exit 0 ok, 10 any limit >= 80%, 11 any >= 100%, 20 no data, 30 error.
         #[arg(long)]
@@ -76,6 +76,11 @@ enum Cmd {
         #[arg(last = true)]
         args: Vec<String>,
     },
+    /// Which account to use next, and why (a recommendation; Fleet never switches by itself).
+    Pick {
+        #[arg(long)]
+        json: bool,
+    },
     /// Continue a conversation in a home signed in to another account.
     Continue {
         /// Start of the session id.
@@ -83,9 +88,24 @@ enum Cmd {
         /// Account to continue as, or a home (folder label or path) to continue in.
         #[arg(long = "as")]
         account: String,
-        /// Skip the confirmation.
+        /// Start a new conversation with a short brief (request, repo state, where it
+        /// stopped, the old transcript's path) instead of re-sending the whole history.
+        #[arg(long)]
+        fresh: bool,
+        /// A first message for the agent once it opens.
+        #[arg(long)]
+        prompt: Option<String>,
+        /// With --fresh: print the brief and stop.
+        #[arg(long, requires = "fresh")]
+        print_brief: bool,
+        /// Skip Fleet's confirmation. The agent may still ask its own questions
+        /// (Claude Code asks about moving another account's session): answer those yourself.
         #[arg(long)]
         yes: bool,
+        /// Continue even if the session is still running (two programs writing one
+        /// conversation can corrupt it).
+        #[arg(long)]
+        force: bool,
         /// Arguments for the agent, replacing the settings carried over from the conversation.
         #[arg(last = true)]
         args: Vec<String>,
@@ -98,8 +118,11 @@ enum Cmd {
         /// Only sessions waiting on you.
         #[arg(long)]
         waiting: bool,
+        /// Only sessions stopped by a usage limit.
+        #[arg(long, conflicts_with = "waiting")]
+        limited: bool,
         /// Recent conversations, running or ended, newest first (with titles).
-        #[arg(long, conflicts_with_all = ["all", "waiting"])]
+        #[arg(long, conflicts_with_all = ["all", "waiting", "limited"])]
         recent: bool,
         /// With --recent: how far back.
         #[arg(long, default_value = "7d", requires = "recent")]
@@ -140,6 +163,12 @@ enum Cmd {
 enum AccountsCmd {
     /// Name an account (by label, key prefix, or the label of a home it is in).
     Label { account: String, label: String },
+    /// How `fleet pick` may use an account: ok (default), ask (ask before using) or never.
+    Policy {
+        account: String,
+        #[arg(value_parser = ["ok", "ask", "never"])]
+        policy: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -209,12 +238,59 @@ pub struct StatusData {
     pub not_signed_in: Vec<HomeRef>,
     /// Homes found but not followed.
     pub proposed_homes: usize,
+    /// Homes where running sessions use a different account than the home's
+    /// current login (someone switched login while they ran).
+    #[serde(default)]
+    pub mixed_homes: Vec<MixedHome>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct MixedHome {
+    pub home: HomeRef,
+    pub signed_in_as: Option<String>,
+    /// (account name, number of running sessions on it)
+    pub sessions_on: Vec<(String, usize)>,
+}
+
+fn mixed_homes(store: &Store, homes: &[HomeView]) -> Result<Vec<MixedHome>> {
+    let labels = store.labels()?;
+    let live = store.sessions(true, false)?;
+    let mut out = Vec::new();
+    for h in homes
+        .iter()
+        .filter(|h| h.home.status == HomeStatus::Followed)
+    {
+        let current = h.current.as_ref().and_then(|c| c.account.clone());
+        let mut other: std::collections::BTreeMap<String, usize> = Default::default();
+        for s in live.iter().filter(|s| s.session.home_id == h.home.id) {
+            if s.account_source.as_deref() != Some("stamped") {
+                continue;
+            }
+            if let Some(a) = &s.account {
+                if Some(a) != current.as_ref() {
+                    *other.entry(account_name(a, &labels)).or_default() += 1;
+                }
+            }
+        }
+        if !other.is_empty() {
+            out.push(MixedHome {
+                home: HomeRef {
+                    id: h.home.id.clone(),
+                    label: h.home.label.clone(),
+                },
+                signed_in_as: current.map(|a| account_name(&a, &labels)),
+                sessions_on: other.into_iter().collect(),
+            });
+        }
+    }
+    Ok(out)
 }
 
 pub fn status_data(store: &Store) -> Result<StatusData> {
     let homes = store.homes()?;
     let signed_out = |h: &&HomeView| !matches!(&h.current, Some(c) if c.account.is_some());
     Ok(StatusData {
+        mixed_homes: mixed_homes(store, &homes)?,
         accounts: store.accounts(Utc::now())?,
         not_signed_in: homes
             .iter()
@@ -236,6 +312,12 @@ pub fn status_json(store: &Store, errors: &[String]) -> Result<Value> {
     let mut v = serde_json::to_value(status_data(store)?)?;
     v["errors"] = json!(errors);
     Ok(v)
+}
+
+pub fn pick_json(store: &Store) -> Result<Value> {
+    let ranked =
+        fleet_core::pick::rank(&store.accounts(Utc::now())?, &store.policies()?, Utc::now());
+    Ok(serde_json::to_value(ranked)?)
 }
 
 pub fn accounts_json(store: &Store) -> Result<Value> {
@@ -432,16 +514,120 @@ fn account_add(label: &str, home: Option<PathBuf>) -> Result<u8> {
     }
 }
 
-fn continue_as(session: &str, target: &str, yes: bool, extra: &[String]) -> Result<u8> {
+pub struct ContinueOpts {
+    pub session: String,
+    pub target: String,
+    pub fresh: bool,
+    pub prompt: Option<String>,
+    pub print_brief: bool,
+    pub yes: bool,
+    pub force: bool,
+    pub extra: Vec<String>,
+}
+
+/// Above this much context, continuing in place costs enough that a fresh start
+/// with a brief is suggested.
+const BRIEF_THRESHOLD: i64 = 150_000;
+
+fn tokens(n: i64) -> String {
+    if n >= 1000 {
+        format!("{}k", (n + 500) / 1000)
+    } else {
+        n.to_string()
+    }
+}
+
+fn org_of(account: &str) -> &str {
+    account.splitn(3, ':').nth(2).unwrap_or("")
+}
+
+/// Run `git` in `dir` and return its trimmed output (empty if it fails).
+fn git(dir: &Path, args: &[&str]) -> String {
+    std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default()
+}
+
+/// The first message of a fresh session: built from the transcript and the
+/// repository, without calling a model.
+pub fn build_brief(d: &fleet_core::SessionDigest, next: Option<&str>) -> String {
+    use std::fmt::Write as _;
+    let mut b = String::new();
+    let _ = writeln!(
+        b,
+        "This continues an earlier Claude Code conversation that stopped (it ran on another \
+         account). Below is a brief made from its transcript. Check the repository state, then \
+         carry on with the task. The full earlier transcript is at:\n{}\n(read parts of it only \
+         if you need detail; it is large.)",
+        d.transcript.display()
+    );
+    if let Some(t) = &d.title {
+        let _ = writeln!(b, "\nConversation: {t}");
+    }
+    if let Some(c) = &d.cwd {
+        let _ = write!(b, "Working directory: {}", c.display());
+        if let Some(br) = &d.git_branch {
+            let _ = write!(b, " (branch {br})");
+        }
+        b.push('\n');
+    }
+    if let Some(p) = &d.first_prompt {
+        let _ = writeln!(b, "\n## The original request\n{p}");
+    }
+    if let Some(p) = &d.last_prompt {
+        let _ = writeln!(b, "\n## The latest request\n{p}");
+    }
+    if let Some(c) = d.cwd.as_deref().filter(|c| c.is_dir()) {
+        let log = git(c, &["log", "--oneline", "-8"]);
+        if !log.is_empty() {
+            let _ = writeln!(b, "\n## Recent commits\n{log}");
+        }
+        let st = git(c, &["status", "--short"]);
+        if !st.is_empty() {
+            let lines: Vec<&str> = st.lines().collect();
+            let more = lines.len().saturating_sub(40);
+            let _ = writeln!(
+                b,
+                "\n## Uncommitted changes\n{}",
+                lines[..lines.len().min(40)].join("\n")
+            );
+            if more > 0 {
+                let _ = writeln!(b, "(and {more} more)");
+            }
+        }
+    }
+    if !d.last_replies.is_empty() {
+        let _ = writeln!(b, "\n## The agent's last messages");
+        for r in &d.last_replies {
+            let _ = writeln!(b, "---\n{r}");
+        }
+    }
+    if let Some(c) = &d.cut_off {
+        let _ = writeln!(b, "\n## Cut off while running\n{c}");
+    }
+    if let Some(n) = next {
+        let _ = writeln!(b, "\n## Next\n{n}");
+    }
+    b
+}
+
+fn continue_as(o: &ContinueOpts) -> Result<u8> {
     let store = Store::open_default()?;
     run_sync(&store, LimitMode::Cached, true)?;
-    let locs = store.find_sessions(session)?;
+    let locs = store.find_sessions(&o.session)?;
     let labels = store.labels()?;
     let loc = match locs.as_slice() {
         [one] => one.clone(),
-        [] => bail!("no session starts with '{session}'"),
+        [] => bail!("no session starts with '{}'", o.session),
         many => bail!(
-            "'{session}' matches several sessions: {}",
+            "'{}' matches several sessions: {}",
+            o.session,
             many.iter()
                 .map(|l| l.session_id.clone())
                 .collect::<Vec<_>>()
@@ -450,7 +636,7 @@ fn continue_as(session: &str, target: &str, yes: bool, extra: &[String]) -> Resu
     };
     // `--as` names a home (continue there, as whoever is signed in) or an account
     // (continue in the home where it was most recently used).
-    let (to, to_account) = match store.resolve_home(target) {
+    let (to, to_account) = match store.resolve_home(&o.target) {
         Ok(h) if h.status == HomeStatus::Followed => {
             let account = store
                 .current_login(&h.id)?
@@ -459,15 +645,28 @@ fn continue_as(session: &str, target: &str, yes: bool, extra: &[String]) -> Resu
             (h, account)
         }
         _ => {
-            let account = store.resolve_account(target)?;
+            let account = store.resolve_account(&o.target)?;
             (home_for_account(&store, &account)?, account)
         }
     };
-    if to.id == loc.home_id {
+    if to.id == loc.home_id && !o.fresh {
         bail!(
-            "that session is already in {} ({}); resume it there",
+            "that session is already in {} ({}); resume it there, or use --fresh",
             to.label,
             account_name(&to_account, &labels)
+        );
+    }
+    let running = store
+        .sessions(true, false)?
+        .into_iter()
+        .find(|s| s.session.session_id == loc.session_id && s.session.agent == loc.agent);
+    if let (Some(r), false, false) = (&running, o.force, o.fresh) {
+        bail!(
+            "session {} is still running in {} (pid {}). Quit it first, so two programs don't \
+             write one conversation, or pass --force.",
+            &loc.session_id[..loc.session_id.len().min(8)],
+            r.session.home_id.rsplit('/').next().unwrap_or(""),
+            r.session.pid.map_or("?".into(), |p| p.to_string())
         );
     }
     let from = store
@@ -478,37 +677,135 @@ fn continue_as(session: &str, target: &str, yes: bool, extra: &[String]) -> Resu
         .get(&from.agent)
         .cloned()
         .context("no adapter for that session's agent")?;
-    let mut plan = adapter.continue_session(
-        &Host::new(),
-        &from.to_home(),
-        &to.to_home(),
-        &loc.session_id,
-    )?;
-    if !extra.is_empty() {
-        // The user's own arguments replace the carried-over settings.
-        plan.launch.args.truncate(2);
-        plan.launch.args.extend(extra.iter().cloned());
-        plan.warnings
-            .retain(|w| !w.starts_with("Keeps the conversation's settings"));
+    let host = Host::new();
+    let id8 = &loc.session_id[..loc.session_id.len().min(8)];
+    let ctx = store.session_context_tokens(&loc.agent, &loc.session_id)?;
+    let mut notes: Vec<String> = Vec::new();
+
+    // Where the new account stands.
+    if let Some(a) = store
+        .accounts(Utc::now())?
+        .into_iter()
+        .find(|a| a.account == to_account)
+    {
+        let parts: Vec<String> = a
+            .limits
+            .iter()
+            .filter(|l| !l.reset_passed)
+            .filter_map(|l| {
+                l.window
+                    .percent
+                    .map(|p| format!("{} {p:.0}%", l.window.native_kind))
+            })
+            .collect();
+        if !parts.is_empty() {
+            notes.push(format!("{} is at {}.", a.name, parts.join(", ")));
+        }
     }
+    if let Some(from_acct) = &loc.account {
+        if org_of(from_acct) != org_of(&to_account) {
+            notes.push(
+                "The new account is in a different organization: its admins may be able to see \
+                 what this conversation contains once it runs there."
+                    .into(),
+            );
+        }
+    }
+    if running.is_some() && o.force && !o.fresh {
+        notes.push("The session is still running: quit it before you type in the new one.".into());
+    }
+
+    let (launch, copied, what) = if o.fresh {
+        let d = adapter
+            .session_digest(&host, &from.to_home(), &loc.session_id)
+            .context("could not read that conversation's transcript")?;
+        let brief = build_brief(&d, o.prompt.as_deref());
+        if o.print_brief {
+            print!("{brief}");
+            return Ok(0);
+        }
+        let mut args = if o.extra.is_empty() {
+            d.settings.clone()
+        } else {
+            o.extra.clone()
+        };
+        if !d.settings.is_empty() && o.extra.is_empty() {
+            notes.push(format!(
+                "Keeps the conversation's settings: {}",
+                d.settings.join(" ")
+            ));
+        }
+        args.push(brief.clone());
+        let mut launch = adapter.launch_command(&to.to_home(), &args);
+        launch.cwd = d.cwd.clone().filter(|c| c.is_dir());
+        notes.push(format!(
+            "Starts a new conversation with a brief of about {} tokens{}. The old transcript stays \
+             where it is; the brief points to it.",
+            tokens((brief.len() / 4) as i64),
+            ctx.map_or(String::new(), |c| format!(" instead of re-sending {}", tokens(c)))
+        ));
+        (launch, Vec::new(), "Start fresh from")
+    } else {
+        let mut plan =
+            adapter.continue_session(&host, &from.to_home(), &to.to_home(), &loc.session_id)?;
+        if !o.extra.is_empty() {
+            // The user's own arguments replace the carried-over settings.
+            plan.launch.args.truncate(2);
+            plan.launch.args.extend(o.extra.iter().cloned());
+            plan.warnings
+                .retain(|w| !w.starts_with("Keeps the conversation's settings"));
+        }
+        if let Some(p) = &o.prompt {
+            plan.launch.args.push(p.clone());
+        }
+        if let Some(c) = ctx {
+            let mut line = format!(
+                "This conversation is about {} tokens. The new account has none of it cached, so its \
+                 first reply reads all of it uncached, and every later reply carries it.",
+                tokens(c)
+            );
+            if c > BRIEF_THRESHOLD {
+                line.push_str(&format!(
+                    " Consider --fresh instead: a new conversation with a short brief \
+                     (fleet continue {id8} --as {} --fresh).",
+                    o.target
+                ));
+            }
+            notes.insert(0, line);
+        }
+        notes.extend(
+            plan.warnings
+                .into_iter()
+                .filter(|w| !w.contains("prompt cache")),
+        );
+        notes.push(
+            "Claude Code may ask its own questions when it opens (this conversation belongs to \
+             another account; copy it here?). Answer them yourself: --yes only skips Fleet's."
+                .into(),
+        );
+        (plan.launch, plan.copied, "Continue")
+    };
     println!(
-        "Continue {} as {} in {} ({} files copied):",
-        &loc.session_id[..loc.session_id.len().min(8)],
+        "{what} {id8} as {} in {}{}:",
         account_name(&to_account, &labels),
         to.label,
-        plan.copied.len()
+        if copied.is_empty() {
+            String::new()
+        } else {
+            format!(" ({} files copied)", copied.len())
+        }
     );
-    for w in &plan.warnings {
-        println!("  - {w}");
+    for n in &notes {
+        println!("  - {n}");
     }
-    if !yes {
-        print!("Continue? [y/N] ");
+    if !o.yes {
+        print!("Go ahead? [y/N] ");
         std::io::stdout().flush().ok();
         let mut line = String::new();
         std::io::stdin().read_line(&mut line)?;
         if !matches!(line.trim().to_lowercase().as_str(), "y" | "yes") {
             // Leave nothing behind: remove the copies made for this attempt.
-            for f in &plan.copied {
+            for f in &copied {
                 std::fs::remove_file(f).ok();
                 // Folders made for the copy go too; remove_dir only removes empty ones.
                 for dir in f.ancestors().skip(1).take(3) {
@@ -521,7 +818,7 @@ fn continue_as(session: &str, target: &str, yes: bool, extra: &[String]) -> Resu
             return Ok(1);
         }
     }
-    Ok(exit_code(run_spec(&plan.launch)?))
+    Ok(exit_code(run_spec(&launch)?))
 }
 
 fn homes_cmd(cmd: HomesCmd) -> Result<u8> {
@@ -679,6 +976,28 @@ fn run(cmd: Cmd) -> Result<u8> {
             Ok(0)
         }
         Cmd::Accounts {
+            cmd: Some(AccountsCmd::Policy { account, policy }),
+            ..
+        } => {
+            let st = Store::open_default()?;
+            let key = st.resolve_account(&account)?;
+            st.set_policy(&key, &policy)?;
+            println!("{}: {policy}", account_name(&key, &st.labels()?));
+            Ok(0)
+        }
+        Cmd::Pick { json } => {
+            let st = Store::open_default()?;
+            run_sync(&st, LimitMode::Cached, false)?;
+            let v = pick_json(&st)?;
+            if json {
+                print_json(&v);
+            } else {
+                let picks: Vec<fleet_core::pick::Pick> = serde_json::from_value(v)?;
+                print!("{}", render::picks(&picks));
+            }
+            Ok(0)
+        }
+        Cmd::Accounts {
             cmd: None,
             json,
             show_email,
@@ -732,9 +1051,22 @@ fn run(cmd: Cmd) -> Result<u8> {
         Cmd::Continue {
             session,
             account,
+            fresh,
+            prompt,
+            print_brief,
             yes,
+            force,
             args,
-        } => continue_as(&session, &account, yes, &args),
+        } => continue_as(&ContinueOpts {
+            session,
+            target: account,
+            fresh,
+            prompt,
+            print_brief,
+            yes,
+            force,
+            extra: args,
+        }),
         Cmd::Sessions {
             recent: true,
             since,
@@ -753,11 +1085,18 @@ fn run(cmd: Cmd) -> Result<u8> {
             Ok(0)
         }
         Cmd::Sessions {
-            all, waiting, json, ..
+            all,
+            waiting,
+            limited,
+            json,
+            ..
         } => {
             let st = Store::open_default()?;
             run_sync(&st, LimitMode::Cached, false)?;
-            let list = st.sessions(!all, waiting)?;
+            let mut list = st.sessions(!all, waiting)?;
+            if limited {
+                list.retain(|s| s.session.status == fleet_core::SessionStatus::Limited);
+            }
             if json {
                 print_json(&serde_json::to_value(&list)?);
             } else {
@@ -808,5 +1147,39 @@ fn main() -> ExitCode {
             eprintln!("fleet: {e:#}");
             ExitCode::from(30)
         }
+    }
+}
+
+#[cfg(test)]
+mod brief_tests {
+    use super::*;
+
+    #[test]
+    fn brief_has_the_request_where_it_stopped_and_the_transcript() {
+        let d = fleet_core::SessionDigest {
+            transcript: "/h/projects/-w/x.jsonl".into(),
+            title: Some("Login bug".into()),
+            cwd: Some("/definitely/not/here".into()),
+            git_branch: Some("feat".into()),
+            first_prompt: Some("Fix the login bug".into()),
+            last_prompt: None,
+            last_replies: vec!["Running the tests.".into()],
+            cut_off: Some("Bash: cargo test".into()),
+            settings: vec![],
+        };
+        let b = build_brief(&d, Some("Then open a PR"));
+        for part in [
+            "/h/projects/-w/x.jsonl",
+            "Conversation: Login bug",
+            "(branch feat)",
+            "## The original request\nFix the login bug",
+            "Running the tests.",
+            "## Cut off while running\nBash: cargo test",
+            "## Next\nThen open a PR",
+        ] {
+            assert!(b.contains(part), "missing {part:?} in:\n{b}");
+        }
+        // A missing directory means no git sections, not an error.
+        assert!(!b.contains("Recent commits"));
     }
 }

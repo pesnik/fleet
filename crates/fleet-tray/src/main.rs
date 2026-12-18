@@ -66,6 +66,13 @@ fn command_for(cmd: &str, args: &Value) -> Result<Vec<String>, String> {
         "probe" => v(&["status", "--json", "--probe"]),
         "sessions" => v(&["sessions", "--json"]),
         "recent" => v(&["sessions", "--recent", "--json", "--limit", "40"]),
+        "pick" => v(&["pick", "--json"]),
+        "policy" => vec![
+            "accounts".into(),
+            "policy".into(),
+            need("account")?,
+            pick(args, "policy", &["ok", "ask", "never"], "ok"),
+        ],
         "homes" => v(&["homes", "--json"]),
         "usage" => {
             let since = pick(args, "since", &["1d", "7d", "30d", "90d"], "7d");
@@ -122,7 +129,9 @@ fn open_in_terminal(args: &[&str]) -> Value {
     // Values come from the panel: no flags (only the fixed `--as`), no control
     // characters; each is single-quoted for the shell, so paths with spaces work.
     let safe = |a: &str| {
-        a == "--as" || (!a.is_empty() && !a.starts_with('-') && !a.chars().any(char::is_control))
+        a == "--as"
+            || a == "--fresh"
+            || (!a.is_empty() && !a.starts_with('-') && !a.chars().any(char::is_control))
     };
     if !args.iter().all(|a| safe(a)) {
         return json!({"ok": false, "error": "unexpected name"});
@@ -400,8 +409,13 @@ fn main() {
                     "continue" => match (arg(&args, "session"), arg(&args, "home")) {
                         (Some(sid), Some(h)) => {
                             window.set_visible(false);
+                            let fresh = args["fresh"].as_bool() == Some(true);
                             spawn(&proxy, id, move || {
-                                open_in_terminal(&["continue", &sid, "--as", &h])
+                                let mut a = vec!["continue", sid.as_str(), "--as", h.as_str()];
+                                if fresh {
+                                    a.push("--fresh");
+                                }
+                                open_in_terminal(&a)
                             });
                         }
                         _ => spawn(

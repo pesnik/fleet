@@ -53,7 +53,7 @@ main{flex:1;overflow:auto;padding:10px 12px 14px}
 .sess:last-child{border:none}
 .dot{width:8px;height:8px;border-radius:50%;margin-top:5px;flex:none}
 .waiting{background:var(--warn);box-shadow:0 0 0 3px color-mix(in srgb,var(--warn) 25%,transparent)}
-.busy{background:var(--ok)}.idle{background:var(--mut)}
+.limited{background:var(--bad)}.busy{background:var(--ok)}.idle{background:var(--mut)}
 .seg{display:inline-flex;background:var(--track);border-radius:8px;padding:2px}
 .seg button{border:none;background:none;padding:3px 10px;border-radius:6px;color:var(--mut)}
 .seg button.on{background:var(--card);color:var(--fg);box-shadow:0 1px 2px #0002}
@@ -66,7 +66,8 @@ h3{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--mut)
 .hb .t{font-size:12px;display:flex;justify-content:space-between;gap:6px;margin-bottom:3px}
 .hb .t span:last-child{color:var(--mut);font-variant-numeric:tabular-nums}
 svg text{fill:var(--mut);font-size:9px}
-.sess select.cont{display:none}.sess:hover select.cont,.sess select.cont:focus{display:block}
+.sess select.cont{display:none}.sess:hover select.cont,.sess select.cont:focus,.sess select.cont.show{display:block}
+select.pol{font:inherit;font-size:11px;color:var(--mut);background:none;border:none;padding:0}
 select.cont{margin-top:5px;font:inherit;font-size:11.5px;color:var(--fg);background:var(--card);border:1px solid var(--line);border-radius:6px;padding:2px 4px;max-width:100%}
 .err{color:var(--bad);font-size:12px;padding:6px 2px}
 .spin{display:inline-block;width:10px;height:10px;border:2px solid var(--mut);border-top-color:transparent;border-radius:50%;animation:s .8s linear infinite;vertical-align:-1px}
@@ -88,11 +89,11 @@ footer{display:flex;align-items:center;gap:8px;padding:7px 12px;border-top:1px s
   <footer><span id="foot"></span><span class="sp" style="flex:1"></span><button class="ghost" id="quit">Quit</button></footer>
 </div>
 <script>
-const S={tab:'accounts',hist:{},confirm:null,status:null,sessions:null,recent:null,sview:'running',homes:null,usage:{},range:'7d',busy:{},err:{},edit:null};
+const S={tab:'accounts',pick:null,hist:{},confirm:null,status:null,sessions:null,recent:null,sview:'running',homes:null,usage:{},range:'7d',busy:{},err:{},edit:null};
 let seq=0;const pend={};
 function call(cmd,args={}){return new Promise(res=>{const id=++seq;pend[id]=res;window.ipc.postMessage(JSON.stringify({id,cmd,args}))})}
 window.fleet={recv(id,r){const f=pend[id];delete pend[id];f&&f(r)},
-  push(kind,r){if(kind==='status'&&r.ok){S.status=r.data;render()}},
+  push(kind,r){if(kind==='status'&&r.ok){S.status=r.data;load('pick');render()}},
   shown(){$('#main').scrollTop=0;loadAll()},
   tab(t){if(t==='recent'){S.tab='sessions';S.sview='recent';load('recent')}else S.tab=t;if(t==='usage')load('usage');render()}};
 const $=s=>document.querySelector(s);
@@ -117,6 +118,7 @@ async function load(kind,force){
   else if(kind==='probe')r=await call('probe');
   else if(kind==='sessions')r=await call('sessions');
   else if(kind==='recent')r=await call('recent');
+  else if(kind==='pick')r=await call('pick');
   else if(kind==='homes')r=await call('homes');
   else if(kind==='usage'){
     const [a,d,m]=await Promise.all([call('usage',{since:S.range,by:'account'}),call('usage',{since:S.range,by:'day'}),call('usage',{since:S.range,by:'model'})]);
@@ -127,15 +129,17 @@ async function load(kind,force){
   else S.err[kind]=r.error||'failed';
   render();
 }
-function loadAll(){load('status');load('sessions');load('homes');if(S.tab==='sessions'&&S.sview==='recent')load('recent');if(S.tab==='usage')load('usage')}
+function loadAll(){load('status');load('pick');load('sessions');load('homes');if(S.tab==='sessions'&&S.sview==='recent')load('recent');if(S.tab==='usage')load('usage')}
 
 function tabs(){
-  const waiting=(S.sessions||[]).filter(s=>s.status==='waiting').length;
+  const waiting=(S.sessions||[]).filter(s=>s.status==='waiting'||s.status==='limited').length;
   const proposed=S.status?.proposed_homes||0;
   const t=[['accounts','Accounts',0],['sessions','Sessions',waiting],['usage','Usage',0],['homes','Homes',proposed]];
   $('#nav').innerHTML=t.map(([k,l,b])=>`<button data-tab="${k}" class="${S.tab===k?'on':''}">${l}${b?`<span class="badge">${b}</span>`:''}</button>`).join('');
 }
 
+function policyOf(a){const p=(S.pick||[]).find(p=>p.account===a.account);return p?.verdict==='never'?'never':p?.verdict==='ask_first'||(p?.reason||'').includes('ask before')?'ask':'ok'}
+function policySel(a){const v=policyOf(a);return ` · <select class="pol" data-a="${esc(a.account)}" title="How Fleet's “use next” may suggest this account">${[['ok','suggest freely'],['ask','ask first'],['never','never suggest']].map(([k,l])=>`<option value="${k}" ${v===k?'selected':''}>${l}</option>`).join('')}</select>`}
 function accountCard(a){
   const editing=S.edit===a.account;
   let h=`<div class="card"><div class="row">`+
@@ -146,7 +150,7 @@ function accountCard(a){
     `</div><div class="row" style="margin-top:4px;flex-wrap:wrap;gap:5px">`+
     (a.plan?`<span class="chip">${esc(a.plan)}</span>`:'')+
     (a.org_name&&!a.org_name.includes('@')?`<span class="chip">${esc(a.org_name)}</span>`:'')+
-    `</div><div class="where">${a.homes_now.length?'Signed in at '+esc(a.homes_now.map(x=>x.label).join(', ')):'Not signed in anywhere right now'}</div>`;
+    `</div><div class="where">${a.homes_now.length?'Signed in at '+esc(a.homes_now.map(x=>x.label).join(', ')):'Not signed in anywhere right now'}${policySel(a)}</div>`;
   if(!a.limits.length)h+=`<div class="small mut">No limit data yet. Use “Check limits”.</div>`;
   for(const l of a.limits){
     const f=fresh(l),p=l.percent??0;
@@ -162,6 +166,10 @@ function vAccounts(){
   let h='';
   if(st.proposed_homes>0)h+=`<div class="banner"><div style="flex:1"><b>${st.proposed_homes} more folders found</b><div class="small mut">Fleet only reads folders you confirm. Follow them to see every account.</div></div><button class="pri" data-act="adoptall">Follow all</button></div>`;
   if(S.err.probe)h+=`<div class="err">${esc(S.err.probe)}</div>`;
+  const best=(S.pick||[]).find(p=>p.verdict==='use');
+  if(best)h+=`<div class="banner" style="background:color-mix(in srgb,var(--ok) 14%,transparent)"><div style="flex:1;min-width:0"><div class="small mut">Use next</div><b>${esc(accountName(best.account)||best.name)}</b> <span class="small mut">in ${esc(best.homes.join(', '))}</span><div class="small mut">${esc(best.reason)}</div></div><button data-act="run" data-a="${esc(best.account)}">Open</button></div>`;
+  else if(S.pick)h+=`<div class="banner"><div class="small">No account is free right now.</div></div>`;
+  for(const m of st.mixed_homes||[])h+=`<div class="small" style="padding:6px 10px;margin-bottom:8px;border-radius:9px;background:color-mix(in srgb,var(--warn) 14%,transparent)"><b>${esc(m.home.label)}</b> is signed in as ${esc(m.signed_in_as||'nobody')}, but its running sessions use ${esc(m.sessions_on.map(([a,n])=>n+' on '+a).join(', '))}.</div>`;
   const all=[...(st.accounts||[])].sort((a,b)=>(b.homes_now.length>0)-(a.homes_now.length>0)||peak(b)-peak(a));
   const live=all.filter(a=>a.homes_now.length||a.limits.some(fresh));
   const past=all.filter(a=>!live.includes(a));
@@ -184,10 +192,11 @@ function vAccounts(){
   return h;
 }
 
-function contSelect(sid,homeId){
+function contSelect(sid,homeId,always){
   const targets=(S.homes||[]).filter(x=>x.status==='followed'&&x.current?.account&&x.id!==homeId);
   if(!targets.length)return '';
-  return `<select class="cont" data-s="${esc(sid)}" title="Continue this conversation in another folder / account"><option value="">Continue as…</option>${targets.map(x=>`<option value="${esc(x.label)}">${esc(x.label)} · ${esc(accountName(x.current.account)||x.current.account_name)}</option>`).join('')}</select>`;
+  const opt=(x,f)=>`<option value="${f?'fresh:':''}${esc(x.label)}">${esc(x.label)} · ${esc(accountName(x.current.account)||x.current.account_name)}</option>`;
+  return `<select class="cont${always?' show':''}" data-s="${esc(sid)}" title="Move this conversation to another folder / account"><option value="">Continue as…</option><optgroup label="Continue (re-sends the whole conversation)">${targets.map(x=>opt(x,false)).join('')}</optgroup><optgroup label="Fresh start with a brief (cheaper)">${targets.map(x=>opt(x,true)).join('')}</optgroup></select>`;
 }
 function viewSeg(){
   return `<div class="seg">${[['running','Running'],['waiting','Waiting'],['recent','Recent']].map(([k,l])=>`<button data-sview="${k}" class="${S.sview===k?'on':''}">${l}</button>`).join('')}</div>`;
@@ -208,18 +217,19 @@ function vRecent(){
 function vSessions(){
   if(S.sview==='recent')return vRecent();
   if(!S.sessions)return S.err.sessions?`<div class="err">${esc(S.err.sessions)}</div>`:`<div class="empty"><span class="spin"></span></div>`;
-  let list=[...S.sessions].sort((a,b)=>(b.status==='waiting')-(a.status==='waiting')||Date.parse(b.status_updated_at||0)-Date.parse(a.status_updated_at||0));
-  const w=list.filter(s=>s.status==='waiting').length;
-  if(S.sview==='waiting')list=list.filter(s=>s.status==='waiting');
-  let h=`<div class="row" style="margin-bottom:6px"><div class="small mut" style="flex:1">${S.sessions.length} running · ${w} waiting</div>${viewSeg()}</div>`;
+  const rank=s=>s.status==='limited'?2:s.status==='waiting'?1:0;
+  let list=[...S.sessions].sort((a,b)=>rank(b)-rank(a)||Date.parse(b.status_updated_at||0)-Date.parse(a.status_updated_at||0));
+  const w=list.filter(s=>s.status==='waiting').length,lim=list.filter(s=>s.status==='limited').length;
+  if(S.sview==='waiting')list=list.filter(s=>s.status==='waiting'||s.status==='limited');
+  let h=`<div class="row" style="margin-bottom:6px"><div class="small mut" style="flex:1">${S.sessions.length} running · ${w} waiting${lim?` · <span style="color:var(--bad)">${lim} at a limit</span>`:''}</div>${viewSeg()}</div>`;
   if(!list.length)return h+`<div class="empty">No ${S.sview==='waiting'?'waiting ':'running '}sessions.</div>`;
   h+=`<div class="card" style="padding:2px 10px">`;
   for(const s of list){
     const proj=(s.cwd||'').split('/').filter(Boolean).pop()||'';
     const home=(s.home_id||'').split('/').pop();
     const acct=accountName(s.account)||s.account_name||'unknown account';
-    const cont=contSelect(s.session_id,s.home_id);
-    h+=`<div class="sess"><div class="dot ${s.status==='waiting'?'waiting':(s.status==='busy'||s.status==='working')?'busy':'idle'}"></div><div style="flex:1;min-width:0"><div class="row"><div class="name" style="font-size:12.5px">${esc(s.name||proj)}</div><span style="flex:1"></span><span class="small mut" style="white-space:nowrap">${esc(s.status||'')}${s.status_updated_at?' · '+ago(s.status_updated_at):''}</span></div><div class="small mut" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(proj)} · ${esc(acct)} · ${esc(home)}</div>${cont}</div></div>`;
+    const cont=contSelect(s.session_id,s.home_id,s.status==='limited');
+    h+=`<div class="sess"><div class="dot ${s.status==='limited'?'limited':s.status==='waiting'?'waiting':(s.status==='busy'||s.status==='working')?'busy':'idle'}"></div><div style="flex:1;min-width:0"><div class="row"><div class="name" style="font-size:12.5px">${esc(s.name||proj)}</div><span style="flex:1"></span><span class="small mut" style="white-space:nowrap">${s.status==='limited'?'hit '+esc((s.limit_kind||'usage').replace('seven_day','weekly').replace('five_hour','5-hour'))+' limit · resets in '+dur((Date.parse(s.limit_resets_at)-Date.now())/1000):esc(s.status||'')+(s.status_updated_at?' · '+ago(s.status_updated_at):'')}</span></div><div class="small mut" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(proj)} · ${esc(acct)} · ${esc(home)}</div>${cont}</div></div>`;
   }
   return h+`</div>`;
 }
@@ -324,8 +334,11 @@ document.addEventListener('click',async e=>{
   else if(act==='adopt'||act==='ignore'||act==='adoptall'){b.disabled=true;const r=await call(act,{home:b.dataset.h});if(!r.ok)S.err.homes=r.error;load('homes');load('status')}
 });
 document.addEventListener('change',async e=>{
+  const pol=e.target.closest('select.pol');
+  if(pol){const r=await call('policy',{account:pol.dataset.a,policy:pol.value});if(!r.ok)S.err.status=r.error;load('pick');return}
   const sel=e.target.closest('select.cont');if(!sel||!sel.value)return;
-  const r=await call('continue',{session:sel.dataset.s,home:sel.value});
+  const fresh=sel.value.startsWith('fresh:'),home=fresh?sel.value.slice(6):sel.value;
+  const r=await call('continue',{session:sel.dataset.s,home,fresh});
   if(!r.ok){S.err.sessions=r.error;render()}else sel.value='';
 });
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!S.edit)call('hide')});

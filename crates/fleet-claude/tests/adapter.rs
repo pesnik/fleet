@@ -702,3 +702,74 @@ fn session_title_prefers_the_users_name_then_the_latest_generated_one() {
     assert_eq!(a.session_title(&h, &home, "missing"), None);
     assert_eq!(a.session_title(&h, &home, "../t1"), None);
 }
+
+#[test]
+fn a_session_stopped_by_a_limit_is_limited_until_the_reset() {
+    let t = T::new();
+    let (a, h) = (t.adapter(), t.host());
+    let home = t.default_home();
+    let me = std::process::id();
+    let reset = chrono::Utc::now().timestamp() + 3600;
+    t.write(
+        &format!(".claude/sessions/{me}.json"),
+        &format!(r#"{{"pid":{me},"sessionId":"lim","cwd":"/tmp/p.x","status":"idle"}}"#),
+    );
+    // Claude Code's project folder: every non-alphanumeric character becomes '-'.
+    let ok = r#"{"type":"assistant","isSidechain":false,"message":{"content":[{"type":"text","text":"working"}]}}"#;
+    let stop = format!(
+        r#"{{"type":"assistant","isSidechain":false,"isApiErrorMessage":true,"error":"rate_limit","apiErrorParams":{{"rate_limit_info":{{"resetsAt":{reset},"rateLimitType":"seven_day"}}}}}}"#
+    );
+    t.write(
+        ".claude/projects/-tmp-p-x/lim.jsonl",
+        &format!("{ok}\n{stop}\n"),
+    );
+    let s = a.sessions(&h, &home).unwrap();
+    let lim = s.iter().find(|x| x.session_id == "lim").unwrap();
+    assert_eq!(lim.status, SessionStatus::Limited);
+    assert_eq!(lim.limit_kind.as_deref(), Some("seven_day"));
+    assert_eq!(lim.limit_resets_at.map(|r| r.timestamp()), Some(reset));
+
+    // A later successful reply means it carried on: no longer limited.
+    t.write(
+        ".claude/projects/-tmp-p-x/lim.jsonl",
+        &format!("{stop}\n{ok}\n"),
+    );
+    let s = a.sessions(&h, &home).unwrap();
+    assert_eq!(
+        s.iter().find(|x| x.session_id == "lim").unwrap().status,
+        SessionStatus::Idle
+    );
+}
+
+#[test]
+fn digest_reads_request_replies_and_the_cut_off_call() {
+    let t = T::new();
+    let (a, h) = (t.adapter(), t.host());
+    let home = t.default_home();
+    let lines = [
+        r#"{"type":"user","cwd":"/w","gitBranch":"feat","message":{"content":"Fix the login bug"}}"#,
+        r#"{"type":"assistant","message":{"model":"claude-opus-5-5","content":[{"type":"text","text":"Looking."},{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"/w/a.rs"}}]},"effort":"high"}"#,
+        r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"..."}]}}"#,
+        r#"{"type":"user","isSidechain":true,"message":{"content":"subagent prompt"}}"#,
+        r#"{"type":"user","message":{"content":"<command-name>/clear</command-name>"}}"#,
+        r#"{"type":"user","message":{"content":"Also add a test"}}"#,
+        r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Running the tests."},{"type":"tool_use","id":"t2","name":"Bash","input":{"command":"cargo test"}}]}}"#,
+        r#"{"type":"assistant","isApiErrorMessage":true,"error":"rate_limit","message":{"content":[{"type":"text","text":"You've hit your limit"}]}}"#,
+        r#"{"type":"ai-title","aiTitle":"Login bug"}"#,
+    ];
+    t.write(".claude/projects/-w/d1.jsonl", &(lines.join("\n") + "\n"));
+    let d = a.session_digest(&h, &home, "d1").unwrap();
+    assert_eq!(d.first_prompt.as_deref(), Some("Fix the login bug"));
+    assert_eq!(d.last_prompt.as_deref(), Some("Also add a test"));
+    assert_eq!(d.last_replies, ["Looking.", "Running the tests."]);
+    assert_eq!(d.cut_off.as_deref(), Some("Bash: cargo test"));
+    assert_eq!(
+        (d.cwd.as_deref(), d.git_branch.as_deref()),
+        (Some(Path::new("/w")), Some("feat"))
+    );
+    assert_eq!(d.title.as_deref(), Some("Login bug"));
+    assert_eq!(
+        d.settings,
+        ["--model", "claude-opus-5-5", "--effort", "high"]
+    );
+}

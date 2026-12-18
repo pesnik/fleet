@@ -30,6 +30,7 @@ impl Backend for Live {
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
             )?,
+            "fleet_pick" => crate::pick_json(&store)?,
             "fleet_usage" => crate::usage_json(
                 &store,
                 args.get("since").and_then(Value::as_str).unwrap_or("7d"),
@@ -74,9 +75,15 @@ fn tools() -> Value {
         },
         {
             "name": "fleet_sessions",
-            "description": "Running agent sessions, their state and the account serving them.",
+            "description": "Running agent sessions, their state (working, idle, waiting on the user, or limited: stopped by a usage limit, with its reset time) and the account serving them.",
             "inputSchema": {"type": "object", "properties": {
                 "waiting": {"type": "boolean", "description": "Only sessions waiting on the user"}}},
+            "annotations": {"readOnlyHint": true}
+        },
+        {
+            "name": "fleet_pick",
+            "description": "Accounts ranked by which to use next, each with a verdict (use, ask_first, nearly_out, unknown, blocked, not_signed_in, never) and the reason. A recommendation: switching is up to the user.",
+            "inputSchema": {"type": "object", "properties": {}},
             "annotations": {"readOnlyHint": true}
         },
         {
@@ -210,7 +217,7 @@ mod tests {
     }
 
     #[test]
-    fn lists_four_readonly_tools() {
+    fn lists_readonly_tools() {
         let r = rpc(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}));
         let names: Vec<_> = r["result"]["tools"]
             .as_array()
@@ -224,6 +231,7 @@ mod tests {
                 "fleet_status",
                 "fleet_homes",
                 "fleet_sessions",
+                "fleet_pick",
                 "fleet_usage"
             ]
         );

@@ -4,6 +4,7 @@
 pub mod adapter;
 pub mod host;
 pub mod model;
+pub mod pick;
 pub mod store;
 pub mod sync;
 

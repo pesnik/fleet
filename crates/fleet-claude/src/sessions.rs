@@ -72,7 +72,68 @@ pub(crate) fn list(m: &AdapterManifest, host: &Host, home: &Home) -> Result<Vec<
             version: s("version"),
             started_at: millis(&v, "startedAt"),
             status_updated_at: millis(&v, "statusUpdatedAt"),
+            limit_resets_at: None,
+            limit_kind: None,
         });
     }
+    // A session stopped by a usage limit shows as idle or waiting; its transcript
+    // says why. Only live, not-working sessions are checked (a short tail read each).
+    for s in &mut out {
+        if !s.alive || s.status == SessionStatus::Working {
+            continue;
+        }
+        let Some(path) = crate::find_transcript(m, host, home, &s.session_id, s.cwd.as_deref())
+        else {
+            continue;
+        };
+        if let Some((resets, kind)) = limit_stop(m, host, &path) {
+            if resets > chrono::Utc::now() {
+                s.status = SessionStatus::Limited;
+                s.limit_resets_at = Some(resets);
+                s.limit_kind = kind;
+            }
+        }
+    }
     Ok(out)
+}
+
+/// If the conversation's latest main-thread reply is a usage-limit error:
+/// when that limit resets, and which limit it was.
+pub(crate) fn limit_stop(
+    m: &AdapterManifest,
+    host: &Host,
+    path: &std::path::Path,
+) -> Option<(chrono::DateTime<chrono::Utc>, Option<String>)> {
+    const TAIL: u64 = 128 * 1024;
+    let len = host.metadata(m, path).ok()?.len();
+    let rd = host.open_at(m, path, len.saturating_sub(TAIL)).ok()?;
+    let mut last: Option<Value> = None;
+    for line in std::io::BufRead::lines(rd).map_while(|l| l.ok()) {
+        if !line.contains("\"type\":\"assistant\"") {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        if v.get("type").and_then(Value::as_str) != Some("assistant")
+            || v.get("isSidechain").and_then(Value::as_bool) == Some(true)
+        {
+            continue;
+        }
+        last = Some(v);
+    }
+    let v = last?;
+    if v.get("isApiErrorMessage").and_then(Value::as_bool) != Some(true)
+        || v.get("error").and_then(Value::as_str) != Some("rate_limit")
+    {
+        return None;
+    }
+    let info = v.pointer("/apiErrorParams/rate_limit_info")?;
+    let resets = info.get("resetsAt").and_then(Value::as_i64)?;
+    let resets = chrono::DateTime::from_timestamp(resets, 0)?;
+    let kind = info
+        .get("rateLimitType")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    Some((resets, kind))
 }

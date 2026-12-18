@@ -144,6 +144,8 @@ pub enum SessionStatus {
     Idle,
     /// Waiting on the human (permission prompt, question).
     Waiting,
+    /// Stopped by a usage limit; see `Session::limit_resets_at`.
+    Limited,
     Shell,
     Unknown,
 }
@@ -161,6 +163,12 @@ pub struct Session {
     pub version: Option<String>,
     pub started_at: Option<DateTime<Utc>>,
     pub status_updated_at: Option<DateTime<Utc>>,
+    /// When `status` is `Limited`: when the limit that stopped it resets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_resets_at: Option<DateTime<Utc>>,
+    /// When `status` is `Limited`: the agent's name for that limit (e.g. "seven_day").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_kind: Option<String>,
 }
 
 /// How a request's account is known (rule M3).
@@ -216,4 +224,24 @@ pub enum Event {
     Limit(LimitWindow),
     Session(Session),
     Request(RequestRecord),
+}
+
+/// What a fresh session needs to pick up where a conversation stopped, read
+/// from its transcript without calling a model (`fleet continue --fresh`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct SessionDigest {
+    pub transcript: PathBuf,
+    pub title: Option<String>,
+    pub cwd: Option<PathBuf>,
+    pub git_branch: Option<String>,
+    /// The user's first request in the conversation.
+    pub first_prompt: Option<String>,
+    /// The user's latest request, if different from the first.
+    pub last_prompt: Option<String>,
+    /// The last few things the agent said, oldest first.
+    pub last_replies: Vec<String>,
+    /// A tool call that was started but got no result (the cut-off step).
+    pub cut_off: Option<String>,
+    /// Agent arguments that keep the conversation's model, effort and mode.
+    pub settings: Vec<String>,
 }

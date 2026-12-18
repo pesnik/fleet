@@ -13,7 +13,7 @@ mod sessions;
 use anyhow::{anyhow, bail, Result};
 use fleet_core::{
     ActivityBatch, AdapterManifest, AgentAdapter, ContinuePlan, Home, Host, LaunchSpec, LimitMode,
-    LimitWindow, LoginObservation, Session,
+    LimitWindow, LoginObservation, Session, SessionDigest,
 };
 use serde_json::Value;
 use std::collections::HashSet;
@@ -398,22 +398,53 @@ impl AgentAdapter for ClaudeCode {
         let path = self.transcript_path(host, home, session_id)?;
         transcript_title(host, &self.manifest, &path)
     }
+
+    fn session_digest(&self, host: &Host, home: &Home, session_id: &str) -> Option<SessionDigest> {
+        let m = &self.manifest;
+        let path = self.transcript_path(host, home, session_id)?;
+        let mut d = digest(host, m, &path)?;
+        d.title = transcript_title(host, m, &path);
+        d.settings = transcript_settings(host, m, &path).0;
+        Some(d)
+    }
+}
+
+/// The transcript of `session_id` in `home`: first under the project folder
+/// Claude Code derives from the working directory (every character that is not
+/// a letter or digit becomes '-'), else in any project folder.
+pub(crate) fn find_transcript(
+    m: &AdapterManifest,
+    host: &Host,
+    home: &Home,
+    session_id: &str,
+    cwd: Option<&Path>,
+) -> Option<PathBuf> {
+    if session_id.is_empty() || session_id.contains(['/', '\\']) || session_id.contains("..") {
+        return None;
+    }
+    let file = format!("{session_id}.jsonl");
+    let projects = home.path.join("projects");
+    if let Some(cwd) = cwd {
+        let slug: String = cwd
+            .to_string_lossy()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        let p = projects.join(slug).join(&file);
+        if host.exists(m, &p) {
+            return Some(p);
+        }
+    }
+    host.read_dir(m, &projects)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|d| d.join(&file))
+        .find(|p| host.exists(m, p))
 }
 
 impl ClaudeCode {
-    /// The transcript of `session_id` in `home`: under the project folder
-    /// Claude Code derives from the working directory, else any project folder.
     fn transcript_path(&self, host: &Host, home: &Home, session_id: &str) -> Option<PathBuf> {
-        if session_id.is_empty() || session_id.contains(['/', '\\']) || session_id.contains("..") {
-            return None;
-        }
-        let m = &self.manifest;
-        let file = format!("{session_id}.jsonl");
-        host.read_dir(m, &home.path.join("projects"))
-            .unwrap_or_default()
-            .into_iter()
-            .map(|d| d.join(&file))
-            .find(|p| host.exists(m, p))
+        find_transcript(&self.manifest, host, home, session_id, None)
     }
 
     fn launch_command_args(&self, home: &Home, args: Vec<String>) -> LaunchSpec {
@@ -424,6 +455,135 @@ impl ClaudeCode {
             cwd: None,
         }
     }
+}
+
+fn clip(s: &str, max: usize) -> String {
+    let s = s.trim();
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        s.chars().take(max).chain("…".chars()).collect()
+    }
+}
+
+/// Plain text a person typed (not tool results, not wrapped command output).
+fn user_text(v: &Value) -> Option<String> {
+    if v.get("isMeta").and_then(Value::as_bool) == Some(true) {
+        return None;
+    }
+    let c = v.pointer("/message/content")?;
+    let text = match c {
+        Value::String(s) => s.clone(),
+        Value::Array(parts) => parts
+            .iter()
+            .filter(|p| p.get("type").and_then(Value::as_str) == Some("text"))
+            .filter_map(|p| p.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => return None,
+    };
+    let t = text.trim();
+    (!t.is_empty() && !t.starts_with('<')).then(|| t.to_string())
+}
+
+/// One line for a tool call: its name and the input that says what it does.
+fn tool_line(block: &Value) -> String {
+    let name = block.get("name").and_then(Value::as_str).unwrap_or("tool");
+    let input = block.get("input");
+    let key = [
+        "command",
+        "file_path",
+        "pattern",
+        "url",
+        "description",
+        "prompt",
+    ]
+    .iter()
+    .find_map(|k| input.and_then(|i| i.get(*k)).and_then(Value::as_str));
+    match key {
+        Some(k) => format!("{name}: {}", clip(k, 300)),
+        None => name.to_string(),
+    }
+}
+
+/// Read a whole transcript's main thread for `fleet continue --fresh`.
+fn digest(host: &Host, m: &AdapterManifest, path: &Path) -> Option<SessionDigest> {
+    let rd = host.open_at(m, path, 0).ok()?;
+    let mut d = SessionDigest {
+        transcript: path.to_path_buf(),
+        ..Default::default()
+    };
+    let mut replies: std::collections::VecDeque<String> = Default::default();
+    let mut pending: Vec<(String, String)> = Vec::new();
+    for line in rd.lines().map_while(|l| l.ok()) {
+        let is_user = line.contains("\"type\":\"user\"");
+        if !is_user && !line.contains("\"type\":\"assistant\"") {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        if v.get("isSidechain").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        let s = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
+        if let Some(c) = s("cwd") {
+            d.cwd = Some(c.into());
+        }
+        if let Some(b) = s("gitBranch").filter(|b| !b.is_empty()) {
+            d.git_branch = Some(b);
+        }
+        let blocks = v
+            .pointer("/message/content")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        match v.get("type").and_then(Value::as_str) {
+            Some("user") => {
+                for b in &blocks {
+                    if let Some(id) = b.get("tool_use_id").and_then(Value::as_str) {
+                        pending.retain(|(p, _)| p != id);
+                    }
+                }
+                if let Some(t) = user_text(&v) {
+                    if d.first_prompt.is_none() {
+                        d.first_prompt = Some(clip(&t, 2000));
+                    } else {
+                        d.last_prompt = Some(clip(&t, 1200));
+                    }
+                }
+            }
+            Some("assistant") => {
+                if v.get("isApiErrorMessage").and_then(Value::as_bool) == Some(true) {
+                    continue;
+                }
+                for b in &blocks {
+                    match b.get("type").and_then(Value::as_str) {
+                        Some("text") => {
+                            if let Some(t) = b.get("text").and_then(Value::as_str) {
+                                if !t.trim().is_empty() {
+                                    replies.push_back(clip(t, 900));
+                                    if replies.len() > 3 {
+                                        replies.pop_front();
+                                    }
+                                }
+                            }
+                        }
+                        Some("tool_use") => {
+                            if let Some(id) = b.get("id").and_then(Value::as_str) {
+                                pending.push((id.to_string(), tool_line(b)));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    d.last_replies = replies.into_iter().collect();
+    d.cut_off = pending.pop().map(|(_, l)| l);
+    Some(d)
 }
 
 /// The title Claude Code shows for a conversation: the last name the user gave

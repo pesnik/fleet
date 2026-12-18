@@ -86,6 +86,10 @@ CREATE TABLE IF NOT EXISTS labels(
     account TEXT PRIMARY KEY,
     label TEXT NOT NULL UNIQUE
 );
+CREATE TABLE IF NOT EXISTS account_policies(
+    account TEXT PRIMARY KEY,
+    policy TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS cursors(
     agent TEXT NOT NULL,
     home_id TEXT NOT NULL,
@@ -788,6 +792,35 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// How `fleet pick` may use each account: "ok" (default), "ask" or "never".
+    pub fn policies(&self) -> Result<BTreeMap<AccountKey, String>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT account, policy FROM account_policies")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn set_policy(&self, account: &str, policy: &str) -> Result<()> {
+        match policy {
+            "ok" => {
+                self.conn.execute(
+                    "DELETE FROM account_policies WHERE account=?1",
+                    params![account],
+                )?;
+            }
+            "ask" | "never" => {
+                self.conn.execute(
+                    "INSERT INTO account_policies(account, policy) VALUES(?1, ?2)
+                     ON CONFLICT(account) DO UPDATE SET policy=excluded.policy",
+                    params![account, policy],
+                )?;
+            }
+            other => bail!("unknown policy '{other}' (use ok, ask or never)"),
+        }
+        Ok(())
+    }
+
     /// Name an account. Labels are unique; an account has one label.
     pub fn set_label(&self, account: &str, label: &str) -> Result<()> {
         let label = label.trim();
@@ -1313,6 +1346,21 @@ impl Store {
 
     /// Token sums per group for requests at or after `since`, with the
     /// attribution grade counts of each row (M3).
+    /// How much context a conversation's latest main-thread request carried
+    /// (input + cache reads + cache writes): what the next request re-sends.
+    pub fn session_context_tokens(&self, agent: &str, session_id: &str) -> Result<Option<i64>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT input_tokens + cache_read_tokens + cache_write_5m_tokens + cache_write_1h_tokens
+                 FROM requests WHERE agent=?1 AND session_id=?2 AND is_subagent=0
+                 ORDER BY ts DESC LIMIT 1",
+                params![agent, session_id],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
     /// Most recently active conversations (main threads only), newest first.
     pub fn conversations(
         &self,
@@ -1927,6 +1975,8 @@ mod tests {
             version: None,
             started_at: None,
             status_updated_at: None,
+            limit_resets_at: None,
+            limit_kind: None,
         };
         let mut r3 = req("h1", "r3", 1, "2026-03-01T06:30:00Z", Some("v:A:"));
         r3.session_id = "x".into();
