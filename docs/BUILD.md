@@ -1,66 +1,91 @@
-# Phase 0 build spec
+# 0.2 build spec: accounts, not folders
 
-Read `docs/RESEARCH.md` §4 (rules R1–R9) and §8.0–8.5 first. Goal of phase 0: a `fleet` binary that shows correct, deduplicated usage limits, live sessions and token usage for every local Claude Code profile, plus a localhost API and an MCP server, on a kernel that knows nothing about Claude.
+Read `docs/RESEARCH.md` §4 (rules R1–R9), §6.1 (practices P1–P10, model rules M1–M8) and §8.1–8.5 first. 0.1 keyed everything on config dirs; 0.2 keys limits, usage and cost on **accounts**, gives each **home** (config dir) a login timeline, and attributes each request from Claude Code's own owner stamps. The 0.1 code is in `docs/v01/` for reference: reuse what still fits (probe parsing, limit mapping, transcript tailing, axum server, MCP framing, rendering).
 
 ## Ground rules (all workers)
 
-- **Contract files are frozen:** `crates/fleet-core/src/{model,adapter,host}.rs`. If you need a change, append a short request to `docs/BUILD-NOTES.md` and work around it; the coordinator decides.
-- **Own only your files** (listed per task). Don't edit the other worker's files.
-- **R1:** never open credential files or the Keychain, never print emails/tokens. All adapter file and process access goes through `fleet_core::Host` (it refuses credential paths).
-- **Never** run `claude` with a prompt that triggers a model call. The only allowed invocation is the `/usage` probe below. Don't use real user data in fixtures or tests: build synthetic homes under a temp dir with `Host::with_home`.
-- Keep dependencies few. Stable Rust 1.80+. `cargo fmt`, `cargo clippy --workspace -- -D warnings` and `cargo test --workspace` must pass before you report done.
-- Be economical: no speculative abstractions, no docs beyond rustdoc on public items and a short section in your crate's README.md.
-- When done, append a 5–10 line summary to `docs/BUILD-NOTES.md` (what works, what doesn't, how to test).
+- **Contract files are frozen:** `crates/fleet-core/src/{model,adapter,host,lib}.rs`. Need a change? Append a request to `docs/BUILD-NOTES.md` and work around it.
+- **Own only your files.** Run `cargo fmt -p <your crate>` (never workspace-wide `cargo fmt`; it rewrites other workers' files).
+- **R1:** never open credential files, `settings.json` (it can hold `ANTHROPIC_AUTH_TOKEN`) or the Keychain; never print emails or tokens. All adapter file/process access goes through `fleet_core::Host`.
+- **Never** run `claude` in a way that makes a model call. Allowed: `claude -p /usage …` (probe), `claude auth status --json`, and the interactive `login_command` / `launch_command` / `continue` launches that the *user* triggers. Tests never execute `claude` and never read real user data: build synthetic homes under a temp dir with `Host::with_home`.
+- Stable Rust; `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` must pass at the end (the other crate may be mid-rewrite; at minimum your own crate must be clean).
+- Be economical: no speculative abstractions. When done, append a 5–10 line summary to `docs/BUILD-NOTES.md`.
 
 ## Task A: Claude Code adapter (`crates/fleet-claude/**`)
 
-Replace the placeholder `ClaudeCode` in `crates/fleet-claude/src/lib.rs` (split into modules as you like). Public API: `fleet_claude::ClaudeCode::new()` implementing `fleet_core::AgentAdapter` with id `"claude-code"`.
+Rewrite `ClaudeCode` against the new `AgentAdapter` trait. Public API: `ClaudeCode::new()` and `ClaudeCode::with_extra_dirs(Vec<PathBuf>)` (homes the user added; they must be readable and writable under the manifest). Adapter id `"claude-code"`, vendor for account keys `"anthropic"`.
 
-**Manifest:** reads `~/.claude.json`, `~/.claude`, `~/.claude/**`, `~/.claude-*`, `~/.claude-*/**`, `~/.config/claude`, `~/.config/claude/**`, plus dirs from env `FLEET_CLAUDE_DIRS` (colon-separated, `~` allowed); runs `claude`; vendor_terms: `https://code.claude.com/docs/en/legal-and-compliance`, `https://www.anthropic.com/legal/aup`, `https://www.anthropic.com/legal/consumer-terms`; `min_probe_interval_secs: 900`.
+**Manifest:** reads `~/.claude.json`, `~/.claude`, `~/.claude/**`, `~/.claude-*`, `~/.claude-*/**`, `~/.config/claude`, `~/.config/claude/**`, `~/.cloak/profiles`, `~/.cloak/profiles/**`, `~/.claudenv/accounts`, `~/.claudenv/accounts/**`, the Fleet homes dir `dirs::data_local_dir()/fleet/homes/claude-code` (+ `/**`), `FLEET_CLAUDE_DIRS` entries and extra dirs (+ `/**`). writes: the `projects/**` subtree of every one of those home patterns. runs: `claude`. vendor_terms as in 0.1. `min_probe_interval_secs: 900`.
 
-**discover:** profiles are
-- default: home `~/.claude`, state file `~/.claude.json`, label `default` (include if either exists);
-- every `~/.claude-*` dir that contains `.claude.json` (state file `<dir>/.claude.json`), label = suffix after `.claude-`;
-- `~/.config/claude` if it contains `projects/`; and `FLEET_CLAUDE_DIRS` entries.
-Profile id = `claude-code:<absolute home>`. Deduplicate by canonical path.
+**discover** (rule M6: propose, don't assume). Return `Home`s, deduplicated by canonical path, id `claude-code:<canonical path>`:
 
-**identity** (file only): from state file `oauthAccount` object: `accountUuid`→account_id, `organizationUuid`→org_id, `organizationName`→org_name, `emailAddress`→email, plan from `organizationType` with a leading `claude_` stripped (e.g. `claude_team`→`team`) else `billingType`. auth = `Subscription` when `oauthAccount` exists, else `Unknown`. Return None if no state file. observed_at = file mtime.
+| Layout | Where | `auto` | label |
+|---|---|---|---|
+| `default` | `~/.claude` (state file is `~/.claude.json`) if either exists | true | `default` |
+| `xdg` | `~/.config/claude` if it contains `projects/` | true | `xdg` |
+| `fleet` | each dir in the Fleet homes dir | true | dir name |
+| `env` | `FLEET_CLAUDE_DIRS` (colon-separated, `~` allowed) | true | dir name |
+| `claude-dash` | `~/.claude-*` dirs containing `.claude.json` | **false** | suffix after `.claude-` |
+| `cloak` | `~/.cloak/profiles/*` containing `.claude.json` or `projects/` | **false** | dir name |
+| `claudenv` | `~/.claudenv/accounts/*` containing `.claude.json` or `projects/` | **false** | dir name |
 
-**limits(Cached):** state file `cachedUsageUtilization` = `{ fetchedAtMs, utilization: { <key>: {...} | null, ... } }`. For every key whose value is an object with a numeric `utilization`:
-- `five_hour` → kind Rolling; `seven_day` → Weekly; `seven_day_<x>` → Weekly with scope `<x>`; any other → Other. native_kind = key. percent = `utilization_precise` if present else `utilization`. resets_at = `resets_at` (RFC 3339 string or null). unit Percent. source Cache. observed_at = `fetchedAtMs`.
-- `extra_usage` object with `is_enabled: true` → kind Credits, percent = `utilization`, used = `used_credits`, limit = `monthly_limit`.
-Skip nulls and non-objects (`pace`, `indicator`, …). Unknown keys must not break parsing.
+Use `host.glob` / `host.exists`; never touch the filesystem directly. `home_at(path, layout)`: canonicalize, label = dir name, `auto: true`.
 
-**limits(Probe):** run `claude -p /usage --output-format stream-json --verbose --no-session-persistence` via `host.run`, cwd `host.cache_dir()/probe`, timeout 60 s. Env: for the default profile **remove** `CLAUDE_CONFIG_DIR` (`("CLAUDE_CONFIG_DIR", None)`, because setting it to `~/.claude` would select a different login); for others set it to the profile home. Parse stdout as JSON lines; the line with a top-level `usage_report` holds `usage_report.rate_limits.limits[]` items `{kind, group, percent, resets_at, scope, severity, is_active}` and `usage_report.rate_limits.extra_usage {is_enabled, monthly_limit, used_credits, utilization, currency}`. Map: kind `session` → Rolling; group `weekly` → Weekly; else Other; native_kind = `kind`; scope = `scope`; severity kept; source UsageProbe; observed_at = now. extra_usage as above when enabled. If the probe fails or yields no report, fall back to Cached results.
+**State file:** `~/.claude.json` for the `default` home, `<home>/.claude.json` otherwise.
 
-**sessions:** `<home>/sessions/*.json` (ignore anything that isn't `<digits>.json`). Fields (all optional except pid): `pid` number, `sessionId`, `cwd`, `name`, `status` (`busy`→Working, `idle`→Idle, `waiting`→Waiting, `shell`→Shell, else Unknown), `version`, `startedAt` and `statusUpdatedAt` (epoch **milliseconds**). `alive`: on unix `libc::kill(pid, 0) == 0` (add `libc` as a `cfg(unix)` dependency); elsewhere `true`. Return all, alive or not.
+**login(Cached):** from the state file's `oauthAccount`: `account = account_key("anthropic", accountUuid, Some(organizationUuid))`, `auth: Subscription`, `org_name`, `email`, plan = `organizationType` without a leading `claude_` else `billingType`, `provider: Some("anthropic")`, `source: StateFile`, `observed_at: now`. State file without `oauthAccount` → `auth: None`, account None. No state file → `Ok(None)`.
 
-**activity:** transcripts are `<home>/projects/<project-slug>/<session>.jsonl` and subagent logs at `<home>/projects/<slug>/<session>/subagents/*.jsonl`. Count lines with `"type":"assistant"`:
-- dedupe key `request_id = "<message.id>:<requestId>"` (streaming repeats a message across lines; keep the one with the largest `output_tokens`); skip `message.model == "<synthetic>"`;
-- `message.usage`: `input_tokens`, `output_tokens`, `cache_read_input_tokens`, `cache_creation.ephemeral_5m_input_tokens` / `ephemeral_1h_input_tokens` (fall back to `cache_creation_input_tokens` as 5m when the split is missing), `output_tokens_details.thinking_tokens` (optional), `speed`, `inference_geo`;
-- top level: `timestamp` (RFC 3339), `sessionId`, `cwd` → project, `gitBranch`, `isSidechain` → is_subagent (also true for files under `subagents/`), `effort`.
-- **Incremental:** cursor JSON = `{ "<file path>": <byte offset> }`. Read only from the stored offset (`host.read_from`), consume only complete lines, store the new offset; if a file shrank, restart it at 0. Malformed lines are skipped, never fatal. It must handle several GB in total: stream, don't load everything at once.
+**login(Probe):** the Cached observation, then run `claude auth status --json` (timeout 30 s; env as for the probe below) and override: `loggedIn:false` → `auth: None`, account None; `authMethod` `"claude.ai"` → Subscription, values containing `console` → ConsoleProfile, containing `api` → ApiKey, `"none"` → None; `apiProvider` `"firstParty"` → provider `anthropic`, `bedrock`/`vertex`/`foundry` → that name with `auth: ThirdPartyProvider`; `subscriptionType` → plan; `loginExpiresAt` → login_expires_at; `source: AuthStatus`. Its output has no account UUID: keep the state file's, but drop it if `orgId` disagrees with the state file's org. Never log the JSON (it contains the email).
 
-**Tests:** fixtures under `crates/fleet-claude/tests/fixtures/` (synthetic, no real ids or emails) covering: discovery of default + named profiles, identity, both limit formats (including a null window and an unknown key), the probe parser (unit-test the parser function on a captured-style string; don't execute `claude` in tests), sessions mapping, transcript dedupe and incremental cursor (append a line, second call returns only it), and that `.credentials.json` is never read.
+**limits:** as 0.1 (cached `cachedUsageUtilization`; probe `claude -p /usage --output-format stream-json --verbose --no-session-persistence`, cwd `host.cache_dir()/probe`, 60 s, fallback to cached). New field names: `home_id`; leave `account` None (the kernel fills it). Probe env: the default home removes `CLAUDE_CONFIG_DIR`; others set it to the home path.
 
-## Task B: store, sync, CLI, API, MCP (`crates/fleet-core/src/{store,sync}.rs`, `crates/fleet-core/Cargo.toml`, `crates/fleet-cli/**`)
+**sessions:** as 0.1 with `home_id`.
 
-**store.rs** (rusqlite with `bundled` feature): append-only log + projections. Default db `dirs::data_local_dir()/fleet/fleet.db`, override with env `FLEET_DB`; WAL mode.
-- Table `events(id INTEGER PRIMARY KEY, recorded_at TEXT, agent TEXT, kind TEXT, profile_id TEXT, dedupe_key TEXT, data TEXT)`; unique index on `(kind, dedupe_key)` where dedupe_key is not null. Requests use `agent:request_id` as dedupe_key (later duplicates replace earlier ones only if `output_tokens` is larger). Limits, identities, profiles and sessions are always appended (they're observations).
-- Table `cursors(agent, profile_id, cursor TEXT, PRIMARY KEY(agent, profile_id))`.
-- Projections (pure functions over the log, fine to implement with SQL):
-  - `profiles()`, latest `identity` per profile;
-  - `quota_groups(now)`: group profiles by `Identity::quota_group()` (profiles without one form their own group). For each group pick, per `(native_kind, scope)`, the limit with the newest `observed_at` across all profiles of the group. If `resets_at < now`, report percent 0 with `reset_passed: true`. Include for each limit its `source` and age in seconds.
-  - `sessions(alive_only)`: the latest snapshot per profile (each sync records a full snapshot; a session absent from the newest snapshot is gone);
-  - `usage(since, group_by)` with group_by ∈ project | model | day | profile | session: sums of every token field plus request count.
-- Return serde-serializable structs; the CLI, API and MCP all print these.
+**activity** (rules M3–M5). Transcripts: `<home>/projects/<slug>/<session>.jsonl` and `<home>/projects/<slug>/<session>/subagents/*.jsonl`; key everything by **canonical path** (so a `projects/` tree symlinked into several homes is one source). Read with `host.open_at` from the stored offset, complete lines only; files that shrank restart at 0; malformed lines are skipped. Per file keep the current **owner** and **route**:
+- `{"type":"session-owner","accountUuid":…,"organizationUuid":…}` sets owner = `account_key("anthropic", accountUuid, Some(organizationUuid))`;
+- `{"type":"api-request-route","provider":…,"credential":…}` sets provider/credential (`"unrecorded"` → None);
+- `"type":"assistant"` lines become requests exactly as in 0.1 (dedupe `message.id:requestId`, keep the larger `output_tokens`, skip model `<synthetic>`), plus `account` = current owner with `attribution: Stamped`, or `Unknown` if no owner line seen yet; `provider`/`credential` from the current route. A subagent file with no owner line of its own inherits its parent transcript's latest owner (still `Stamped`).
+- Cursor JSON: `{ "<canonical path>": { "o": offset, "a": owner|null, "p": provider|null, "c": credential|null } }`.
 
-**sync.rs:** `sync(registry, host, store, mode)` → for each adapter: discover → identity → limits → sessions → activity (with stored cursor) → append events; fill `LimitWindow.group` from the identity. **Probe policy** when mode is Probe: per quota group, probe at most one profile, and only if the group's newest limit is older than the adapter's `min_probe_interval_secs`; all other profiles use Cached. Errors in one profile are logged and skipped.
+**login_command(home):** `claude auth login`, env `CLAUDE_CONFIG_DIR` (removed for `default`, set otherwise). **launch_command(home, args):** `claude <args>`, same env.
 
-**CLI** (`clap` derive), binary `fleet`, every command supports `--json`:
-- `fleet status [--probe] [--check]`: syncs (Cached, or Probe with `--probe`), then prints one block per quota group: agent, profile labels, plan/org, each limit as `percent`, `resets in 2h13m`, source + age. With `--check` exit codes: 0 ok, 10 any limit ≥ 80%, 11 any ≥ 100%, 20 no limit data, 30 error.
-- `fleet sessions [--all] [--waiting]`, `fleet usage [--since 7d] [--by project|model|day|profile|session]`, `fleet profiles`, `fleet sync [--probe]`.
-- Never print email addresses in non-JSON output except with `--show-email`; JSON output includes them (local use).
-- `fleet serve [--port 7878]` (tokio + axum): bind 127.0.0.1 only; require `Authorization: Bearer <token>` where token is read from / generated into `<data dir>/fleet/token` with 0600 perms; reject requests whose `Host` header isn't `127.0.0.1:<port>` or `localhost:<port>` (DNS rebinding). `GET /v1/status`, `/v1/sessions?all=&waiting=`, `/v1/usage?since=&by=`, `/v1/profiles`, `/healthz` (no auth). Background cached sync every 60 s.
-- `fleet mcp`: stdio MCP server, hand-rolled JSON-RPC 2.0 (no SDK): `initialize` (protocolVersion `2025-06-18`, capabilities `{tools:{}}`, serverInfo), `notifications/initialized`, `tools/list`, `tools/call`, `ping`. Read-only tools: `fleet_status`, `fleet_sessions {waiting?: bool}`, `fleet_usage {since?: string, by?: string}`; results as one text content block of pretty JSON. Each call does a cached sync first. Log to stderr only.
-- Tests: store projections on synthetic events (group dedupe + freshest wins + reset_passed), cursor round-trip, MCP request/response unit tests, Host-header check. Use the placeholder adapter or a fake adapter defined in tests; the real adapter lands in parallel.
+**continue_session(from, to, session_id):** find `from/projects/*/<session_id>.jsonl` (error if absent). Target `to/projects/<same slug>/<session_id>.jsonl`; if it exists, copy nothing; else `host.copy_new` it (and each file of `<session_id>/subagents/`). Launch: `claude --resume <session_id>`, `to`'s env, cwd = the first `cwd` field found in the transcript (if that dir exists). Warnings, in this order:
+1. "The new account can't reuse the old one's prompt cache, so the first reply re-reads the whole conversation and costs more of its limit."
+2. "If the old session was waiting to auto-continue at its reset, that wait no longer applies here."
+3. "The copy in <from label> stays as history; new turns are saved in <to label>."
+
+**Tests** (fixtures under `tests/fixtures/`, synthetic ids only): discovery of every layout with correct `auto`; login Cached (signed in, signed out); auth-status parser on captured-style strings (unit test, no execution); limits (both formats); sessions; activity with owner/route stamps, a mid-file owner change, a subagent inheriting the owner, an incremental cursor that preserves the owner across calls, a symlinked `projects/` read once; continue_session copies, never overwrites, and refuses a target outside the manifest; `.credentials.json` and `settings.json` are never read.
+
+## Task B: kernel store and sync, CLI, API, MCP (`crates/fleet-core/src/{store,sync}.rs`, `crates/fleet-core/Cargo.toml`, `crates/fleet-cli/**`)
+
+**store.rs** (rusqlite bundled, WAL; db `dirs::data_local_dir()/fleet/fleet.db` or `FLEET_DB`; new schema — if an old 0.1 db is found, rename it to `fleet.db.v01` and start fresh):
+- `events`: append-only log as in 0.1 for homes, logins, limits and session snapshots (dedupe unchanged observations).
+- `requests`: typed table (a column per `RequestRecord` field; unique on `(agent, request_id)`, keep the larger `output_tokens`; first `home_id` wins). Index `(account)`, `(ts)`, `(home_id, ts)`.
+- `homes(id PK, agent, path, label, layout, status)` where status ∈ `followed | proposed | ignored`. Auto homes are `followed` on first sight; others start `proposed`. A user decision is never overwritten by discovery.
+- `logins(home_id, account NULL, auth, provider, plan, org_name, email, first_seen, last_seen)`: the **login timeline** (M2). Appending an observation extends the home's latest interval (same account, auth and provider) or opens a new one; return whether it changed so sync can report a login change.
+- `labels(account PK, label UNIQUE)`.
+- `cursors` and the probe-attempt throttle as in 0.1.
+- **Attribution (M3):** a request arriving `Unknown` gets the account of its home's login interval containing `ts` (`first_seen <= ts`, before the next interval's `first_seen`) with `attribution: Timeline`; if `ts` is before the home's first observed login it stays `Unknown`. `Stamped` is never overridden.
+- **Projections** (serde-serializable):
+  - `accounts(now)`: per account key → label, vendor, plan, org_name, email, `homes_now` (homes whose latest login is this account), `homes_seen` count, limits (freshest per normalized kind + scope across all observations whose `account` is this key; `reset_passed` → 0 %; source and age), last activity.
+  - `homes()`: home, status, layout, current login (account + label, auth, provider, since), accounts seen (from logins and stamped requests, with request counts), number of login changes.
+  - `login_history(home)`: the intervals.
+  - `sessions(alive_only, waiting_only)` with the account from the session's latest stamped request, else its home's current login.
+  - `usage(since, by)` with `by` ∈ account | home | project | model | day | session | provider; account rows use labels; unattributed requests form an `unknown` row; include attribution counts.
+- Account references (CLI/API): a label, an account-key prefix, or a home label (→ that home's current account). Ambiguity is an error listing the candidates.
+
+**sync.rs:** `sync(registry, host, store, mode, activity) -> SyncReport` (`login_changes`, `proposed_homes`, `probed`, `errors`, `new_events`). For each adapter: discover → upsert homes; followed homes = auto + status `followed` (user-added ones built with `home_at`). Per followed home: `login(Cached)` → timeline; `limits(Cached)` with `account` filled from this pass's login; sessions; activity if asked (cursor per home). **Probe mode:** per account (from current logins), if its newest limit is older than `min_probe_interval_secs` and the attempt throttle allows, probe through one followed home currently signed in to it: `limits(Probe)` and `login(Probe)`. Also `login(Probe)` for any home whose login changed in this pass. Never probe homes that are signed out.
+
+**CLI** (`fleet`, clap; every listing has `--json`; plain output never shows emails unless `--show-email`, including inside org names):
+- `fleet status [--probe] [--check]`: one block per account (label or short key, plan, org, "signed in at: <homes>", limits with reset time, source and age). Then `Not signed in: <homes>` and, if any, `<n> homes found but not followed: run fleet homes`. `--check` exit codes as 0.1 (0 / 10 ≥ 80 % / 11 ≥ 100 % / 20 no data / 30 error).
+- `fleet accounts`; `fleet accounts label <account> <label>`.
+- `fleet account add <label> [--home <path>]`: create the home (default `data_local_dir()/fleet/homes/claude-code/<label>`), mark it followed, run the adapter's `login_command` interactively (inherit stdio, wait), sync, then label the account now signed in there. Say that sign-in happens in Claude Code's own login and Fleet never sees the token.
+- `fleet homes`; `fleet homes adopt <home…|--all>`; `fleet homes ignore <home…>`; `fleet homes add <path>`; `fleet homes history <home>`.
+- `fleet run <account> [-- args…]`: launch in a followed home currently signed in to that account (prefer the most recent activity); error with guidance if none.
+- `fleet continue <session-id-prefix> --as <account> [--yes]`: find the session's home and a followed home signed in to the target account; refuse if it's the same account; call `continue_session`; print the warnings; ask `Continue? [y/N]` unless `--yes`; then run the launch. Never automatic (R6).
+- `fleet sessions [--all] [--waiting]`, `fleet usage [--since 7d] [--by …]`, `fleet sync [--probe]`.
+- `fleet serve` as 0.1 (127.0.0.1, bearer token, Host check, 60 s background sync with activity) with `/v1/status` (accounts), `/v1/accounts`, `/v1/homes`, `/v1/sessions`, `/v1/usage`, `/healthz`.
+- `fleet mcp` as 0.1 with read-only tools `fleet_status`, `fleet_homes`, `fleet_sessions`, `fleet_usage`; emails stripped.
+- The CLI constructs the adapter with `ClaudeCode::with_extra_dirs(<paths of followed homes with layout user>)`.
+
+**Tests:** timeline (home switches A→B; a request before the first observation stays unknown; after → Timeline; Stamped wins), copies dedupe across homes, accounts projection (freshest limit across homes, `reset_passed`), proposed vs followed and user decisions surviving rediscovery, labels and reference resolution, check codes, MCP request/response, Host-header check. Use a fake adapter; the real one lands in parallel.
