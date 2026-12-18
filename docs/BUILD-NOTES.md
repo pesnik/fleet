@@ -28,3 +28,9 @@ Workers append requests and summaries here.
 - Plain-text output masks email addresses inside organization names unless `--show-email`.
 - Verified on a real machine with 13 profiles: 8 quota groups, matching `claude -p /usage`.
 - Known gaps: `login_expires_at` unknown; probes leave an empty `<cache>/fleet/probe` project folder in each probed profile (created by Claude Code); first `usage` run on a large history is slow.
+
+## 0.1 superseded (2026-12-18)
+
+- **Defect:** limits and usage were keyed on config dirs, and dirs were found by one naming habit (`~/.claude-*`). On real data, 6 of 10 dirs mixed several accounts' usage, and signed-out or stale dirs showed up as separate "groups".
+- **Missing:** each home's login timeline; Claude Code's own owner stamps (`session-owner`, `api-request-route`); conversations copied or continued across homes; backends other than Anthropic.
+- **Replacement:** the account-centric model in `docs/RESEARCH.md` §6.1 (practices P1–P10, rules M1–M8), §8.1 and §8.3–8.5. Not published until it's rebuilt.

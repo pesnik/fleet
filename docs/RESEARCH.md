@@ -23,7 +23,7 @@ Contents: 1 TL;DR · 2 Who it's for · 3 What Claude Code exposes · 4 Rules →
 
    So the product has no pooling proxy, no credential swapping and no shared access. Automatically jumping to another subscription when one hits its cap falls under the Usage Policy's "bypass… restrictions" language; this report recommends not shipping it.
 4. **The allowed "inference pool"** has three parts:
-   - **Placement by policy:** start each session in the profile that owns that work. Separate config dirs are Anthropic's documented way to use several accounts.
+   - **Placement by policy:** start each session in the account that owns that work. Separate config dirs are Anthropic's documented way to use several accounts.
    - **Reset-aware scheduling:** build on Claude Code's native auto-continue.
    - **An API-side pool:** API keys, Console profiles (including the monthly API credits that come with Max, Ultra and Team), and Bedrock, Vertex or Foundry behind a gateway, which Anthropic documents.
 5. **Design for everyone, because most people have one account.** The product has to be useful at n=1:
@@ -33,13 +33,14 @@ Contents: 1 TL;DR · 2 Who it's for · 3 What Claude Code exposes · 4 Rules →
    - cost insight
 
    Multi-account, multi-machine and team features build on top.
-6. **Architecture: everything is a plugin, and Claude Code is only the first agent.** Other coding agents come later, so the design is agent-agnostic from the start (decided).
+6. **Accounts, not folders.** People run several accounts in at least ten different ways (§6.1). They sign a folder in to another account mid-task, swap credentials into it, share one folder's history with another, move a conversation between accounts, and point Claude Code at other vendors. So limits, usage and cost belong to **accounts**; a config folder is a **home** with a login timeline; and every request is attributed from Claude Code's own owner stamps, never from a folder's current login (§8.1). Fleet 0.1 got this wrong (§13).
+7. **Architecture: everything is a plugin, and Claude Code is only the first agent.** Other coding agents come later, so the design is agent-agnostic from the start (decided).
    - **Kernel:** a small hub, one per user, on macOS, Linux and Windows (including WSL). It's modeled on DeepSeek Harness's "everything is a plugin" design (Cordis): plugins contribute services, typed events, and registrations that undo themselves when the plugin unloads. There's no privileged core to patch.
    - **Seams:** agent adapters (Claude Code first; Codex, Gemini CLI, OpenCode, dsh later), data sources, storage, notifiers, placement policies and UI panels each plug into a capability seam.
    - **Source of truth:** an append-only event log. Every number on screen is a projection of it.
    - **One contract:** REST + SSE (OpenAPI), MCP, a CLI with JSON output and exit codes, webhooks, and Prometheus/OTLP export.
    - **Clients:** every UI is a client: a tray app, a web dashboard, a TUI, a statusline and panel inside each agent, launchers, phone push. A Claude Code plugin brings the hub into every session.
-7. **Stack and release:**
+8. **Stack and release:**
    - **Core:** Rust, with the daemon, CLI, TUI and MCP server in one binary. A TypeScript/Bun core is the realistic alternative.
    - **Desktop:** a Tauri tray app.
    - **TypeScript:** the web UI, the Claude Code plugin and the client SDK.
@@ -109,6 +110,7 @@ Claude Code is the first agent adapter (§8.2). This section describes its data.
   - One account can belong to several orgs, each with its own limits.
   - Group profiles by `(accountUuid, organizationUuid)` into a **quota group**, and never add up percentages within a group.
   - Claude-Code-Usage-Monitor makes the same point: it scans several dirs "without merging unrelated accounts into one 5-hour window" (tested, community).
+  - **Nor is a dir the same account over time.** People sign a dir in to another account mid-task, swap credentials into it, and share its history with other dirs (§6.1). A grouping by current login is only true right now; history needs each home's login timeline and the owner stamps in transcripts (§8.1, §8.4).
 - **Meters cover the whole plan.** Pro and Max limits are shared across the Claude apps and Claude Code (doc). Usage from claude.ai, Desktop, other machines or the cloud shows up in the server-side numbers (statusline, `/usage`, the cache), but never in local transcripts. One user reports `/usage` and claude.ai settings showing different percentages at the same moment. So **always show the source and time of every number** (community).
 - **Windows vary by plan.**
   - Plans can have 5-hour and weekly windows, per-model weekly windows (Opus, Sonnet) and extra usage.
@@ -191,6 +193,8 @@ Claude Code is the first agent adapter (§8.2). This section describes its data.
   - Placement follows policy: which work belongs to which account. Headroom is shown as information.
   - Don't automatically move work to another subscription when one hits its cap. That is the behavior most likely to read as "bypass… restrictions", and it puts users' accounts at risk. (Tally ships it; see §7.)
   - Point users to the sanctioned options instead: auto-continue at reset, extra usage and `/usage-credits`, and plan upgrades.
+  - **What's known about several accounts.** In February 2026 an Anthropic staff member said holding several Max accounts is not against the terms and that enforcement targets reselling; users reported bans in the same period, and several guides read using extra accounts to evade limits as prohibited (community, unverified). Third-party tools ship automatic switching anyway (claude-swap at 90 %, clauth at 95 %). Fleet doesn't.
+  - **Continuing a conversation on another account** (P5 in §6.1) is something users do by hand with official commands (`/login` then `claude --continue`, or `claude --resume`). Whether Fleet offers it as an explicit, user-initiated command that runs those same commands, with its costs shown first (the prompt cache is lost, and a pending auto-continue is cancelled), is an open decision (§14).
 - **R7 · Branding.**
   - Keep "Claude Code" and "Anthropic" out of the name, the logo, and any UI string that implies affiliation.
   - Plain-text compatibility statements such as "works with Claude Code" are fine.
@@ -249,19 +253,66 @@ Claude Code is the first agent adapter (§8.2). This section describes its data.
 
 ## 6. What the community does, and what to adopt
 
-### 6.1 Multi-account
+### 6.1 Multi-account: what people actually do (survey, Dec 2026)
 
-| Pattern | Who uses it | Verdict |
-|---|---|---|
-| One `CLAUDE_CONFIG_DIR` per account, plus shell aliases | Anthropic's docs and most guides | **Adopt** as the primary model |
-| Folder-scoped switching with direnv (an `.envrc` sets `CLAUDE_CONFIG_DIR` for a folder tree), with "one profile per trust boundary, not per repo" | Community guides | **Adopt:** generate the snippets, and warn when a session starts in the wrong profile |
-| A launcher that chooses the profile | Tally (`tally claude`) | **Adopt** the launcher, but drop the hop-on-cap behavior (R6) |
-| Swapping credentials into the default dir | claude-account-switcher (keeps credential backups in the Keychain) | **Reject** (R1) |
-| Sharing config across profiles with symlinks or scripts | ccswap, gists | **Improve on it:** package shared skills, agents, hooks and MCP servers as a plugin in a personal marketplace |
-| Pinning each profile to its org with `forceLoginOrgUUID` in that profile's settings | A documented setting, rarely used this way | **Adopt:** stops a work profile from being signed in to a personal account by mistake |
-| Common bug: hooks and scripts that hardcode `~/.claude` | Community reports | Always resolve `CLAUDE_CONFIG_DIR` |
+Fleet 0.1 was built around one practice: one config dir per account, launched with shell aliases. That practice is common, but it's one of at least ten, and people mix them. Fleet has to **observe** all of them correctly. Separately, it chooses which few actions it **performs** itself (R1, R6).
 
-Users keep asking Anthropic for native multi-account profiles. Keep the profile layer replaceable.
+| # | Practice | Who does it, with what | What changes underneath |
+|---|---|---|---|
+| P1 | One home, one account | Most users | Nothing; the n=1 case |
+| P2 | Re-login in place: `/logout` and `/login` (or `claude auth login`) in the same home, often mid-task when a limit hits | Anthropic's official way to switch accounts; at least ten feature requests on anthropics/claude-code ask for something better | The home's account changes, and its history now spans accounts |
+| P3 | Swapping credentials into one home | claude-swap (`cswap`; `cswap auto` switches at 90 %), clauth (opt-in fallback chain at 95 %), ccacct, Claude Switcher, ccauth | Like P2, but frequent and sometimes automatic. The IDE extension follows too |
+| P4 | One home per account: `CLAUDE_CONFIG_DIR` plus aliases or a manager | Most multi-account guides; cloak, claudenv, ccswap, AgentsRoom, `clauth start` | Each home is meant to be one account, but P2 still happens inside it |
+| P4a | …sharing the "brain" across homes with symlinks: skills, `CLAUDE.md`, settings, plugins, MCP servers | "One brain, two wallets" | One settings file serves several accounts |
+| P4b | …sharing history by symlinking `projects/` between homes | Multi-account guides | One transcript tree holds several accounts' sessions |
+| P4c | …pinning an account to a folder tree (`.claudenvrc`, direnv, `cloak bind`) | claudenv, cloak, AgentsRoom | The account depends on the working directory |
+| P5 | Moving a conversation to another account | `/login` then `claude --continue`; `claude --resume` across homes; copying the transcript (`claude-pickup`); SaneCode's Session Relay; Happier's account pools | One conversation spans accounts and may exist as copies in two homes |
+| P6 | Waiting, or paying for more | Native auto-continue at reset (on by default; reportedly cancelled by `/login` to another account), `/usage-credits`, API billing | Nothing, but a pending auto-continue is state worth showing |
+| P7 | Switching the backend, not the account | `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` in `settings.json`, pointing at DeepSeek, GLM, Kimi or a gateway; cc-switch, ccm, ccs, claude-code-router | Same harness and home, different vendor, models and bill |
+| P8 | Switching the agent | Several subscriptions across vendors ("two Max plans plus a Codex plan"); handoff notes (CarryOn, Happier's "continue with another agent") | The work continues in another harness, which starts cold |
+| P9 | Several surfaces per person | Claude Desktop and CLI logins "drift apart" (ai-usagebar); IDE extensions and GUI-launched apps don't see `CLAUDE_CONFIG_DIR` (cloak, claudenv) | One person is signed in to different accounts on different surfaces |
+| P10 | One account in several orgs | Usage4Claude: "multiple organizations under one account" | Limits belong to (account, org), not to the account alone |
+
+**The folder is the wrong unit, measured.** On one test machine with 10 config dirs, the dirs' own transcripts record 11 distinct (account, org) owners over time. One dir had served 10 of them, and every owner had been used from 2–4 dirs. Fleet 0.1 added usage up per dir, so 6 of those 10 dirs mixed several accounts. Claude Code already records the owner of every conversation (§8.4).
+
+**Other tools already cope with logins changing underneath them.** CodexBar keeps plan history "across OAuth token rotation" and keys identity on "verified account/profile pairs". clauth asks before overwriting stored tokens if "Claude Code signed into a different account while clauth was closed".
+
+**What people say they want:**
+- named accounts and fast switching (`claude profile add/switch/list`, `claude auth switch`)
+- never losing the conversation when switching: "Switch accounts = log out = lose your conversation"
+- knowing which account is active: "Nothing on screen tells you which account is active"
+- the same skills, settings and MCP servers in every account
+- IDE and desktop support for more than one account
+- automatic failover at the limit (contested; see R6)
+
+**Model rules that follow (M1–M8):**
+
+- **M1 · The account is the unit.** Limits, usage and cost belong to an (account, org) pair at a vendor, never to a folder.
+- **M2 · A home has a login timeline.** Fleet records every login it observes in every home, emits an event when one changes, and never rewrites the past.
+- **M3 · Attribute by stamp, then by timeline, otherwise "unknown".** Use the agent's own owner stamps first, then the home's login at that time; when neither is known, say so. Never assign history to a home's current login.
+- **M4 · The backend is per request.** A home can talk to Anthropic today and DeepSeek tomorrow; the route and model come from each request.
+- **M5 · Conversations move.** Track sessions by id across homes and copies, and count each request once.
+- **M6 · Discovery encodes no one's habit.** Look in every known layout, propose what was found, and let the user confirm. Homes Fleet creates are one more source, not the model.
+- **M7 · Observe everything; perform only official actions.** Fleet sees what credential swappers and provider switchers do. It runs only the agent's own login, launch and resume commands.
+- **M8 · People name accounts, not folders.** Labels attach to accounts. A home is shown as where an account is signed in right now.
+
+**What Fleet itself does with each practice:**
+
+| Practice | Fleet's own action |
+|---|---|
+| P1, P2 | Track the login timeline; nothing to configure |
+| P3 | Observe the swaps as login changes; never read or store what the swapper keeps (R1) |
+| P4 | Find the homes, propose them, let the user confirm and label the accounts. `fleet run <account>` launches the agent in a home signed in to that account. Warn about hooks and scripts that hardcode `~/.claude` |
+| P4a | Package shared skills, agents, hooks and MCP servers as a plugin in a personal marketplace, instead of symlinks |
+| P4c | Generate direnv or launcher snippets; warn when a session starts under an account that doesn't match the folder's pin. `forceLoginOrgUUID` in a home's settings stops it being signed in to the wrong org |
+| P5 | Show where each conversation lives and who served each part. Offering "continue as" is open (R6, §14) |
+| P6 | Show pending auto-continues and reset times; point to extra usage |
+| P7 | Attribute requests to the backend they went to; a vendor adapter can show that vendor's balance |
+| P8 | Later: handoff notes through MCP for agents that support them |
+| P9 | Show each surface's login side by side, where it can be read |
+| P10 | Key limits on (account, org) |
+
+Users keep asking Anthropic for native multi-account profiles. If that ships, it becomes one more layout to observe.
 
 ### 6.2 Usage monitoring
 
@@ -391,13 +442,31 @@ The sandboxed tier makes R1 enforceable rather than a promise: a plugin can't re
 
 ### 8.1 Domain model
 
-The entity chain is `Agent` (a harness: Claude Code, Codex, Gemini CLI, OpenCode, dsh…) → `Installation` → `Profile` (a config home plus its auth method) → `Account` + `Org` → `QuotaGroup` → `LimitWindow`. Alongside these sit `Machine`, `Session`, `Request`, `Project` and `Event`. Every entity carries its agent id.
+Fleet 0.1 treated a config dir as one account for good. `Profile → Account → QuotaGroup` was a fixed chain, and usage was added up per dir. The survey in §6.1 shows that's wrong, so the model separates places, identities and routes, and joins them through time (rules M1–M8):
+
+| Entity | What it is | Identified by |
+|---|---|---|
+| `Agent` | A harness: Claude Code, Codex, Gemini CLI, OpenCode, dsh… | Adapter id |
+| `Home` | Where a harness keeps its state: a config home (Claude Code's `CLAUDE_CONFIG_DIR`, Codex's `CODEX_HOME`), plus any parts it shares with other homes through symlinks | Agent, machine and canonical path |
+| `Account` | An identity that a vendor bills and limits. For an Anthropic subscription it's an (account UUID, org UUID) pair; for an API vendor, a key the user registered with Fleet, by label and fingerprint | Vendor and its ids |
+| `Login` | "Home H was signed in as account A from t1 to t2", plus how Fleet knows: observed, stamped by the agent, or reported by its CLI | Home, account and interval |
+| `Route` | Where a request went: the provider (Anthropic, Bedrock, Vertex, Foundry, DeepSeek, z.ai, Moonshot, a gateway…) and the credential kind (login, API key, helper) | Provider, credential kind and host |
+| `Session` | One conversation. It can exist as copies in several homes and can change account (P5) | Agent and session id |
+| `Request` | One model call: time, model, route, tokens, and its account with an attribution grade (`stamped`, `timeline` or `unknown`) | Agent and request id |
+| `Quota` | One account's limits on its current plan | Account |
+| `LimitWindow` | One window as observed (fields below) | Quota, kind and scope |
+| `Machine` | Where homes live (§8.9) | Machine id |
+
+- **Views are projections over time.** "By account" joins homes through their logins. "By home" splits a home's history by account. A request whose account can't be established counts as unknown; it never goes to the home's current login.
+- **Names belong to accounts.** People label accounts ("work", "personal Pro"). A home is shown as where an account is signed in right now.
+- **Sharing is explicit.** When two homes share a `projects/` tree, it's one source, read once.
 
 A normalized `LimitWindow` has these fields:
 
 | Field | Values |
 |---|---|
-| `agent`, `group` | The agent, and the quota group it belongs to |
+| `agent`, `account` | The harness it was read through, and the account it belongs to |
+| `home` | The home it was observed through |
 | `kind` | `rolling` (e.g. 5 hours), `weekly`, `daily`, `monthly`, `credits`, `balance` or `spend` |
 | `scope` | Model family, or null |
 | `unit` | `percent`, `requests`, `tokens` or `money` |
@@ -416,8 +485,8 @@ Each agent is one plugin that provides some or all of these services. The hub wo
 
 | Service | Claude Code (v1) | What another agent would supply |
 |---|---|---|
-| `discover` | `~/.claude`, `CLAUDE_CONFIG_DIR` homes, WSL (§8.3) | Its config homes. ccusage already maps the local data paths of about 20 agents. |
-| `identity` | `claude auth status`, `.claude.json` | Whatever its CLI reports about the signed-in account |
+| `discover` | Homes in every known layout, proposed for the user to confirm (§8.3) | Its config homes. ccusage already maps the local data paths of about 20 agents. |
+| `identity` | Per home: the current login, from `.claude.json` and `claude auth status`. Per conversation: the owner stamps in transcripts (§8.4) | Whatever its CLI and logs say about who is signed in and who served each request |
 | `limits` | Statusline, the `/usage` probe, the mod, the cache (§8.5) | Its own official channel. Tally, for example, reads Codex limits through `codex app-server`. Agents on API keys report balance or spend. |
 | `sessions` | `sessions/*.json`, hooks, agent view | A process registry, hooks or an event stream |
 | `activity` | Transcripts, OpenTelemetry (§8.4) | Its session logs; dsh, for example, keeps an append-only session log |
@@ -426,35 +495,50 @@ Each agent is one plugin that provides some or all of these services. The hub wo
 | `policy` | R1–R9 (§4) | Its vendor's terms, probe limits and forbidden reads, declared in the manifest |
 | `pricing` | Anthropic's price table | That provider's price table (OpenAI, DeepSeek, Bedrock…) |
 
+**Harness adapters and vendor adapters.** The services above describe a harness. Accounts and their limits belong to vendors, and one harness can use several: a Claude Code home routed to DeepSeek runs Claude Code sessions billed to a DeepSeek account (P7). So a second plugin type, the vendor adapter, knows one vendor's `accounts`, `limits` and `pricing`. Anthropic subscription limits arrive through the Claude Code harness (its probe and statusline); an API vendor's balance comes from that vendor's API, with a key the user registered.
+
 Keep Claude-specific vocabulary out of the kernel. Names like `five_hour` and `CLAUDE_CONFIG_DIR` live only inside the Claude Code adapter. Sections 8.3–8.5 describe that adapter.
 
-### 8.3 Profile discovery (Claude Code adapter)
+### 8.3 Home discovery and login tracking (Claude Code adapter)
 
-- **Default locations per OS** (§3.1).
-- **Sibling dirs:** any `~/.claude*` that contains a `.claude.json`.
-- **Referenced dirs:** dirs named in shell aliases, direnv `.envrc` files and the user's own registry.
-- **WSL distros** on Windows.
-- **Skip** other tools' folders that happen to match the glob.
-- **Classify each profile with `claude auth status`:** subscription, Console profile, API key, `apiKeyHelper`, third-party provider (Bedrock, Vertex, Foundry) or none.
-- **Group** subscription profiles into quota groups.
+- **Find homes in every layout, then ask** (M6). The default home is followed automatically. Other candidates are proposed, and the user confirms each one:
+  - the OS default locations (§3.1)
+  - `~/.claude-*` dirs that contain a `.claude.json`
+  - the layouts of account managers: cloak (`~/.cloak/profiles/*`), claudenv (`~/.claudenv/accounts/*`), clauth (`~/.clauth/profiles/*`), and others as they appear
+  - dirs named in shell aliases and functions, direnv `.envrc` files and `.claudenvrc` files
+  - WSL distros on Windows
+  - dirs the user adds, and homes Fleet creates for them
+- **Skip** other tools' folders that only match a name pattern.
+- **Resolve sharing:** follow symlinks, so a `projects/` tree or settings file shared by several homes is recorded once (P4a, P4b).
+- **Track logins** (M2): read `oauthAccount` from each home's `.claude.json` on every pass and whenever the file changes, confirm with `claude auth status`, and append a `login_changed` event when the (account, org) pair differs from the last one seen.
+- **Credential swappers** (P3) show up as login changes in one home. They need nothing special, and Fleet never reads what they store (R1).
+- **Classify each home:** subscription login, Console profile, API key, `apiKeyHelper`, third-party provider (Bedrock, Vertex, Foundry), a compatible backend through `ANTHROPIC_BASE_URL` (P7), or none. `claude auth status` reports `authMethod` and `apiProvider`.
 
 ### 8.4 Ingest (Claude Code adapter)
 
 - **File watching:** cross-platform (FSEvents, inotify or ReadDirectoryChangesW, through Rust's `notify`).
 - **Transcripts:** tail each JSONL file with a (file id, offset) checkpoint, parse leniently and by version, and deduplicate on message id + request id.
+- **Owner stamps** (M3; tested on 2.1.352):
+  - A `session-owner` line records the conversation's account and org UUID.
+  - An `api-request-route` line records the provider and credential kind.
+  - `derived-from` and `continued-in` lines link copies and continuations of a conversation (M5).
+  - Each `api-request` line carries an opaque `account` value. In testing it never spanned two owners, but one owner had up to 33 values, so it can't identify an account on its own.
+  - These are internal and undocumented. Read them when present, and fall back to the home's login timeline when not.
+- **OpenTelemetry** carries `user.account_uuid` and `organization.id` on every metric and event (documented), which makes it the most dependable live source of attribution.
 - **Hooks:** async command hooks POST to the hub and never block the session.
 - **OTLP receiver:** accept both http/protobuf (the default for `http://` endpoints since 2.1.323) and http/json.
 - **Statusline helper:** forwards each snapshot to the hub and then runs the user's existing statusline command.
 
 ### 8.5 Probe policy (Claude Code adapter; the only active call)
 
-- **When to probe:** only when a quota group has no fresh tier-A data, from a statusline, a mod or a recent probe.
+- **When to probe:** only when an account has no fresh tier-A data, from a statusline, a mod or a recent probe. Probe through one home that is signed in to that account right now.
 - **How often:**
   - At least 15 minutes between probes of the same group (configurable), with jitter.
   - Exponential backoff on errors, and no probes while the machine sleeps.
-  - Only one probe per group at a time, and only one poller per machine (Tally's "one poller, ever").
+  - Only one probe per account at a time, and only one poller per machine (Tally's "one poller, ever").
+  - Remember failed attempts too, so a home that is signed out isn't retried on every pass.
 - **How:** run `claude -p "/usage" --output-format stream-json --verbose --no-session-persistence` from a fixed neutral directory. Tested: it writes no transcript, only an empty project folder for that directory.
-- **Controls:** the user can turn probing off per profile or globally. The product must still work on passive sources alone.
+- **Controls:** the user can turn probing off per account, per home or globally. The product must still work on passive sources alone.
 
 ### 8.6 Engines
 
@@ -777,11 +861,13 @@ None by default. If it is ever added, make it opt-in, with a documented payload 
 
 | Phase | Scope | Done when |
 |---|---|---|
-| **0 · Kernel, spec and CLI** | Plugin host, event log and seam definitions (§8.0–8.2), with no Claude-specific names in the kernel; domain model and OpenAPI draft; the Claude Code adapter as the first plugin (`auth status`, the `/usage` probe, `.claude.json`, `sessions/`, transcripts); discovery on all three OSes; `fleet status`, `sessions` and `usage` with `--json`; fixture corpus; compliance checklist | The CLI shows correct, deduplicated status for one or many profiles on macOS, Linux and Windows/WSL, and the kernel compiles without the Claude adapter |
+| **0 · Kernel, spec and CLI** | Plugin host, event log and seam definitions (§8.0–8.2), with no Claude-specific names in the kernel; domain model and OpenAPI draft; the Claude Code adapter as the first plugin (`auth status`, the `/usage` probe, `.claude.json`, `sessions/`, transcripts); discovery on all three OSes; `fleet status`, `sessions` and `usage` with `--json`; fixture corpus; compliance checklist | The CLI shows correct status and usage **per account** on macOS, Linux and Windows/WSL, for every practice in §6.1: a home whose login changed, swapped credentials, shared trees, moved conversations and switched backends, each covered by a fixture. The kernel compiles without the Claude adapter |
 | **1 · Hub and plugin** | Daemon, SQLite, REST + SSE, MCP server, statusline helper, the Claude Code plugin (async hooks, MCP, `/fleet`), notifications | People use it daily from inside Claude Code, and agents can query it |
-| **2 · Desktop** | Tauri tray app on three OSes, dashboard v1, profile manager and placement policies, needs-you queue with terminal focus | Someone who never opens a terminal can install and use it |
+| **2 · Desktop** | Tauri tray app on three OSes, dashboard v1, account manager (adding an account runs the agent's own login; labels; homes) and placement policies, needs-you queue with terminal focus | Someone who never opens a terminal can install and use it |
 | **3 · Insight** | Analytics and cost model, history archive and search, config and extensions manager, TUI, integrations (launchers, status bars, webhooks, Prometheus) | Weekly reviews and "where did I solve X?" both work |
 | **4 · Scale and ecosystem** | More agent adapters (Codex, Gemini CLI, OpenCode, dsh); the WASM plugin runtime with an adapter SDK and UI-panel slots; multi-machine collector mode; team server (OTLP plus the Analytics API); API-pool job queue and gateway integration; macOS widgets; phone app | A second agent works end to end through the same seams; third parties can ship adapters; teams and multi-machine users are covered |
+
+**Lesson from 0.1 (built December 2026).** The first build keyed limits and usage on config dirs and found them by one naming habit (`~/.claude-*`), because it was designed from one person's setup rather than from the practices in §6.1. On real data it mixed accounts in most dirs. The account-centric model in §8.1 replaces it; see `docs/BUILD-NOTES.md`.
 
 ---
 
@@ -799,6 +885,7 @@ None by default. If it is ever added, make it opt-in, with a documented payload 
   - how the session registry behaves on Windows and WSL
   - where Desktop and Cowork sessions are stored
   - cloud sessions (Claude Code on the web), which leave nothing local
+- **Owner stamps are internal.** `session-owner` and its siblings are undocumented and could change or disappear. Fall back to login timelines and OpenTelemetry, and keep fixtures from several versions.
 - **Privacy.** Transcripts contain code and secrets, and one bug in the API or MCP server could leak them. Mitigate with read-only defaults, security review and parser fuzzing.
 
 **Open decisions for the maintainers**
@@ -809,9 +896,11 @@ None by default. If it is ever added, make it opt-in, with a documented payload 
 4. **Scope: decided.** The design is agent-agnostic now (plugin kernel, §8.0–8.2), and adapters for other agents come later.
 5. **UI toolkit:** Tauri + web UI (recommended) or GPUI (§12.1).
 6. **Plugin runtime:** a Rust kernel with WASM component plugins (recommended), or a TypeScript core on Cordis like dsh.
-7. **Switching accounts at the cap:** recommendation **no** (R6).
+7. **Switching accounts automatically at the cap:** recommendation **no** (R6).
 8. **Telemetry:** recommendation none, or opt-in only.
 9. **Funding:** signing certificates and CI API spend.
+10. **"Continue as" (P5):** offer a user-initiated command that runs the agent's own `--resume` in a home signed in to the chosen account, with its costs shown first? Recommendation **yes, explicit and never automatic**, because users already do it by hand and doing it through official commands is safer than copying files around. It's the maintainers' call, given the policy uncertainty (R6).
+11. **Fleet-managed homes:** when a user adds an account, Fleet creates a home and runs the agent's own login in it. Recommendation **yes**, as one option next to adopting homes that already exist.
 
 ---
 
@@ -1009,9 +1098,48 @@ for d in "$HOME"/.claude-*; do row "$d" "$d/.claude.json"; done
 - Plugins:
   - [claude-plugins-official](https://github.com/anthropics/claude-plugins-official)
 
+**Multi-account practice (survey, December 2026)**
+
+- Feature requests on anthropics/claude-code:
+  - [#41048 Support multiple account profiles for seamless switching](https://github.com/anthropics/claude-code/issues/41048)
+  - [#33307 Multi-account profile switching for subscription accounts](https://github.com/anthropics/claude-code/issues/33307)
+  - [#35856 Quick account switching](https://github.com/anthropics/claude-code/issues/35856)
+  - [#72598 Switching between multiple account profiles](https://github.com/anthropics/claude-code/issues/72598)
+  - [#20549 Multi-account / profile support](https://github.com/anthropics/claude-code/issues/20549)
+  - [#20131 Multi-account profile support](https://github.com/anthropics/claude-code/issues/20131)
+  - [#34341 Multi-account support with automatic rate-limit failover](https://github.com/anthropics/claude-code/issues/34341)
+  - [#55621 Multi-account support in the VS Code extension](https://github.com/anthropics/claude-code/issues/55621)
+  - [#30565 Multi-account support in Claude Desktop](https://github.com/anthropics/claude-code/issues/30565)
+  - [#28585 Can't switch accounts](https://github.com/anthropics/claude-code/issues/28585)
+- Write-ups:
+  - [One brain, two wallets: two Claude Code accounts on one machine](https://dev.to/daksh-gargas/one-brain-two-wallets-two-claude-code-accounts-on-one-machine-5ejb)
+  - [Claude Code multi-account setup without losing context](https://dev.to/ashishxcode/claude-code-multi-account-setup-without-losing-context-49nf)
+  - [How I solved Claude Code's biggest missing feature (cloak)](https://dev.to/synth1s/how-i-solved-claude-codes-biggest-missing-feature-1cdi)
+  - [An nvm-style account manager for Claude Code (claudenv)](https://dev.to/bodasooqa/i-built-nvm-style-account-manager-for-claude-code-47na)
+  - [Claude Code keeps one login at a time (AgentsRoom)](https://agentsroom.dev/blog/how-to-use-multiple-claude-code-accounts)
+  - [Hacker News: Claude Code weekly rate limits](https://news.ycombinator.com/item?id=44713757)
+- Tools:
+  - [claude-swap](https://raw.githubusercontent.com/realiti4/claude-swap/main/README.md)
+  - [clauth](https://docs.rs/crate/clauth/0.7.3)
+  - [ai-usagebar (macOS)](https://docs.rs/crate/ai-usagebar/0.20.1/source/macos/README.md)
+  - [Usage4Claude](https://raw.githubusercontent.com/f-is-h/Usage4Claude/main/README.md)
+  - [CodexBar changelog](https://raw.githubusercontent.com/steipete/CodexBar/main/CHANGELOG.md)
+  - [cc-switch](https://raw.githubusercontent.com/farion1231/cc-switch/HEAD/README.md)
+- Continuing after a limit:
+  - [SaneCode: continue the same conversation in another account](https://sanecode.co/blog/claude-usage-limit-switch-account/)
+  - [CarryOn: resume an agent after a usage limit](https://carryon.one/guides/resume-ai-coding-agent-after-usage-limit)
+  - [Unwait: which limit you hit, and what works](https://unwait.ai/blog/claude-code-usage-limit)
+  - [Happier: keep working after a usage limit](https://guides.happier.dev/keep-working-after-a-claude-code-usage-limit)
+  - [Keep working on another model (DeepSeek backend)](https://dev.to/sunsiyuan/hit-the-claude-code-usage-limit-keep-working-on-another-model-4nnk)
+  - [t3code discussion: continue a thread on another account](https://github.com/pingdotgg/t3code/discussions/18949)
+- Policy reporting (secondary sources):
+  - [Piunikaweb: Anthropic says no policy changed, but Max users report bans (Feb 2026)](https://piunikaweb.com/2026/02/19/anthropic-claude-max-ban-agent-sdk-clarification/)
+  - [Orpheus: multiple Claude Max accounts, what the terms say](https://useorpheus.com/guides/multiple-claude-accounts-terms.html)
+
 **Verified on a real install (Claude Code 2.1.352, macOS):**
 
 - the fields in `claude auth status`
 - the `/usage` probe in text, `json` and `stream-json` modes, with and without `--no-session-persistence`, including the files it leaves behind
 - that cross-session discovery is limited to one config dir
 - the shape of the cached usage file
+- the `session-owner`, `api-request-route` and `api-request` lines in transcripts, and how many accounts a single config dir had served over time (anonymized counts in §6.1)
