@@ -34,3 +34,7 @@ Workers append requests and summaries here.
 - **Defect:** limits and usage were keyed on config dirs, and dirs were found by one naming habit (`~/.claude-*`). On real data, 6 of 10 dirs mixed several accounts' usage, and signed-out or stale dirs showed up as separate "groups".
 - **Missing:** each home's login timeline; Claude Code's own owner stamps (`session-owner`, `api-request-route`); conversations copied or continued across homes; backends other than Anthropic.
 - **Replacement:** the account-centric model in `docs/RESEARCH.md` §6.1 (practices P1–P10, rules M1–M8), §8.1 and §8.3–8.5. Not published until it's rebuilt.
+
+# 0.2 build (accounts, not folders)
+
+Spec: docs/BUILD.md. 0.1 sources kept in docs/v01/ for reference. Contract files rewritten by the coordinator.

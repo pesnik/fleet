@@ -196,6 +196,35 @@ impl Host {
         })
     }
 
+    /// Copy `from` (readable under the manifest) to `to` (inside a `writes`
+    /// pattern). Creates parent dirs; refuses to overwrite and refuses
+    /// credential locations on either side.
+    pub fn copy_new(&self, m: &AdapterManifest, from: &Path, to: &Path) -> Result<()> {
+        self.check_read(m, from)?;
+        if is_forbidden(to) {
+            bail!("refused: {} is a credential location (R1)", to.display());
+        }
+        let ok = m.writes.iter().any(|pat| {
+            glob::Pattern::new(&self.expand(pat).to_string_lossy())
+                .map(|g| g.matches_path(to))
+                .unwrap_or(false)
+        });
+        if !ok {
+            bail!("refused: {} may not write {}", m.id, to.display());
+        }
+        if let Some(dir) = to.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let mut src = std::fs::File::open(from)?;
+        let mut dst = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(to)
+            .with_context(|| format!("creating {}", to.display()))?;
+        std::io::copy(&mut src, &mut dst)?;
+        Ok(())
+    }
+
     /// Directory for scratch files (e.g. a neutral cwd for probes).
     pub fn cache_dir(&self) -> PathBuf {
         dirs::cache_dir()
@@ -225,6 +254,7 @@ mod tests {
             id: "t",
             name: "t",
             reads: vec!["~/.agent*/**".into(), "~/.agent*".into()],
+            writes: vec!["~/.agent-b/**".into()],
             runs: vec!["echo".into()],
             vendor_terms: vec![],
             min_probe_interval_secs: 0,
@@ -249,6 +279,27 @@ mod tests {
         );
         let listed = h.read_dir(&m, &dir.join(".agent")).unwrap();
         assert!(listed.iter().all(|p| !p.ends_with(".credentials.json")));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn copy_new_never_overwrites_and_stays_in_writes() {
+        let dir = std::env::temp_dir().join(format!("fleet-copy-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join(".agent-a")).unwrap();
+        std::fs::write(dir.join(".agent-a/s.jsonl"), "x").unwrap();
+        let h = Host::with_home(&dir);
+        let m = manifest();
+        let to = dir.join(".agent-b/p/s.jsonl");
+        h.copy_new(&m, &dir.join(".agent-a/s.jsonl"), &to).unwrap();
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "x");
+        assert!(h.copy_new(&m, &dir.join(".agent-a/s.jsonl"), &to).is_err());
+        assert!(h
+            .copy_new(
+                &m,
+                &dir.join(".agent-a/s.jsonl"),
+                &dir.join(".agent-a/t.jsonl")
+            )
+            .is_err());
         std::fs::remove_dir_all(&dir).ok();
     }
 

@@ -1,7 +1,8 @@
-//! The agent adapter seam. One implementation per coding agent.
+//! The harness adapter seam. One implementation per coding agent.
 
 use crate::host::Host;
-use crate::model::{Identity, LimitWindow, Profile, RequestRecord, Session};
+use crate::model::{Home, LimitWindow, LoginObservation, RequestRecord, Session};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// What an adapter may touch. The host enforces it (see `Host`).
@@ -12,11 +13,13 @@ pub struct AdapterManifest {
     pub name: &'static str,
     /// Glob patterns (may start with `~/`) of paths the adapter may read.
     pub reads: Vec<String>,
+    /// Glob patterns of paths the adapter may create files in (never overwrite).
+    pub writes: Vec<String>,
     /// Program names the adapter may execute, e.g. "claude".
     pub runs: Vec<String>,
     /// Vendor terms this adapter was checked against.
     pub vendor_terms: Vec<&'static str>,
-    /// Minimum seconds between active probes of one quota group.
+    /// Minimum seconds between active probes of one account.
     pub min_probe_interval_secs: u64,
 }
 
@@ -35,23 +38,77 @@ pub struct ActivityBatch {
     pub cursor: serde_json::Value,
 }
 
+/// A command the CLI runs interactively (inheriting the terminal). Only ever the
+/// agent's own official binary (rule M7).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LaunchSpec {
+    pub program: String,
+    pub args: Vec<String>,
+    /// `(name, Some(value))` sets, `(name, None)` removes.
+    pub env: Vec<(String, Option<String>)>,
+    pub cwd: Option<PathBuf>,
+}
+
+/// What `continue_session` prepared.
+#[derive(Debug, Clone)]
+pub struct ContinuePlan {
+    /// Run this to resume the conversation in the target home.
+    pub launch: LaunchSpec,
+    /// Files copied into the target home (empty if the session was already there).
+    pub copied: Vec<PathBuf>,
+    /// Costs and caveats to show before running (e.g. prompt cache lost).
+    pub warnings: Vec<String>,
+}
+
 pub trait AgentAdapter: Send + Sync {
     fn manifest(&self) -> &AdapterManifest;
-    fn discover(&self, host: &Host) -> anyhow::Result<Vec<Profile>>;
-    fn identity(&self, host: &Host, profile: &Profile) -> anyhow::Result<Option<Identity>>;
-    fn limits(
+
+    /// Candidate homes in every known layout. Those with `auto: false` are only
+    /// proposals; the kernel decides which homes are followed (rule M6).
+    fn discover(&self, host: &Host) -> anyhow::Result<Vec<Home>>;
+
+    /// Build a `Home` for a path the user named or Fleet created.
+    fn home_at(&self, host: &Host, path: &Path, layout: &str) -> anyhow::Result<Home>;
+
+    /// Who the home is signed in as. `Probe` may run the agent's CLI
+    /// (e.g. `auth status`); `Cached` reads files only.
+    fn login(
         &self,
         host: &Host,
-        profile: &Profile,
+        home: &Home,
         mode: LimitMode,
-    ) -> anyhow::Result<Vec<LimitWindow>>;
-    fn sessions(&self, host: &Host, profile: &Profile) -> anyhow::Result<Vec<Session>>;
+    ) -> anyhow::Result<Option<LoginObservation>>;
+
+    fn limits(&self, host: &Host, home: &Home, mode: LimitMode)
+        -> anyhow::Result<Vec<LimitWindow>>;
+
+    fn sessions(&self, host: &Host, home: &Home) -> anyhow::Result<Vec<Session>>;
+
+    /// New requests since `cursor`, with owner stamps applied where the agent
+    /// recorded them (`attribution: Stamped`). Others stay `Unknown` for the
+    /// kernel to resolve from the login timeline (rule M3).
     fn activity(
         &self,
         host: &Host,
-        profile: &Profile,
+        home: &Home,
         cursor: Option<&serde_json::Value>,
     ) -> anyhow::Result<ActivityBatch>;
+
+    /// The agent's own sign-in command for this home.
+    fn login_command(&self, home: &Home) -> LaunchSpec;
+
+    /// Start the agent in this home, passing `args` through.
+    fn launch_command(&self, home: &Home, args: &[String]) -> LaunchSpec;
+
+    /// Prepare resuming `session_id` (found in `from`) inside `to`, copying its
+    /// transcript if needed. Never overwrites; never touches credentials.
+    fn continue_session(
+        &self,
+        host: &Host,
+        from: &Home,
+        to: &Home,
+        session_id: &str,
+    ) -> anyhow::Result<ContinuePlan>;
 }
 
 /// Built-in plugin registry. (Sandboxed WASM and external tiers come later.)

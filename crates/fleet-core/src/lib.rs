@@ -7,6 +7,8 @@ pub mod model;
 pub mod store;
 pub mod sync;
 
-pub use adapter::{ActivityBatch, AdapterManifest, AgentAdapter, LimitMode, Registry};
+pub use adapter::{
+    ActivityBatch, AdapterManifest, AgentAdapter, ContinuePlan, LaunchSpec, LimitMode, Registry,
+};
 pub use host::Host;
 pub use model::*;
