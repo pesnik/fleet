@@ -40,6 +40,7 @@ fleet run work -- --model sonnet     # start claude signed in as "work"
 fleet continue <session> --as personal   # resume a conversation under another account or in another home (asks first)
 
 fleet sessions --waiting             # sessions waiting on you
+fleet sessions --recent              # recent conversations, running or ended, with titles and ids to continue
 fleet usage --since 7d --by account  # or home | project | model | day | session | provider
 fleet serve                          # http://127.0.0.1:7878/v1/{status,accounts,homes,sessions,usage}
 fleet mcp                            # stdio MCP server (read-only)
