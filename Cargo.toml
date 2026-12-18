@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/fleet-core", "crates/fleet-claude", "crates/fleet-cli"]
+members = ["crates/fleet-core", "crates/fleet-claude", "crates/fleet-cli", "crates/fleet-tray"]
 
 [workspace.package]
 version = "0.2.0"
