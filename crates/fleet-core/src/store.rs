@@ -577,6 +577,20 @@ impl Store {
         Ok(())
     }
 
+    /// The last failed refresh of an account's limits, while it keeps failing:
+    /// `{"at": unix secs, "n": failures in a row, "home": label, "error": text}`.
+    pub fn refresh_failure(&self, account: &str) -> Result<Option<serde_json::Value>> {
+        self.get_cursor("fleet", &format!("probe_fail:{account}"))
+    }
+
+    pub fn delete_cursor(&self, agent: &str, key: &str) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM cursors WHERE agent=?1 AND home_id=?2",
+            params![agent, key],
+        )?;
+        Ok(())
+    }
+
     // ------------------------------------------------------------ homes
 
     /// Record a discovered home. New auto homes start `followed`, others

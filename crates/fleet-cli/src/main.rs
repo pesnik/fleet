@@ -38,9 +38,13 @@ struct Cli {
 enum Cmd {
     /// Accounts with their limits, and where each is signed in.
     Status {
-        /// Ask the agent for fresh numbers (its official CLI; rate-limited per account).
+        /// Ask the agent for fresh numbers (its own `/usage`, no model call), for every
+        /// account whose newest reading is older than --max-age. Accounts run in parallel.
         #[arg(long, visible_alias = "refresh")]
         probe: bool,
+        /// With --refresh: seconds a reading may be old before it is refreshed (at least 30).
+        #[arg(long, default_value_t = 60, requires = "probe")]
+        max_age: i64,
         /// Exit 0 ok, 10 any limit >= 80%, 11 any >= 100%, 20 no data, 30 error.
         #[arg(long)]
         check: bool,
@@ -282,6 +286,23 @@ pub fn run_sync(store: &Store, mode: LimitMode, activity: bool) -> Result<SyncRe
     Ok(r)
 }
 
+/// A sync that refreshes limits older than `max_age` seconds.
+pub fn run_sync_fresh(store: &Store, max_age: i64) -> Result<SyncReport> {
+    let r = fleet_core::sync::sync_with(
+        &registry(store, &[]),
+        &Host::new(),
+        store,
+        LimitMode::Probe,
+        false,
+        Utc::now(),
+        Some(max_age),
+    )?;
+    for e in &r.errors {
+        eprintln!("fleet: {e}");
+    }
+    Ok(r)
+}
+
 /// What `status` shows, shared by CLI, API and MCP.
 #[derive(Serialize, Deserialize)]
 pub struct StatusData {
@@ -362,6 +383,18 @@ pub fn status_data(store: &Store) -> Result<StatusData> {
 pub fn status_json(store: &Store, errors: &[String]) -> Result<Value> {
     let mut v = serde_json::to_value(status_data(store)?)?;
     v["errors"] = json!(errors);
+    if let Some(accts) = v["accounts"].as_array_mut() {
+        for a in accts {
+            let key = a["account"].as_str().unwrap_or_default().to_string();
+            if let Some(f) = store.refresh_failure(&key)? {
+                a["refresh_error"] = json!({
+                    "at": chrono::DateTime::from_timestamp(f["at"].as_i64().unwrap_or(0), 0),
+                    "home": f["home"],
+                    "error": f["error"],
+                });
+            }
+        }
+    }
     Ok(v)
 }
 
@@ -1101,12 +1134,17 @@ fn run(cmd: Cmd) -> Result<u8> {
     match cmd {
         Cmd::Status {
             probe,
+            max_age,
             check,
             json,
             show_email,
         } => {
             let st = Store::open_default()?;
-            let report = run_sync(&st, mode(probe), false)?;
+            let report = if probe {
+                run_sync_fresh(&st, max_age)?
+            } else {
+                run_sync(&st, LimitMode::Cached, false)?
+            };
             let data = status_data(&st)?;
             if json {
                 print_json(&status_json(&st, &report.errors)?);

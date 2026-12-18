@@ -82,7 +82,7 @@ footer{display:flex;align-items:center;gap:8px;padding:7px 12px;border-top:1px s
     <div><h1>Fleet</h1><div class="sub" id="sub">loading…</div></div>
     <div class="sp"></div>
     <button class="ghost" id="refresh" title="Refresh">↻</button>
-    <button id="probe" title="Ask Claude Code for fresh limits (rate-limited per account)">Check limits</button>
+    <button id="probe" title="Read every account's limits again now (Claude Code's own /usage, no model call)">Check limits</button>
   </header>
   <nav id="nav"></nav>
   <main id="main"></main>
@@ -93,8 +93,8 @@ const S={tab:'accounts',pick:null,hist:{},confirm:null,status:null,sessions:null
 let seq=0;const pend={};
 function call(cmd,args={}){return new Promise(res=>{const id=++seq;pend[id]=res;window.ipc.postMessage(JSON.stringify({id,cmd,args}))})}
 window.fleet={recv(id,r){const f=pend[id];delete pend[id];f&&f(r)},
-  push(kind,r){if(kind==='status'&&r.ok){S.status=r.data;load('pick');render()}},
-  shown(){$('#main').scrollTop=0;loadAll()},
+  push(kind,r){if(kind==='status'&&r.ok){S.status=r.data;S.statusAt=Date.now();load('pick');render()}},
+  shown(){$('#main').scrollTop=0;loadAll();load('probe')},
   tab(t){if(t==='recent'){S.tab='sessions';S.sview='recent';load('recent')}else S.tab=t;if(t==='usage')load('usage');render()}};
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -107,6 +107,9 @@ const col=p=>p>=100?'var(--bad)':p>=80?'var(--warn)':'var(--ok)';
 const KIND={five_hour:'5-hour',seven_day:'Week',seven_day_opus:'Week · Opus',seven_day_sonnet:'Week · Sonnet'};
 const kname=l=>(KIND[l.native_kind]||l.native_kind)+(l.scope?' · '+l.scope:'');
 const fresh=l=>!l.reset_passed&&l.percent!=null;
+// Seconds since a reading was taken; older than LIVE it is shown as a floor (≥).
+const LIVE=300;
+const ageOf=l=>(l.age_secs||0)+(S.statusAt?(Date.now()-S.statusAt)/1000:0);
 const peak=a=>Math.max(-1,...(a.limits||[]).filter(fresh).map(l=>l.percent));
 const aname=a=>a.label||a.name;
 function accountName(key){const a=(S.status?.accounts||[]).find(a=>a.account===key);return a?aname(a):null}
@@ -125,7 +128,7 @@ async function load(kind,force){
     r=a.ok&&d.ok&&m.ok?{ok:true,data:{account:a.data,day:d.data,model:m.data}}:(a.ok?(d.ok?m:d):a);
   }
   S.busy[kind]=false;
-  if(r.ok){S.err[kind]=null;if(kind==='probe')S.status=r.data;else if(kind==='usage')S.usage[S.range]=r.data;else S[kind]=r.data}
+  if(r.ok){S.err[kind]=null;if(kind==='probe'||kind==='status'){S.status=r.data;S.statusAt=Date.now();if(kind==='probe')load('pick')}else if(kind==='usage')S.usage[S.range]=r.data;else S[kind]=r.data}
   else S.err[kind]=r.error||'failed';
   render();
 }
@@ -153,11 +156,13 @@ function accountCard(a){
     `</div><div class="where">${a.homes_now.length?'Signed in at '+esc(a.homes_now.map(x=>x.label).join(', ')):'Not signed in anywhere right now'}${policySel(a)}</div>`;
   if(!a.limits.length)h+=`<div class="small mut">No limit data yet. Use “Check limits”.</div>`;
   for(const l of a.limits){
-    const f=fresh(l),p=l.percent??0;
-    const when=l.reset_passed?'reset since last seen':(l.resets_at?'resets in '+dur((Date.parse(l.resets_at)-Date.now())/1000):'');
-    const seen=l.age_secs>3600?' · seen '+dur(l.age_secs)+' ago':'';
-    h+=`<div class="lim ${f?'':'stale'}"><div class="k" title="${esc(l.native_kind)}">${esc(kname(l))}</div><div class="bar"><i style="width:${Math.min(100,p)}%;background:${f?col(p):'var(--mut)'}"></i></div><div class="p">${l.percent==null?'–':Math.round(p)+'%'}</div><div class="r">${when}${seen}</div></div>`;
+    const f=fresh(l),p=l.percent??0,age=ageOf(l),old=f&&age>LIVE;
+    const when=l.reset_passed?'reset since last read':(l.resets_at?'resets in '+dur((Date.parse(l.resets_at)-Date.now())/1000):'');
+    const read=age<60?'read just now':(old?'last read ':'read ')+dur(age)+' ago';
+    const pct=l.percent==null?'–':(old?'≥':'')+Math.round(p)+'%';
+    h+=`<div class="lim ${f&&!old?'':'stale'}"><div class="k" title="${esc(l.native_kind)}">${esc(kname(l))}</div><div class="bar"><i style="width:${Math.min(100,p)}%;background:${f?col(p):'var(--mut)'}"></i></div><div class="p" title="${old?'Usage only goes up until the reset, so this is the least it can be now':''}">${pct}</div><div class="r">${when}${when?' · ':''}${read}${(old||!f)&&S.busy.probe?' · checking…':''}</div></div>`;
   }
+  if(a.refresh_error)h+=`<div class="small" style="margin-top:6px;padding:6px 8px;border-radius:8px;background:color-mix(in srgb,var(--warn) 14%,transparent)">Can't read live limits in <b>${esc(a.refresh_error.home)}</b>: ${esc(noMail(a.refresh_error.error))}</div>`;
   return h+`</div>`;
 }
 
@@ -344,6 +349,8 @@ document.addEventListener('change',async e=>{
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!S.edit)call('hide')});
 if(window.__fleetStartTab&&window.__fleetStartTab!=='accounts')fleet.tab(window.__fleetStartTab);
 render();loadAll();
+setInterval(()=>{if(document.hasFocus()&&!S.busy.probe)load('probe')},60000);
+setInterval(()=>{if(document.hasFocus())render()},15000);
 </script>
 </body>
 </html>

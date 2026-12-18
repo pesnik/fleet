@@ -63,7 +63,7 @@ fn command_for(cmd: &str, args: &Value) -> Result<Vec<String>, String> {
     let need = |k: &str| arg(args, k).ok_or_else(|| format!("missing {k}"));
     Ok(match cmd {
         "status" => v(&["status", "--json"]),
-        "probe" => v(&["status", "--json", "--probe"]),
+        "probe" => v(&["status", "--json", "--refresh", "--max-age", "60"]),
         "sessions" => v(&["sessions", "--json"]),
         "recent" => v(&["sessions", "--recent", "--json", "--limit", "40"]),
         "pick" => v(&["pick", "--json"]),
@@ -225,6 +225,18 @@ fn icon() -> Icon {
     Icon::from_rgba(px, n, n).expect("icon")
 }
 
+/// The background poll: refresh readings older than 5 minutes (the agent's own
+/// `/usage`, no model call), so the menu bar title is never far behind.
+fn background_status() -> Value {
+    run_fleet(&[
+        "status".into(),
+        "--json".into(),
+        "--refresh".into(),
+        "--max-age".into(),
+        "300".into(),
+    ])
+}
+
 fn show_at(window: &Window, webview: &WebView, rect: tray_icon::Rect) {
     let scale = window.scale_factor();
     let w = WIDTH * scale;
@@ -325,7 +337,7 @@ fn main() {
                     .with_tooltip("Fleet")
                     .build()
                     .ok();
-                spawn(&proxy, 0, || run_fleet(&["status".into(), "--json".into()]));
+                spawn(&proxy, 0, background_status);
                 // Test mode opens the panel at start (for screenshots and testing).
                 if std::env::var_os("FLEET_TRAY_OPEN").is_some() {
                     let r = tray
@@ -339,7 +351,7 @@ fn main() {
                 }
             }
             Event::UserEvent(UserEvent::Tick) => {
-                spawn(&proxy, 0, || run_fleet(&["status".into(), "--json".into()]));
+                spawn(&proxy, 0, background_status);
             }
             Event::UserEvent(UserEvent::Tray(TrayIconEvent::Click {
                 rect,

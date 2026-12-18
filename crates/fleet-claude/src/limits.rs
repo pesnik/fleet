@@ -141,7 +141,17 @@ pub(crate) fn parse_probe(
         } else {
             LimitKind::Other
         };
-        let mut w = base(home, native, kind, Source::UsageProbe, now);
+        // One name per window whichever way it was read: the state-file cache
+        // calls these five_hour / seven_day (scoped ones carry their scope).
+        let name = match native {
+            "session" => "five_hour".to_string(),
+            "weekly_all" | "weekly_scoped" => "seven_day".to_string(),
+            other => match other.strip_prefix("weekly_") {
+                Some(model) => format!("seven_day_{model}"),
+                None => other.to_string(),
+            },
+        };
+        let mut w = base(home, &name, kind, Source::UsageProbe, now);
         w.scope = probe_scope(item.get("scope"), native);
         w.percent = item.get("percent").and_then(Value::as_f64);
         w.resets_at = time(item.get("resets_at"));
@@ -161,11 +171,7 @@ pub(crate) fn parse_probe(
 }
 
 /// Run the official `/usage` probe (no model call). `Ok(None)` if it produced no report.
-pub(crate) fn probe(
-    m: &AdapterManifest,
-    host: &Host,
-    home: &Home,
-) -> Result<Option<Vec<LimitWindow>>> {
+pub(crate) fn probe(m: &AdapterManifest, host: &Host, home: &Home) -> Result<Vec<LimitWindow>> {
     let (ek, ev) = run_env(home, host);
     let env = (ek.as_str(), ev.as_deref());
     let cwd = host.cache_dir().join("probe");
@@ -184,11 +190,22 @@ pub(crate) fn probe(
         Some(&cwd),
         Duration::from_secs(60),
     )?;
-    Ok(parse_probe(
-        home,
-        &String::from_utf8_lossy(&out.stdout),
-        Utc::now(),
-    ))
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    match parse_probe(home, &stdout, Utc::now()) {
+        Some(v) => Ok(v),
+        None => Err(anyhow::anyhow!(no_report_reason(&stdout))),
+    }
+}
+
+/// Why `/usage` gave no plan limits, in words a person can act on.
+fn no_report_reason(stdout: &str) -> &'static str {
+    if stdout.contains("Estimated cost") {
+        "Claude Code here reports pay-per-use cost, not plan limits, so it isn't using a \
+         subscription now (an API key or token may be set for this home, or its login \
+         expired; run /status in it)"
+    } else {
+        "Claude Code's /usage gave no plan limits"
+    }
 }
 
 /// A probe scope is a string in some versions and an object in others
@@ -264,7 +281,7 @@ mod tests {
         assert_eq!(l.len(), 6); // item without a kind is skipped
         assert_eq!(
             (l[0].kind.clone(), l[0].native_kind.as_str(), l[0].percent),
-            (LimitKind::Rolling, "session", Some(42.0))
+            (LimitKind::Rolling, "five_hour", Some(42.0))
         );
         assert_eq!(l[0].severity.as_deref(), Some("normal"));
         assert_eq!(l[0].source, Source::UsageProbe);
@@ -272,12 +289,16 @@ mod tests {
         assert!(l[0].resets_at.is_some());
         assert_eq!(
             (l[1].kind.clone(), l[1].native_kind.as_str(), l[1].percent),
-            (LimitKind::Weekly, "weekly_all", Some(63.5))
+            (LimitKind::Weekly, "seven_day", Some(63.5))
         );
         assert_eq!(l[1].severity.as_deref(), Some("warning"));
         assert_eq!(l[2].scope.as_deref(), Some("sonnet"));
-        let scoped = l.iter().find(|w| w.native_kind == "weekly_scoped").unwrap();
-        assert_eq!(scoped.scope.as_deref(), Some("fable"));
+        assert_eq!(l[2].native_kind, "seven_day_sonnet");
+        let scoped = l
+            .iter()
+            .find(|w| w.scope.as_deref() == Some("fable"))
+            .unwrap();
+        assert_eq!(scoped.native_kind, "seven_day");
         assert_eq!(l[3].kind, LimitKind::Other);
         let e = &l[5];
         assert_eq!(

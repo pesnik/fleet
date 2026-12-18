@@ -306,7 +306,7 @@ fn cached_limits() {
 }
 
 #[test]
-fn probe_modes_fall_back_to_cached_data_when_claude_is_unavailable() {
+fn a_limits_probe_fails_loudly_and_the_login_probe_falls_back_when_claude_is_unavailable() {
     // One test: it scrubs PATH so `claude` is never executed.
     let t = T::new();
     let (a, h) = (t.adapter(), t.host());
@@ -318,9 +318,11 @@ fn probe_modes_fall_back_to_cached_data_when_claude_is_unavailable() {
     if let Some(p) = saved {
         std::env::set_var("PATH", p);
     }
-    let l = l.unwrap();
-    assert!(l.iter().all(|w| w.source == Source::Cache));
-    assert_eq!(l.len(), 6);
+    // No live reading: an error, so the old one is shown with its age, not as new.
+    assert!(l.is_err());
+    let cached = a.limits(&h, &home, LimitMode::Cached).unwrap();
+    assert!(cached.iter().all(|w| w.source == Source::Cache));
+    assert_eq!(cached.len(), 6);
     let o = o.unwrap().unwrap();
     assert_eq!(o.source, LoginSource::StateFile);
     assert_eq!(o.auth, AuthKind::Subscription);

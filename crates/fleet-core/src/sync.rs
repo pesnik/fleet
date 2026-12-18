@@ -15,6 +15,9 @@ use serde::Serialize;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+/// Cursor namespace for Fleet's own bookkeeping (not tied to one agent).
+const FLEET: &str = "fleet";
+
 /// A home whose login differs from the previous observation.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct LoginChange {
@@ -69,6 +72,21 @@ pub fn sync_at(
     activity: bool,
     now: DateTime<Utc>,
 ) -> Result<SyncReport> {
+    sync_with(registry, host, store, mode, activity, now, None)
+}
+
+/// Like [`sync_at`]; with `probe_max_age` (seconds), a probe refreshes any
+/// account whose newest reading is older than that, instead of the adapter's
+/// default interval. Failed probes still back off.
+pub fn sync_with(
+    registry: &Registry,
+    host: &Host,
+    store: &Store,
+    mode: LimitMode,
+    activity: bool,
+    now: DateTime<Utc>,
+    probe_max_age: Option<i64>,
+) -> Result<SyncReport> {
     let mut report = SyncReport::default();
 
     for adapter in registry.adapters() {
@@ -110,7 +128,7 @@ pub fn sync_at(
     }
 
     if mode == LimitMode::Probe {
-        probe(host, store, &mut followed, now, &mut report);
+        probe(host, store, &mut followed, now, probe_max_age, &mut report);
     }
     Ok(report)
 }
@@ -257,25 +275,45 @@ fn signed_out(agent: &str, home_id: &str, now: DateTime<Utc>) -> LoginObservatio
 }
 
 /// Active reads, the only calls that run the agent. Never through a signed-out home.
+/// Accounts are probed in parallel; results are recorded one by one.
 fn probe(
     host: &Host,
     store: &Store,
     followed: &mut [Followed],
     now: DateTime<Utc>,
+    max_age: Option<i64>,
     report: &mut SyncReport,
 ) {
     let accounts: BTreeSet<AccountKey> =
         followed.iter().filter_map(|f| f.account.clone()).collect();
+    // Per account due for a refresh, every home signed in to it: if the first
+    // turns out not to be on that account (its CLI says otherwise), try the next.
+    let mut due: Vec<(Vec<usize>, AccountKey)> = Vec::new();
     for account in accounts {
-        let Some(idx) = followed
+        let homes: Vec<usize> = followed
             .iter()
-            .position(|f| f.account.as_ref() == Some(&account))
-        else {
-            continue;
-        };
+            .enumerate()
+            .filter(|(_, f)| f.account.as_ref() == Some(&account))
+            .map(|(i, _)| i)
+            .collect();
+        let Some(&idx) = homes.first() else { continue };
         let agent = followed[idx].adapter.manifest().id;
-        let interval = followed[idx].adapter.manifest().min_probe_interval_secs as i64;
-        // Remember attempts too, so a failing probe isn't retried every run.
+        let interval = max_age
+            .unwrap_or(followed[idx].adapter.manifest().min_probe_interval_secs as i64)
+            .max(30);
+        // A failing probe backs off: 5 min after the first failure, doubling to an hour.
+        let fail_key = format!("probe_fail:{account}");
+        let fails = store
+            .get_cursor(FLEET, &fail_key)
+            .ok()
+            .flatten()
+            .and_then(|v| Some((v["at"].as_i64()?, v["n"].as_i64()?)));
+        if let Some((at, n)) = fails {
+            let wait = (300i64 << (n - 1).clamp(0, 4)).min(3600);
+            if now.timestamp() - at < wait {
+                continue;
+            }
+        }
         let attempt_key = format!("probe:{account}");
         let last_attempt = store
             .get_cursor(agent, &attempt_key)
@@ -293,24 +331,102 @@ fn probe(
                 continue;
             }
         }
-        report.probed.push(followed[idx].home.id.clone());
         store
             .set_cursor(agent, &attempt_key, &serde_json::json!(now.timestamp()))
             .ok();
-        probe_login(host, store, &mut followed[idx], now, report);
-        // The probe may reveal that the home is no longer signed in to this account.
-        if followed[idx].account.as_ref() != Some(&account) {
-            continue;
+        due.push((homes, account));
+    }
+
+    // Per home tried: its login check, and its usage report if it is on the account.
+    type Tried = (
+        usize,
+        Result<Option<LoginObservation>>,
+        Option<Result<Vec<LimitWindow>>>,
+    );
+    let results: Vec<Vec<Tried>> = {
+        let shared: &[Followed] = followed;
+        std::thread::scope(|sc| {
+            let handles: Vec<_> = due
+                .iter()
+                .map(|(homes, account)| {
+                    sc.spawn(move || {
+                        let mut tried = Vec::new();
+                        for &idx in homes {
+                            let f = &shared[idx];
+                            let login = f.adapter.login(host, &f.home, LimitMode::Probe);
+                            let on_account = match &login {
+                                Ok(Some(o)) => o.account.as_ref() == Some(account),
+                                // No word from the CLI: go by the state file.
+                                _ => true,
+                            };
+                            let limits = on_account
+                                .then(|| f.adapter.limits(host, &f.home, LimitMode::Probe));
+                            tried.push((idx, login, limits));
+                            if on_account {
+                                break;
+                            }
+                        }
+                        tried
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| h.join().unwrap_or_default())
+                .collect()
+        })
+    };
+
+    for ((_, account), tried) in due.into_iter().zip(results) {
+        let fail_key = format!("probe_fail:{account}");
+        let mut outcome: Option<(usize, Result<()>)> = None;
+        for (idx, login, limits) in tried {
+            report.probed.push(followed[idx].home.id.clone());
+            followed[idx].login_probed = true;
+            match login {
+                Ok(Some(obs)) => observe(store, &mut followed[idx], &obs, now, report),
+                Ok(None) => {}
+                Err(e) => report.errors.push(format!(
+                    "{}: login probe failed: {e:#}",
+                    followed[idx].home.id
+                )),
+            }
+            if let Some(l) = limits {
+                let f = &followed[idx];
+                outcome = Some((idx, l.and_then(|l| record_limits(store, f, l, now, report))));
+            }
         }
-        let f = &followed[idx];
-        let res = f
-            .adapter
-            .limits(host, &f.home, LimitMode::Probe)
-            .and_then(|l| record_limits(store, f, l, now, report));
-        if let Err(e) = res {
-            report
-                .errors
-                .push(format!("{}: probe failed: {e:#}", f.home.id));
+        match outcome {
+            Some((_, Ok(()))) => {
+                store.delete_cursor(FLEET, &fail_key).ok();
+            }
+            Some((idx, Err(e))) => {
+                let n = store
+                    .get_cursor(FLEET, &fail_key)
+                    .ok()
+                    .flatten()
+                    .and_then(|v| v["n"].as_i64())
+                    .unwrap_or(0)
+                    + 1;
+                store
+                    .set_cursor(
+                        FLEET,
+                        &fail_key,
+                        &serde_json::json!({
+                            "at": now.timestamp(),
+                            "n": n,
+                            "home": followed[idx].home.label,
+                            "error": format!("{e:#}"),
+                        }),
+                    )
+                    .ok();
+                report
+                    .errors
+                    .push(format!("{}: probe failed: {e:#}", followed[idx].home.id));
+            }
+            // Every home's CLI says it is signed in elsewhere now: the logins were
+            // recorded above, and the account has no home to read it from.
+            None => {}
         }
     }
     // Homes whose login changed in this pass get the CLI's word on it too.
@@ -354,6 +470,9 @@ mod tests {
         probes: Mutex<Vec<String>>,
         login_probes: Mutex<Vec<String>>,
         fail_sessions: bool,
+        fail_probes: bool,
+        /// Homes whose CLI reports no account (the state file still names one).
+        cli_signed_out: Vec<&'static str>,
     }
 
     fn fake(homes: Vec<(&'static str, bool, Option<&'static str>)>, cached: &'static str) -> Fake {
@@ -372,6 +491,8 @@ mod tests {
             probes: Mutex::new(vec![]),
             login_probes: Mutex::new(vec![]),
             fail_sessions: false,
+            fail_probes: false,
+            cli_signed_out: vec![],
         }
     }
 
@@ -421,7 +542,11 @@ mod tests {
             if mode == LimitMode::Probe {
                 self.login_probes.lock().unwrap().push(h.id.clone());
             }
-            let acct = self.account(&h.id);
+            let acct = if mode == LimitMode::Probe && self.cli_signed_out.contains(&h.id.as_str()) {
+                None
+            } else {
+                self.account(&h.id)
+            };
             Ok(Some(LoginObservation {
                 agent: "fake".into(),
                 home_id: h.id.clone(),
@@ -443,6 +568,9 @@ mod tests {
         fn limits(&self, _: &Host, h: &Home, mode: LimitMode) -> Result<Vec<LimitWindow>> {
             let observed = if mode == LimitMode::Probe {
                 self.probes.lock().unwrap().push(h.id.clone());
+                if self.fail_probes {
+                    anyhow::bail!("no plan limits here");
+                }
                 "2026-03-01T12:00:00Z"
             } else {
                 self.cached_observed
@@ -626,7 +754,10 @@ mod tests {
             ),
             LimitMode::Probe,
         );
-        assert_eq!(*f.probes.lock().unwrap(), ["/a", "/c"]);
+        // Accounts are probed in parallel: any order.
+        let mut probes = f.probes.lock().unwrap().clone();
+        probes.sort();
+        assert_eq!(probes, ["/a", "/c"]);
         assert_eq!(r.probed, ["/a", "/c"]);
         assert!(!f.login_probes.lock().unwrap().contains(&"/d".to_string()));
     }
@@ -650,6 +781,52 @@ mod tests {
         run_on(&f, &store2, LimitMode::Probe);
         assert_eq!(f.probes.lock().unwrap().len(), 1);
         drop(store);
+    }
+
+    #[test]
+    fn max_age_refreshes_sooner_and_failures_back_off_and_are_kept() {
+        let mut f = fake(vec![("/a", true, Some("v:u1:"))], "2026-03-01T11:58:00Z");
+        f.fail_probes = true;
+        let f = Arc::new(f);
+        let store = Store::open_in_memory().unwrap();
+        let mut reg = Registry::new();
+        reg.register(f.clone());
+        let host = Host::with_home("/nonexistent");
+        let go = |at: DateTime<Utc>| {
+            sync_with(&reg, &host, &store, LimitMode::Probe, false, at, Some(60)).unwrap()
+        };
+        // A 2-minute-old reading is under the default interval but over --max-age 60.
+        let r = go(now());
+        assert_eq!(f.probes.lock().unwrap().len(), 1);
+        assert!(r.errors[0].contains("no plan limits here"));
+        let fail = store.refresh_failure("v:u1:").unwrap().unwrap();
+        assert_eq!(
+            (fail["n"].as_i64(), fail["home"].as_str()),
+            (Some(1), Some("/a"))
+        );
+        // Failed: no retry for 5 minutes even though max-age allows one.
+        go(now() + chrono::Duration::minutes(2));
+        assert_eq!(f.probes.lock().unwrap().len(), 1);
+        go(now() + chrono::Duration::minutes(6));
+        assert_eq!(f.probes.lock().unwrap().len(), 2);
+        // The second failure in a row waits 10 minutes.
+        go(now() + chrono::Duration::minutes(12));
+        assert_eq!(f.probes.lock().unwrap().len(), 2);
+        drop(store);
+    }
+
+    #[test]
+    fn an_account_is_read_through_its_next_home_when_the_first_is_not_on_it() {
+        let mut f = fake(
+            vec![("/a", true, Some("v:u1:")), ("/b", true, Some("v:u1:"))],
+            "2026-03-01T00:00:00Z",
+        );
+        f.cli_signed_out = vec!["/a"];
+        let (f, _store, r) = run(f, LimitMode::Probe);
+        // Within one account, homes are tried in order.
+        assert_eq!(*f.login_probes.lock().unwrap(), ["/a", "/b"]);
+        assert_eq!(*f.probes.lock().unwrap(), ["/b"]);
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
     }
 
     #[test]

@@ -280,18 +280,10 @@ impl AgentAdapter for ClaudeCode {
     }
 
     fn limits(&self, host: &Host, home: &Home, mode: LimitMode) -> Result<Vec<LimitWindow>> {
+        // A probe that can't read live limits is an error, never a silent fall
+        // back to the cache: the caller keeps the old reading with its age.
         if mode == LimitMode::Probe {
-            match limits::probe(&self.manifest, host, home) {
-                Ok(Some(v)) => return Ok(v),
-                Ok(None) => eprintln!(
-                    "fleet-claude: probe for {} returned no usage report; using cache",
-                    home.label
-                ),
-                Err(e) => eprintln!(
-                    "fleet-claude: probe for {} failed ({e}); using cache",
-                    home.label
-                ),
-            }
+            return limits::probe(&self.manifest, host, home);
         }
         limits::cached(&self.manifest, host, home)
     }
