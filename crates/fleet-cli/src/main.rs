@@ -457,6 +457,8 @@ fn continue_as(session: &str, target: &str, yes: bool) -> Result<u8> {
 
 fn homes_cmd(cmd: HomesCmd) -> Result<u8> {
     let store = Store::open_default()?;
+    // Discover first, so a fresh install has proposals to adopt, ignore or list.
+    run_sync(&store, LimitMode::Cached, false)?;
     match cmd {
         HomesCmd::Adopt { homes, all } => {
             let targets: Vec<HomeRecord> = if all {
