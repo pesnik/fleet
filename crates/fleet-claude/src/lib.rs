@@ -347,35 +347,50 @@ impl AgentAdapter for ClaudeCode {
         if !host.exists(m, &dst_main) {
             host.copy_new(m, &src_main, &dst_main)?;
             copied.push(dst_main);
-            let sub_from = src_dir.join(session_id).join("subagents");
-            for f in host.read_dir(m, &sub_from).unwrap_or_default() {
-                if !f.is_file() {
-                    continue;
-                }
-                let dst = dst_dir
-                    .join(session_id)
-                    .join("subagents")
-                    .join(f.file_name().unwrap_or_default());
-                if !host.exists(m, &dst) {
-                    host.copy_new(m, &f, &dst)?;
-                    copied.push(dst);
+            for sub in ["subagents", "tool-results"] {
+                let sub_from = src_dir.join(session_id).join(sub);
+                for f in host.read_dir(m, &sub_from).unwrap_or_default() {
+                    if !f.is_file() {
+                        continue;
+                    }
+                    let dst = dst_dir
+                        .join(session_id)
+                        .join(sub)
+                        .join(f.file_name().unwrap_or_default());
+                    if !host.exists(m, &dst) {
+                        host.copy_new(m, &f, &dst)?;
+                        copied.push(dst);
+                    }
                 }
             }
         }
 
-        let mut launch = self.launch_command_args(to, vec!["--resume".into(), session_id.into()]);
+        let mut args = vec!["--resume".to_string(), session_id.to_string()];
+        let mut warnings = Vec::new();
+        let (kept, note) = transcript_settings(host, m, &src_main);
+        if !kept.is_empty() {
+            warnings.push(format!(
+                "Keeps the conversation's settings: {}",
+                kept.join(" ")
+            ));
+        }
+        warnings.extend(note);
+        args.extend(kept);
+        let mut launch = self.launch_command_args(to, args);
         launch.cwd = transcript_cwd(host, m, &src_main).filter(|p| p.is_dir());
-        Ok(ContinuePlan {
-            launch,
-            copied,
-            warnings: vec![
+        warnings.extend([
+
                 "The new account can't reuse the old one's prompt cache, so the first reply re-reads the whole conversation and costs more of its limit.".into(),
                 "If the old session was waiting to auto-continue at its reset, that wait no longer applies here.".into(),
                 format!(
                     "The copy in {} stays as history; new turns are saved in {}.",
                     from.label, to.label
                 ),
-            ],
+        ]);
+        Ok(ContinuePlan {
+            launch,
+            copied,
+            warnings,
         })
     }
 }
@@ -389,6 +404,70 @@ impl ClaudeCode {
             cwd: None,
         }
     }
+}
+
+/// The model, effort and permission mode a conversation last ran with, as
+/// `claude` arguments, so continuing it elsewhere keeps the same settings.
+/// Only the main thread counts (not subagents). A mode that skips permission
+/// checks is never carried over silently: it comes back as a note instead.
+fn transcript_settings(
+    host: &Host,
+    m: &AdapterManifest,
+    path: &Path,
+) -> (Vec<String>, Vec<String>) {
+    let (mut model, mut effort, mut mode) = (None::<String>, None::<String>, None::<String>);
+    if let Ok(rd) = host.open_at(m, path, 0) {
+        for line in rd.lines().map_while(|l| l.ok()) {
+            let is_assistant = line.contains("\"type\":\"assistant\"");
+            let is_user = line.contains("\"type\":\"user\"");
+            if !is_assistant && !is_user {
+                continue;
+            }
+            let Ok(v) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            if v.get("isSidechain").and_then(Value::as_bool) == Some(true) {
+                continue;
+            }
+            let s = |x: Option<&Value>| x.and_then(Value::as_str).map(str::to_string);
+            if is_assistant {
+                if let Some(md) =
+                    s(v.pointer("/message/model")).filter(|x| x.starts_with("claude-"))
+                {
+                    model = Some(md);
+                }
+                if let Some(e) = s(v.get("effort")) {
+                    effort = Some(e);
+                }
+            } else if let Some(pm) = s(v.get("permissionMode")) {
+                mode = Some(pm);
+            }
+        }
+    }
+    let ok = |x: &str| {
+        x.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-._[]".contains(c))
+    };
+    let mut args = Vec::new();
+    let mut notes = Vec::new();
+    if let Some(md) = model.filter(|x| ok(x)) {
+        args.extend(["--model".into(), md]);
+    }
+    if let Some(e) =
+        effort.filter(|e| ["low", "medium", "high", "xhigh", "max"].contains(&e.as_str()))
+    {
+        args.extend(["--effort".into(), e]);
+    }
+    match mode.as_deref() {
+        Some(pm @ ("default" | "acceptEdits" | "plan" | "auto")) => {
+            args.extend(["--permission-mode".into(), pm.to_string()]);
+        }
+        Some(pm) if ok(pm) => notes.push(format!(
+            "The conversation ran with --permission-mode {pm}; add it yourself after `--` if you want it again."
+        )),
+        _ => {}
+    }
+    (args, notes)
 }
 
 /// First `cwd` recorded in a transcript.

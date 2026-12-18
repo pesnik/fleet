@@ -65,6 +65,7 @@ h3{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--mut)
 .hb .t{font-size:12px;display:flex;justify-content:space-between;gap:6px;margin-bottom:3px}
 .hb .t span:last-child{color:var(--mut);font-variant-numeric:tabular-nums}
 svg text{fill:var(--mut);font-size:9px}
+select.cont{margin-top:5px;font:inherit;font-size:11.5px;color:var(--fg);background:var(--card);border:1px solid var(--line);border-radius:6px;padding:2px 4px;max-width:100%}
 .err{color:var(--bad);font-size:12px;padding:6px 2px}
 .spin{display:inline-block;width:10px;height:10px;border:2px solid var(--mut);border-top-color:transparent;border-radius:50%;animation:s .8s linear infinite;vertical-align:-1px}
 @keyframes s{to{transform:rotate(360deg)}}
@@ -192,7 +193,9 @@ function vSessions(){
     const proj=(s.cwd||'').split('/').filter(Boolean).pop()||'';
     const home=(s.home_id||'').split('/').pop();
     const acct=accountName(s.account)||s.account_name||'unknown account';
-    h+=`<div class="sess"><div class="dot ${s.status==='waiting'?'waiting':(s.status==='busy'||s.status==='working')?'busy':'idle'}"></div><div style="flex:1;min-width:0"><div class="row"><div class="name" style="font-size:12.5px">${esc(s.name||proj)}</div><span style="flex:1"></span><span class="small mut" style="white-space:nowrap">${esc(s.status||'')}${s.status_updated_at?' · '+ago(s.status_updated_at):''}</span></div><div class="small mut" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(proj)} · ${esc(acct)} · ${esc(home)}</div></div></div>`;
+    const targets=(S.homes||[]).filter(x=>x.status==='followed'&&x.current?.account&&x.id!==s.home_id);
+    const cont=targets.length?`<select class="cont" data-s="${esc(s.session_id)}" title="Continue this conversation in another folder / account"><option value="">Continue as…</option>${targets.map(x=>`<option value="${esc(x.label)}">${esc(x.label)} · ${esc(accountName(x.current.account)||x.current.account_name)}</option>`).join('')}</select>`:'';
+    h+=`<div class="sess"><div class="dot ${s.status==='waiting'?'waiting':(s.status==='busy'||s.status==='working')?'busy':'idle'}"></div><div style="flex:1;min-width:0"><div class="row"><div class="name" style="font-size:12.5px">${esc(s.name||proj)}</div><span style="flex:1"></span><span class="small mut" style="white-space:nowrap">${esc(s.status||'')}${s.status_updated_at?' · '+ago(s.status_updated_at):''}</span></div><div class="small mut" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(proj)} · ${esc(acct)} · ${esc(home)}</div>${cont}</div></div>`;
   }
   return h+`</div>`;
 }
@@ -264,6 +267,11 @@ document.addEventListener('click',async e=>{
   else if(act==='run'){const r=await call('run',{account:b.dataset.a});if(!r.ok){S.err.status=r.error;render()}}
   else if(act==='adopt'||act==='ignore'||act==='adoptall'){b.disabled=true;const r=await call(act,{home:b.dataset.h});if(!r.ok)S.err.homes=r.error;load('homes');load('status')}
   else if(act==='wall'||act==='wonly'){S.waitingOnly=act==='wonly';render()}
+});
+document.addEventListener('change',async e=>{
+  const sel=e.target.closest('select.cont');if(!sel||!sel.value)return;
+  const r=await call('continue',{session:sel.dataset.s,home:sel.value});
+  if(!r.ok){S.err.sessions=r.error;render()}else sel.value='';
 });
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!S.edit)call('hide')});
 render();loadAll();

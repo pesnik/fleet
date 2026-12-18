@@ -109,15 +109,23 @@ fn run_fleet(argv: &[String]) -> Value {
     }
 }
 
-/// Open a terminal running `fleet run <account>`; the login stays the agent's.
-fn open_in_terminal(account: &str) -> Value {
-    if !account
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || ":/._-".contains(c))
-    {
-        return json!({"ok": false, "error": "unexpected account name"});
+/// Open a terminal running `fleet <args>`, for commands that need one: `run`,
+/// and `continue`, which shows its plan and asks before it starts.
+fn open_in_terminal(args: &[&str]) -> Value {
+    let safe = |a: &str| {
+        a == "--as"
+            || (!a.is_empty()
+                && !a.starts_with('-')
+                && a.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || ":/._-".contains(c)))
+    };
+    if !args.iter().all(|a| safe(a)) {
+        return json!({"ok": false, "error": "unexpected name"});
     }
-    let line = format!("'{}' run '{}'", fleet_bin().display(), account);
+    let mut line = format!("'{}'", fleet_bin().display());
+    for a in args {
+        line.push_str(&format!(" '{a}'"));
+    }
     #[cfg(target_os = "macos")]
     let r = Command::new("osascript")
         .args([
@@ -327,12 +335,25 @@ fn main() {
                     "run" => match arg(&args, "account") {
                         Some(a) => {
                             window.set_visible(false);
-                            spawn(&proxy, id, move || open_in_terminal(&a));
+                            spawn(&proxy, id, move || open_in_terminal(&["run", &a]));
                         }
                         None => spawn(
                             &proxy,
                             id,
                             || json!({"ok": false, "error": "missing account"}),
+                        ),
+                    },
+                    "continue" => match (arg(&args, "session"), arg(&args, "home")) {
+                        (Some(sid), Some(h)) => {
+                            window.set_visible(false);
+                            spawn(&proxy, id, move || {
+                                open_in_terminal(&["continue", &sid, "--as", &h])
+                            });
+                        }
+                        _ => spawn(
+                            &proxy,
+                            id,
+                            || json!({"ok": false, "error": "missing session or home"}),
                         ),
                     },
                     _ => match command_for(&cmd, &args) {
@@ -377,6 +398,12 @@ mod tests {
         assert!(command_for("label", &json!({"account": "a", "label": "-x"})).is_err());
         let u = command_for("usage", &json!({"since": "; rm", "by": "x"})).unwrap();
         assert_eq!(u, ["usage", "--json", "--since", "7d", "--by", "account"]);
+    }
+
+    #[test]
+    fn terminal_refuses_odd_names() {
+        assert_eq!(open_in_terminal(&["run", "a'b"])["ok"], false);
+        assert_eq!(open_in_terminal(&["run", "--danger"])["ok"], false);
     }
 
     #[test]

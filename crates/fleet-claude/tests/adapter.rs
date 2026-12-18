@@ -572,7 +572,9 @@ fn continue_session_copies_never_overwrites_and_warns() {
         std::fs::read(t.0.join(".claude/projects/-tmp-proj/s1.jsonl")).unwrap()
     );
     assert_eq!(plan.launch.program, "claude");
-    assert_eq!(plan.launch.args, ["--resume", "s1"]);
+    // The fixture's main thread ran at effort high (and named no claude-* model).
+    assert_eq!(plan.launch.args, ["--resume", "s1", "--effort", "high"]);
+    assert!(plan.warnings[0].contains("--effort high"));
     assert_eq!(
         plan.launch.env,
         vec![(
@@ -581,11 +583,11 @@ fn continue_session_copies_never_overwrites_and_warns() {
         )]
     );
     assert_eq!(plan.launch.cwd, None); // /tmp/proj does not exist in the sandbox
-    assert_eq!(plan.warnings.len(), 3);
-    assert!(plan.warnings[0].contains("prompt cache"));
-    assert!(plan.warnings[1].contains("auto-continue"));
+    assert_eq!(plan.warnings.len(), 4);
+    assert!(plan.warnings[1].contains("prompt cache"));
+    assert!(plan.warnings[2].contains("auto-continue"));
     assert_eq!(
-        plan.warnings[2],
+        plan.warnings[3],
         "The copy in default stays as history; new turns are saved in .claude-work."
     );
     // Second time: nothing is copied and the target is untouched.

@@ -37,7 +37,7 @@ fleet accounts label <account> work  # name an account
 fleet account add personal           # new home + Claude Code's own login; Fleet never sees the token
 
 fleet run work -- --model sonnet     # start claude signed in as "work"
-fleet continue <session> --as personal   # resume a conversation under another account (asks first)
+fleet continue <session> --as personal   # resume a conversation under another account or in another home (asks first)
 
 fleet sessions --waiting             # sessions waiting on you
 fleet usage --since 7d --by account  # or home | project | model | day | session | provider
@@ -53,7 +53,7 @@ Fleet follows the agent's default home on its own and **proposes** others for yo
 
 ### Continuing on another account
 
-`fleet continue` copies the conversation's transcript into a home signed in to the other account (never overwriting) and runs `claude --resume` there. It tells you the cost first: the new account can't reuse the old one's prompt cache, so the first reply re-reads the whole conversation. It only ever runs when you ask. Check your plan's terms before using several accounts.
+`fleet continue` copies the conversation's transcript into a home signed in to the other account (never overwriting) and runs `claude --resume` there, from the conversation's own directory, with the model, effort and permission mode it last used (pass your own after `--` to change them; a mode that skips permission checks is never carried over). `--as` takes an account or a home. The menu bar panel offers the same as **Continue as…** on each session. It tells you the cost first: the new account can't reuse the old one's prompt cache, so the first reply re-reads the whole conversation. It only ever runs when you ask. Check your plan's terms before using several accounts.
 
 ### Use from Claude Code (MCP)
 

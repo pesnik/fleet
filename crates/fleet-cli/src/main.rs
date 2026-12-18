@@ -80,12 +80,15 @@ enum Cmd {
     Continue {
         /// Start of the session id.
         session: String,
-        /// Account to continue as.
+        /// Account to continue as, or a home (folder label or path) to continue in.
         #[arg(long = "as")]
         account: String,
         /// Skip the confirmation.
         #[arg(long)]
         yes: bool,
+        /// Arguments for the agent, replacing the settings carried over from the conversation.
+        #[arg(last = true)]
+        args: Vec<String>,
     },
     /// Sessions.
     Sessions {
@@ -390,7 +393,7 @@ fn account_add(label: &str, home: Option<PathBuf>) -> Result<u8> {
     }
 }
 
-fn continue_as(session: &str, target: &str, yes: bool) -> Result<u8> {
+fn continue_as(session: &str, target: &str, yes: bool, extra: &[String]) -> Result<u8> {
     let store = Store::open_default()?;
     run_sync(&store, LimitMode::Cached, true)?;
     let locs = store.find_sessions(session)?;
@@ -406,28 +409,49 @@ fn continue_as(session: &str, target: &str, yes: bool) -> Result<u8> {
                 .join(", ")
         ),
     };
-    let to_account = store.resolve_account(target)?;
-    if loc.account.as_deref() == Some(to_account.as_str()) {
+    // `--as` names a home (continue there, as whoever is signed in) or an account
+    // (continue in the home where it was most recently used).
+    let (to, to_account) = match store.resolve_home(target) {
+        Ok(h) if h.status == HomeStatus::Followed => {
+            let account = store
+                .current_login(&h.id)?
+                .and_then(|l| l.account)
+                .with_context(|| format!("{} is not signed in to an account", h.label))?;
+            (h, account)
+        }
+        _ => {
+            let account = store.resolve_account(target)?;
+            (home_for_account(&store, &account)?, account)
+        }
+    };
+    if to.id == loc.home_id {
         bail!(
-            "that session already belongs to {}; nothing to continue",
+            "that session is already in {} ({}); resume it there",
+            to.label,
             account_name(&to_account, &labels)
         );
     }
     let from = store
         .home_record(&loc.home_id)?
         .context("the session's home is unknown")?;
-    let to = home_for_account(&store, &to_account)?;
     let reg = registry(&store, &[]);
     let adapter = reg
         .get(&from.agent)
         .cloned()
         .context("no adapter for that session's agent")?;
-    let plan = adapter.continue_session(
+    let mut plan = adapter.continue_session(
         &Host::new(),
         &from.to_home(),
         &to.to_home(),
         &loc.session_id,
     )?;
+    if !extra.is_empty() {
+        // The user's own arguments replace the carried-over settings.
+        plan.launch.args.truncate(2);
+        plan.launch.args.extend(extra.iter().cloned());
+        plan.warnings
+            .retain(|w| !w.starts_with("Keeps the conversation's settings"));
+    }
     println!(
         "Continue {} as {} in {} ({} files copied):",
         &loc.session_id[..loc.session_id.len().min(8)],
@@ -447,6 +471,12 @@ fn continue_as(session: &str, target: &str, yes: bool) -> Result<u8> {
             // Leave nothing behind: remove the copies made for this attempt.
             for f in &plan.copied {
                 std::fs::remove_file(f).ok();
+                // Folders made for the copy go too; remove_dir only removes empty ones.
+                for dir in f.ancestors().skip(1).take(3) {
+                    if std::fs::remove_dir(dir).is_err() {
+                        break;
+                    }
+                }
             }
             println!("Not continuing.");
             return Ok(1);
@@ -602,7 +632,8 @@ fn run(cmd: Cmd) -> Result<u8> {
             session,
             account,
             yes,
-        } => continue_as(&session, &account, yes),
+            args,
+        } => continue_as(&session, &account, yes, &args),
         Cmd::Sessions { all, waiting, json } => {
             let st = Store::open_default()?;
             run_sync(&st, LimitMode::Cached, false)?;
