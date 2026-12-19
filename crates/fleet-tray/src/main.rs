@@ -442,6 +442,12 @@ fn main() {
         .with_always_on_top(true)
         .with_visible(false)
         .with_transparent(clear);
+    // Test mode also takes `FLEET_TRAY_THEME=light|dark`.
+    let builder = match std::env::var("FLEET_TRAY_THEME").as_deref() {
+        Ok("light") => builder.with_theme(Some(tao::window::Theme::Light)),
+        Ok("dark") => builder.with_theme(Some(tao::window::Theme::Dark)),
+        _ => builder,
+    };
     #[cfg(target_os = "macos")]
     let builder = {
         use tao::platform::macos::WindowBuilderExtMacOS;
@@ -723,5 +729,130 @@ mod tests {
         let track = alpha(20, 17);
         assert!(track > 60 && track < 110, "meter, track: {track}");
         assert_eq!(alpha(20, 22), 0, "open under the meter");
+    }
+
+    type Rgba = [f64; 4];
+    type Tokens = std::collections::HashMap<String, String>;
+
+    /// Add the custom properties of the first rule after `marker`.
+    fn read_tokens(css: &str, marker: &str, into: &mut Tokens) {
+        let rule = &css[css.find(marker).expect(marker) + marker.len()..];
+        let mut rule = rule[..rule.find('}').unwrap()].to_string();
+        while let Some(a) = rule.find("/*") {
+            let b = rule[a..].find("*/").unwrap() + a + 2;
+            rule.replace_range(a..b, "");
+        }
+        for d in rule.split(';') {
+            if let Some((k, v)) = d.trim().split_once(':') {
+                into.insert(k.into(), v.into());
+            }
+        }
+    }
+
+    fn color(t: &Tokens, name: &str) -> Rgba {
+        let v = &t[name];
+        if let Some(hex) = v.strip_prefix('#') {
+            let n = u32::from_str_radix(hex, 16).unwrap();
+            let c = |s: u32| f64::from(n >> s & 255);
+            return [c(16), c(8), c(0), 1.0];
+        }
+        if let Some(other) = v.strip_prefix("var(") {
+            return color(t, other.trim_end_matches(')'));
+        }
+        let v = v.strip_prefix("rgb(").unwrap().trim_end_matches(')');
+        let n: Vec<f64> = v.split([' ', '/']).map(|x| x.parse().unwrap()).collect();
+        [n[0], n[1], n[2], n[3]]
+    }
+
+    fn over(top: Rgba, under: Rgba) -> Rgba {
+        let c = |i: usize| top[i] * top[3] + under[i] * (1.0 - top[3]);
+        [c(0), c(1), c(2), 1.0]
+    }
+
+    fn luminance(c: Rgba) -> f64 {
+        let f = |v: f64| match v / 255.0 {
+            v if v <= 0.04045 => v / 12.92,
+            v => ((v + 0.055) / 1.055).powf(2.4),
+        };
+        0.2126 * f(c[0]) + 0.7152 * f(c[1]) + 0.0722 * f(c[2])
+    }
+
+    fn contrast(text: Rgba, on: Rgba) -> f64 {
+        let (a, b) = (luminance(over(text, on)), luminance(on));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    /// Every text colour reads at 4.5:1 or better on everything it sits on, in
+    /// light, dark and Increase Contrast, whatever window is behind the panel.
+    #[test]
+    fn text_is_legible_in_every_environment() {
+        // What macOS 27 materials (Liquid Glass regular and clear, vibrancy)
+        // come out as over a black and over a white window, measured.
+        let behind = [("light", [89.0, 246.0]), ("dark", [26.0, 216.0])];
+        let mut bad = vec![];
+        for (mode, greys) in behind {
+            for more in [false, true] {
+                let mut t = Tokens::new();
+                read_tokens(HTML, ":root{", &mut t);
+                if mode == "dark" {
+                    read_tokens(HTML, "(prefers-color-scheme:dark){:root{", &mut t);
+                }
+                if more {
+                    read_tokens(HTML, "(prefers-contrast:more){:root{", &mut t);
+                }
+                let c = |n: &str| color(&t, n);
+                let tint = |n: &str, part: f64| {
+                    let [r, g, b, _] = c(n);
+                    over([r, g, b, part], c("--card"))
+                };
+                let mut grounds = vec![
+                    ("card".to_string(), c("--card")),
+                    ("accent callout".into(), tint("--accent", 0.12)),
+                    ("ok callout".into(), tint("--ok", 0.14)),
+                    ("note".into(), tint("--warn", 0.14)),
+                ];
+                for g in greys {
+                    let panel = over(c("--surface-glass"), [g, g, g, 1.0]);
+                    grounds.push((format!("panel over {g}"), panel));
+                    if luminance(panel) > luminance(c("--card")) {
+                        bad.push(format!("{mode}: the panel over {g} is lighter than a card"));
+                    }
+                }
+                let mut pairs = vec![
+                    ("--on-accent", "accent-fill".to_string(), c("--accent-fill")),
+                    ("--on-warn", "warn".into(), c("--warn")),
+                    ("--label", "thumb".into(), c("--thumb")),
+                ];
+                for (name, ground) in grounds {
+                    for text in ["--label", "--label-2", "--bad-text"] {
+                        // Red text is for cards and the panel, not callouts.
+                        let callout = name.ends_with("callout") || name == "note";
+                        if text == "--bad-text" && callout {
+                            continue;
+                        }
+                        pairs.push((text, name.clone(), ground));
+                        let control = over(c("--fill"), ground);
+                        pairs.push((text, format!("control on {name}"), control));
+                    }
+                }
+                for (text, name, on) in pairs {
+                    let r = contrast(c(text), on);
+                    if r < 4.5 {
+                        bad.push(format!("{mode}, more={more}: {text} on {name} is {r:.2}"));
+                    }
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+
+    /// Colours live in the token block; the rest of the sheet uses them by name.
+    #[test]
+    fn components_use_tokens_not_colours() {
+        let start = HTML.find("*{box-sizing").unwrap();
+        let css = &HTML[start..HTML.find("</style>").unwrap()];
+        for line in css.lines().filter(|l| !l.contains("shadow")) {
+            assert!(!line.contains("rgb(") && !line.contains(":#"), "{line}");
+        }
     }
 }

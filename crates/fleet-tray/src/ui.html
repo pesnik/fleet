@@ -13,47 +13,47 @@
   --s1:4px;--s2:8px;--s3:12px;--s4:16px;
   /* Radius: concentric. Panel 20, inset 8 → card 12, inset 8 → inner 4; controls are capsules. */
   --r-panel:20px;--r-card:12px;--r-inner:8px;--r-cap:999px;
-  /* Colour: system semantic colours (fallbacks here, Apple's own below). */
-  --label:rgb(0 0 0/.85);--label-2:rgb(0 0 0/.55);--label-3:rgb(0 0 0/.28);
-  --separator:rgb(0 0 0/.1);--fill:rgb(0 0 0/.06);--fill-2:rgb(0 0 0/.1);
-  --surface:#f5f5f7;--card:#fff;--thumb:#fff;
-  --accent:#007aff;--on-accent:#fff;
-  --ok:#34c759;--warn:#ff9500;--bad:#ff3b30;
+  /* Colour, in layers from back to front:
+       surface  the panel. Over a material it is a thick tint of the same
+                colour: web text has no system vibrancy, so the tint is what
+                keeps it legible whatever window is behind.
+       card     content. Opaque, and never darker than the panel in dark mode.
+       fill     controls, on either.
+     Text is label, label-2, bad-text or an on-* colour; label-3 and the plain
+     status colours are for shapes only. A test in main.rs checks every pair. */
+  --surface:#f5f5f7;--surface-glass:rgb(245 245 247/.84);
+  --card:#ffffff;--thumb:#ffffff;
+  --fill:rgb(0 0 0/.06);--fill-2:rgb(0 0 0/.1);--separator:rgb(0 0 0/.1);
+  --label:rgb(0 0 0/.88);--label-2:rgb(0 0 0/.62);--label-3:rgb(0 0 0/.28);
+  --accent:#6b5bff;--accent-fill:#6b5bff;--on-accent:#ffffff;
+  --ok:#34c759;--warn:#ff9500;--bad:#ff3b30;--on-warn:rgb(0 0 0/.85);--bad-text:#b00010;
   --shadow:0 1px 2px rgb(0 0 0/.08),0 0 0 .5px rgb(0 0 0/.06);
   --ease:cubic-bezier(.2,.8,.2,1);
 }
 @media (prefers-color-scheme:dark){:root{
-  --label:rgb(255 255 255/.88);--label-2:rgb(255 255 255/.55);--label-3:rgb(255 255 255/.25);
-  --separator:rgb(255 255 255/.1);--fill:rgb(255 255 255/.07);--fill-2:rgb(255 255 255/.12);
-  --surface:#1e1e20;--card:#2a2a2d;--thumb:rgb(255 255 255/.2);
-  --accent:#0a84ff;--ok:#30d158;--warn:#ff9f0a;--bad:#ff453a;
+  --surface:#1e1e20;--surface-glass:rgb(30 30 32/.88);
+  --card:#363639;--thumb:#636366;
+  --fill:rgb(255 255 255/.07);--fill-2:rgb(255 255 255/.12);--separator:rgb(255 255 255/.1);
+  --label:rgb(255 255 255/.92);--label-2:rgb(255 255 255/.69);--label-3:rgb(255 255 255/.28);
+  --accent:#9285ff;
+  --ok:#30d158;--warn:#ff9f0a;--bad:#ff453a;--bad-text:#ff9d94;
   --shadow:0 1px 2px rgb(0 0 0/.3),0 0 0 .5px rgb(255 255 255/.06);
 }}
-/* On Apple platforms, take the system's own colours: they follow the
-   person's accent colour, dark mode and Increase Contrast. */
-@supports (color:-apple-system-label){:root{
-  --label:-apple-system-label;--label-2:-apple-system-secondary-label;--label-3:-apple-system-tertiary-label;
-  --separator:-apple-system-separator;--accent:-apple-system-control-accent;
-  --ok:-apple-system-green;--warn:-apple-system-orange;--bad:-apple-system-red;
-}}
-/* Fleet's own accent (the default; Settings can switch to the system's). */
-html[data-accent=fleet]{--accent:#6B5BFF}
-@media (prefers-color-scheme:dark){html[data-accent=fleet]{--accent:#9285FF}}
-/* Over a material (Liquid Glass, vibrancy, Mica) the page is clear and cards
-   are a light veil, never a second pane of glass. */
-html[data-material]:not([data-material=none]){
-  --surface:transparent;--card:rgb(255 255 255/.55);--thumb:rgb(255 255 255/.9);
-}
-@media (prefers-color-scheme:dark){html[data-material]:not([data-material=none]){
-  --card:rgb(255 255 255/.07);--thumb:rgb(255 255 255/.18);
-}}
-@media (prefers-contrast:more){:root,html[data-material]{
-  --separator:var(--label-3);--card:var(--surface);
+/* Increase Contrast: no translucency, stronger text, real borders. */
+@media (prefers-contrast:more){:root{
+  --surface-glass:var(--surface);--separator:var(--label-3);--label-2:var(--label);
   --shadow:0 0 0 1px var(--label-3);
 }}
+/* Settings can use the person's own accent colour instead of Fleet's. */
+@supports (color:-apple-system-control-accent){html[data-accent=system]{
+  --accent:-apple-system-control-accent;--accent-fill:-apple-system-control-accent;
+}}
+/* Over a material (Liquid Glass, vibrancy, Mica). */
+html[data-material]:not([data-material=none]) body{background:var(--surface-glass)}
 
 *{box-sizing:border-box}
-html,body{margin:0;height:100%;background:var(--surface);color:var(--label);
+html,body{margin:0;height:100%}
+body{background:var(--surface);color:var(--label);
   font:13px/1.3 var(--font);-webkit-font-smoothing:antialiased;
   -webkit-user-select:none;user-select:none;overflow:hidden;cursor:default}
 #app{display:flex;flex-direction:column;height:100%}
@@ -71,23 +71,23 @@ button{font:500 12px/16px var(--font);color:var(--label);background:var(--fill);
   padding:4px 11px;cursor:default;transition:background .16s var(--ease),transform .16s var(--ease);white-space:nowrap}
 button:hover{background:var(--fill-2)}
 button:active{transform:scale(.97)}
-button.pri{background:var(--accent);color:var(--on-accent)}
+button.pri{background:var(--accent-fill);color:var(--on-accent)}
 button.pri:hover{filter:brightness(1.08)}
 button.small{font-size:11px;padding:2px 9px}
 button.ghost{background:none;color:var(--label-2);padding:3px 8px}
 button.ghost:hover{background:var(--fill);color:var(--label)}
 button.icon{width:26px;height:26px;padding:0;display:inline-grid;place-items:center}
-button.icon.on{background:var(--fill-2);color:var(--accent)}
+button.icon.on{background:var(--accent-fill);color:var(--on-accent)}
 button:disabled{opacity:.45}
 :focus{outline:none}
-:focus-visible{outline:3px solid color-mix(in srgb,var(--accent) 50%,transparent);outline-offset:1px}
+:focus-visible{outline:3px solid var(--accent);outline-offset:1px}
 
 /* Tabs: a segmented control with a raised thumb. */
 nav{display:flex;margin:0 12px 10px;padding:2px;background:var(--fill);border-radius:var(--r-cap)}
 nav button{flex:1;background:none;padding:4px 6px;color:var(--label-2);font-weight:550}
 nav button:hover{background:none;color:var(--label)}
 nav button.on{background:var(--thumb);color:var(--label);box-shadow:var(--shadow)}
-.badge{display:inline-block;min-width:15px;padding:0 4px;margin-left:4px;border-radius:var(--r-cap);background:var(--warn);color:#fff;font:600 10px/15px var(--font-num);text-align:center}
+.badge{display:inline-block;min-width:15px;padding:0 4px;margin-left:4px;border-radius:var(--r-cap);background:var(--warn);color:var(--on-warn);font:600 10px/15px var(--font-num);text-align:center}
 
 main{flex:1;overflow:auto;padding:0 8px 12px}
 main::-webkit-scrollbar{width:8px}main::-webkit-scrollbar-thumb{background:var(--fill-2);border-radius:var(--r-cap);border:2px solid transparent;background-clip:padding-box}
@@ -107,13 +107,13 @@ main::-webkit-scrollbar{width:8px}main::-webkit-scrollbar-thumb{background:var(-
 .bar i{display:block;height:100%;border-radius:var(--r-cap);transition:width .4s var(--ease)}
 .lim .p{text-align:right;font:600 13px/16px var(--font-num);font-variant-numeric:tabular-nums}
 .lim .r{grid-column:2/4;font-size:10.5px;color:var(--label-2);margin-top:1px}
-.stale{opacity:.5}
+.stale .bar{opacity:.5}.stale .p{color:var(--label-2)}
 .edit{border:none;box-shadow:0 0 0 2px var(--accent);border-radius:var(--r-inner);padding:3px 7px;font:inherit;background:var(--card);color:var(--label);width:160px}
 
 /* Callouts: tinted by meaning. */
 .banner{background:color-mix(in srgb,var(--accent) 12%,var(--card));border-radius:var(--r-card);padding:10px 12px;margin-bottom:var(--s2);display:flex;gap:10px;align-items:center}
 .banner.ok{background:color-mix(in srgb,var(--ok) 14%,var(--card))}
-.note{padding:7px 10px;margin-bottom:var(--s2);border-radius:var(--r-inner);background:color-mix(in srgb,var(--warn) 14%,transparent);font-size:11px;line-height:14px}
+.note{padding:7px 10px;margin-bottom:var(--s2);border-radius:var(--r-inner);background:color-mix(in srgb,var(--warn) 14%,var(--card));font-size:11px;line-height:14px}
 .card .note{margin:8px 0 0}
 .empty{color:var(--label-2);text-align:center;padding:36px 10px}
 
@@ -143,7 +143,7 @@ svg text{fill:var(--label-2);font-size:9px}
 .sess select.cont{display:none}.sess:hover select.cont,.sess select.cont:focus,.sess select.cont.show{display:block}
 select.pol{font:inherit;font-size:11px;color:var(--label-2);background:none;border:none;padding:0}
 select.cont{margin-top:6px;font:500 11px/16px var(--font);color:var(--label);background:var(--fill);border:none;border-radius:var(--r-cap);padding:3px 8px;max-width:100%}
-.err{color:var(--bad);font-size:12px;padding:6px 6px}
+.err{color:var(--bad-text);font-size:12px;padding:6px 6px}
 .spin{display:inline-block;width:11px;height:11px;border:1.6px solid var(--label-3);border-top-color:var(--label-2);border-radius:50%;animation:s .8s linear infinite;vertical-align:-2px}
 @keyframes s{to{transform:rotate(360deg)}}
 footer{display:flex;align-items:center;gap:var(--s2);padding:6px 10px 8px 16px;font-size:11px;color:var(--label-2)}
@@ -156,8 +156,8 @@ footer{display:flex;align-items:center;gap:var(--s2);padding:6px 10px 8px 16px;f
 .set .t span{display:block;font-size:11px;line-height:14px;color:var(--label-2);margin-top:1px}
 .set .t span.path{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .switch{-webkit-appearance:none;appearance:none;margin:0;flex:none;width:32px;height:19px;border-radius:var(--r-cap);background:var(--fill-2);position:relative;transition:background .2s var(--ease)}
-.switch:checked{background:var(--accent)}
-.switch:before{content:"";position:absolute;top:2px;left:2px;width:15px;height:15px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgb(0 0 0/.3);transition:transform .2s var(--ease)}
+.switch:checked{background:var(--accent-fill)}
+.switch:before{content:"";position:absolute;top:2px;left:2px;width:15px;height:15px;border-radius:50%;background:var(--on-accent);box-shadow:0 1px 2px rgb(0 0 0/.3);transition:transform .2s var(--ease)}
 .switch:checked:before{transform:translateX(13px)}
 .switch:disabled{opacity:.4}
 .pop{position:relative;display:inline-flex;flex:none}
@@ -424,7 +424,7 @@ function vSessions(){
   const mine=S.sessions.filter(s=>shows(s.agent));let list=[...mine].sort((a,b)=>rank(b)-rank(a)||Date.parse(b.status_updated_at||0)-Date.parse(a.status_updated_at||0));
   const w=list.filter(s=>s.status==='waiting').length,lim=list.filter(s=>s.status==='limited').length;
   if(S.sview==='waiting')list=list.filter(s=>s.status==='waiting'||s.status==='limited');
-  let h=agentFilter()+`<div class="row" style="margin-bottom:6px"><div class="small mut" style="flex:1">${mine.length} running · ${w} waiting${lim?` · <span style="color:var(--bad)">${lim} at a limit</span>`:''}</div>${viewSeg()}</div>`;
+  let h=agentFilter()+`<div class="row" style="margin-bottom:6px"><div class="small mut" style="flex:1">${mine.length} running · ${w} waiting${lim?` · <span style="color:var(--bad-text)">${lim} at a limit</span>`:''}</div>${viewSeg()}</div>`;
   if(!list.length)return h+`<div class="empty">No ${S.sview==='waiting'?'waiting ':'running '}sessions.</div>`;
   h+=`<div class="card" style="padding:2px 10px">`;
   for(const s of list){
@@ -472,7 +472,7 @@ function homeActions(x,cur){
     (perProvider(x.agent)?'':`<button class="ghost small" data-act="history" data-h="${id}">${S.hist[x.id]?'Hide history':'History'}</button>`)+
     `<button class="ghost small" data-act="reveal" data-h="${id}">Show in Finder</button>`+
     `<span style="flex:1"></span>`+
-    (sure?`<span class="small mut">Stop reading this folder?</span><button class="ghost small" data-act="nocancel">Cancel</button><button class="small" style="color:var(--bad)" data-act="unfollow" data-h="${id}">Unfollow</button>`
+    (sure?`<span class="small mut">Stop reading this folder?</span><button class="ghost small" data-act="nocancel">Cancel</button><button class="small" style="color:var(--bad-text)" data-act="unfollow" data-h="${id}">Unfollow</button>`
          :`<button class="ghost small" data-act="askunfollow" data-h="${id}">Unfollow</button>`)+`</div>`;
   const hist=S.hist[x.id];
   if(hist){

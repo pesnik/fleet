@@ -16,14 +16,14 @@ explains them; when the two disagree, the code wins and this page is wrong.
 1. **Native first.** Use the platform's material, font and controls. The one
    brand colour, Fleet violet, is the accent (buttons, switches, the selected
    tab); people who want their system accent pick it in Settings.
-2. **Content on glass, never glass on glass.** The panel is the only glass
-   surface. Everything on it sits on cards: a light veil that keeps text legible
-   when the person sets Liquid Glass to Clear.
+2. **Glass is the frame, not the page.** The panel is the only glass surface,
+   under a thick tint. Content sits on opaque cards. Text must read the same
+   whatever window happens to be behind the panel.
 3. **Colour means something.** Green, orange and red say how much room an
    account has (under 80%, 80–99%, at the limit). The accent colour marks what
    you can act on. Nothing is coloured for decoration.
 4. **Honest numbers.** A reading that might be out of date looks out of date:
-   faded, with `≥` and its age. Fleet never shows an old number as if it were live.
+   a faded meter, a quieter number with `≥`, and its age. Fleet never shows an old number as if it were live.
 5. **Calm.** No motion without a cause; everything respects Reduce Motion,
    Reduce Transparency and Increase Contrast.
 
@@ -95,20 +95,34 @@ between them.
 
 ### Colour
 
-All colours are semantic. On Apple platforms they map to the system's own
-(`-apple-system-label`, `-apple-system-control-accent`, `-apple-system-green`,
-and so on), which follow the accent colour, dark mode and Increase Contrast.
-Elsewhere they fall back to the same values in sRGB.
+Colours are named for their job, in layers from back to front. Components use
+the names only; the values are in the token block, once for light and once for
+dark.
 
-| Token | Meaning |
-|---|---|
-| `--label`, `--label-2`, `--label-3` | primary, secondary, tertiary text |
-| `--separator` | hairlines between rows |
-| `--fill`, `--fill-2` | control backgrounds, meter tracks |
-| `--surface` | the panel background; clear over a material |
-| `--card`, `--thumb` | cards; the selected segment |
-| `--accent`, `--on-accent` | Fleet violet, or the system accent (Settings); text on it |
-| `--ok`, `--warn`, `--bad` | room left: under 80%, 80–99%, at the limit |
+| Layer | Token | Meaning |
+|---|---|---|
+| Panel | `--surface` | the panel background, where there is no material |
+| | `--surface-glass` | the same colour as a thick tint over a material |
+| Content | `--card` | cards: opaque, and never darker than the panel in dark mode |
+| | `--thumb` | the selected segment |
+| Controls | `--fill`, `--fill-2` | buttons, chips, meter tracks; hover |
+| | `--accent-fill`, `--on-accent` | prominent buttons and switches; text on them |
+| Text | `--label`, `--label-2` | primary, secondary |
+| | `--bad-text` | errors and destructive actions, on cards and the panel |
+| | `--on-warn` | text on an orange badge |
+| Shapes only | `--accent` | chart bars, focus ring, callout tint |
+| | `--ok`, `--warn`, `--bad` | room left: under 80%, 80–99%, at the limit |
+| | `--label-3`, `--separator` | idle dots; hairlines |
+
+"System" in Settings replaces both accents with the person's own
+(`-apple-system-control-accent`). Its contrast is then the system's.
+
+**The rule:** every text colour has at least 4.5:1 on everything it sits on (the
+minimum in Apple's guidelines and WCAG AA), in light, dark and Increase
+Contrast, over the darkest and the brightest window. The test
+`text_is_legible_in_every_environment` computes it from the tokens, so a colour
+that breaks it fails CI. `components_use_tokens_not_colours` keeps stray colours
+out of the components.
 
 ### Materials
 
@@ -117,13 +131,19 @@ and tells the page which one it got (`html[data-material]`):
 
 | Platform | Material | Page |
 |---|---|---|
-| macOS 26+ | Liquid Glass (`NSGlassEffectView`, Regular), radius 20 | clear; cards are a veil |
-| macOS 10.14–15 | Vibrancy (`NSVisualEffectView`, Popover) | clear |
-| Windows 11 | Mica, else Acrylic | clear |
+| macOS 26+ | Liquid Glass (`NSGlassEffectView`, Regular), radius 20 | `--surface-glass` |
+| macOS 10.14–15 | Vibrancy (`NSVisualEffectView`, Popover) | `--surface-glass` |
+| Windows 11 | Mica, else Acrylic | `--surface-glass` |
 | Linux, older Windows | none | paints `--surface` |
 
 Liquid Glass follows the person's Clear / Tinted setting (macOS 27) and Reduce
-Transparency by itself; the page needs no code for either.
+Transparency by itself.
+
+**Why the tint.** A material takes on the brightness of what is behind it. In
+dark mode over a white window, macOS 27 renders it as a mid-grey: 158 of 255 for
+regular glass, 216 for clear, 145 for a popover. Native labels adapt to that
+(vibrancy). Text in a web view doesn't, so the panel brings its own tint of
+`--surface`, thick enough for the rule above.
 
 ## Components
 
@@ -147,10 +167,16 @@ Transparency by itself; the page needs no code for either.
 
 ## Accessibility
 
-- Text uses the system label colours, which Apple tunes for its materials.
-  Increase Contrast swaps the veil for an opaque card and hairlines for 1 px
+- Text contrast is at least 4.5:1, checked by a test (see Colour). Increase
+  Contrast makes the panel opaque, secondary text primary, and hairlines 1 px
   borders.
 - Every icon-only button has a `title` and an `aria-label`.
 - Focus is shown with a 3 px accent ring on keyboard focus only.
 - Reduce Motion turns transitions off.
 - Status is never colour alone: meters carry the number, sessions carry a word.
+
+## Checking a change
+
+`FLEET_TRAY_OPEN=accounts FLEET_TRAY_THEME=light fleet-tray` opens the panel on
+a tab, in one appearance, and keeps it open. Look at light and dark, each over a
+white and a black window.
