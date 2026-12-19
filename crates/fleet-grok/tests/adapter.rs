@@ -111,16 +111,17 @@ fn reads_turn_usage_once_per_change() {
 }
 
 #[test]
-fn knows_no_login_or_limits_and_never_runs_grok() {
+fn file_reads_never_run_grok_and_credentials_stay_closed() {
     let t = T::new();
     let g = t.adapter();
     let h = g.discover(&t.host()).unwrap().remove(0);
-    assert!(g.login(&t.host(), &h, LimitMode::Probe).unwrap().is_none());
+    // Cached reads: nothing to say, and no command run.
+    assert!(!g.login_on_disk());
+    assert!(g.login(&t.host(), &h, LimitMode::Cached).unwrap().is_none());
     assert!(g
         .limits(&t.host(), &h, LimitMode::Cached)
         .unwrap()
         .is_empty());
-    assert!(g.limits(&t.host(), &h, LimitMode::Probe).is_err());
     // The host refuses credential files even if an adapter asked.
     assert!(t
         .host()

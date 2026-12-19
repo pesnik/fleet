@@ -130,10 +130,11 @@ fn run_fleet(argv: &[String]) -> Value {
 /// Open a terminal running `fleet <args>`, for commands that need one: `run`,
 /// and `continue`, which shows its plan and asks before it starts.
 fn open_in_terminal(args: &[&str]) -> Value {
-    // Values come from the panel: no flags (only the fixed `--as`), no control
+    // Values come from the panel: no flags (only the fixed ones), no control
     // characters; each is single-quoted for the shell, so paths with spaces work.
     let safe = |a: &str| {
         a == "--as"
+            || a == "--agent"
             || a == "--fresh"
             || (!a.is_empty() && !a.starts_with('-') && !a.chars().any(char::is_control))
     };
@@ -594,6 +595,19 @@ fn main() {
                             &proxy,
                             id,
                             || json!({"ok": false, "error": "missing account"}),
+                        ),
+                    },
+                    "addaccount" => match (arg(&args, "label"), arg(&args, "agent")) {
+                        (Some(l), Some(a)) => {
+                            window.set_visible(false);
+                            spawn(&proxy, id, move || {
+                                open_in_terminal(&["account", "add", &l, "--agent", &a])
+                            });
+                        }
+                        _ => spawn(
+                            &proxy,
+                            id,
+                            || json!({"ok": false, "error": "name the account first"}),
                         ),
                     },
                     "openhome" | "login" => match arg(&args, "home") {

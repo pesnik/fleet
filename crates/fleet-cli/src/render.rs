@@ -152,7 +152,7 @@ pub fn status(data: &StatusData, show_email: bool, now: DateTime<Utc>) -> String
     if !data.login_unknown.is_empty() {
         writeln!(
             o,
-            "Account not readable yet: {} (sessions and usage are shown)",
+            "Account not read yet: {} (fleet status --refresh asks the agent)",
             labels_of(&data.login_unknown)
         )
         .ok();
@@ -464,9 +464,32 @@ pub fn sync_summary(r: &SyncReport, labels: &BTreeMap<String, String>) -> String
 pub fn picks(list: &[fleet_core::pick::Pick]) -> String {
     use fleet_core::pick::Verdict;
     let mut o = String::new();
-    match list.iter().find(|p| p.verdict == Verdict::Use) {
-        Some(p) => {
-            writeln!(o, "Use {} ({}): {}", p.name, p.homes.join(", "), p.reason).ok();
+    // One recommendation per agent: their accounts can't stand in for each other.
+    let agents: std::collections::BTreeSet<&str> =
+        list.iter().filter_map(|p| p.agent.as_deref()).collect();
+    let several = agents.len() > 1;
+    let of = |p: &fleet_core::pick::Pick| match (&p.agent, several) {
+        (Some(a), true) => format!(" [{a}]"),
+        _ => String::new(),
+    };
+    let best: Vec<_> = agents
+        .iter()
+        .filter_map(|a| {
+            list.iter()
+                .find(|p| p.verdict == Verdict::Use && p.agent.as_deref() == Some(a))
+        })
+        .collect();
+    for p in &best {
+        {
+            writeln!(
+                o,
+                "Use {}{} ({}): {}",
+                p.name,
+                of(p),
+                p.homes.join(", "),
+                p.reason
+            )
+            .ok();
             writeln!(
                 o,
                 "  fleet run {}   or   fleet continue <session> --as {}",
@@ -474,9 +497,9 @@ pub fn picks(list: &[fleet_core::pick::Pick]) -> String {
             )
             .ok();
         }
-        None => {
-            writeln!(o, "No account is free to use right now.").ok();
-        }
+    }
+    if best.is_empty() {
+        writeln!(o, "No account is free to use right now.").ok();
     }
     writeln!(o).ok();
     for p in list {
@@ -489,7 +512,7 @@ pub fn picks(list: &[fleet_core::pick::Pick]) -> String {
             Verdict::NotSignedIn => "not signed in",
             Verdict::Never => "never",
         };
-        writeln!(o, "  {v:<13} {:<26} {}", p.name, p.reason).ok();
+        writeln!(o, "  {v:<13} {:<26} {}{}", p.name, p.reason, of(p)).ok();
     }
     o
 }
@@ -506,6 +529,7 @@ mod tests {
             label: Some("work".into()),
             name: "work".into(),
             vendor: "anthropic".into(),
+            agent: None,
             plan: Some("max".into()),
             org_name: Some("a.b@example.com's Organization".into()),
             email: Some("a.b@example.com".into()),
@@ -589,7 +613,7 @@ mod tests {
         assert!(!plain.contains("example.com"), "{plain}");
         assert!(plain.contains("signed in at: default"));
         assert!(plain.contains("Not signed in: old"));
-        assert!(plain.contains("Account not readable yet: grok"));
+        assert!(plain.contains("Account not read yet: grok"));
         assert!(plain.contains("2 homes found but not followed: run fleet homes"));
         assert!(status(&data, true, Utc::now()).contains("a.b@example.com"));
     }

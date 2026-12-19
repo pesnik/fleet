@@ -17,7 +17,7 @@ Add `--json` to any read command; parse that instead of the text output.
 | Need | Command |
 |---|---|
 | Accounts, limits, where each is signed in | `fleet status --json` (`--refresh` re-reads limits that are old or unknown) |
-| Which account to use next, and why | `fleet pick --json`: the first entry with `"verdict": "use"`; its `homes` are what `--as` takes |
+| Which account to use next, and why | `fleet pick --agent claude --json`: the first entry with `"verdict": "use"`; its `homes` are what `--as` takes |
 | Sessions running, waiting on a person, or stopped by a limit | `fleet sessions --json` (`--waiting`, `--limited`) |
 | Recent conversations with titles, to find an id | `fleet sessions --recent --json` |
 | Token usage | `fleet usage --since 7d --by account\|project\|model\|day --json` |

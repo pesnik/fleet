@@ -4,7 +4,7 @@
 
 A local-first, open-source hub for coding-agent usage. It shows each of your **accounts'** usage limits, the sessions running on your machine and the tokens they use, and exposes them through a CLI, a localhost API and an MCP server, so status bars, dashboards and agents can ask "which account has room left?".
 
-Supported agents: **Claude Code** (everything below) and **Grok Build** (its homes, running sessions and token usage; the signed-in account and plan limit come later, see `crates/fleet-grok`). The kernel is agent-agnostic, and other agents plug in as adapters. Design and research: [docs/RESEARCH.md](docs/RESEARCH.md). Look and feel: [docs/design.md](docs/design.md).
+Supported agents: **Claude Code** (everything below) and **Grok Build** (its homes, running sessions, token usage, account and monthly limit). The kernel is agent-agnostic, and other agents plug in as adapters. Design and research: [docs/RESEARCH.md](docs/RESEARCH.md). Look and feel: [docs/design.md](docs/design.md).
 
 > Not affiliated with or endorsed by Anthropic. Fleet never reads, stores or forwards login credentials, never proxies model traffic, and never switches accounts on its own.
 
@@ -49,6 +49,7 @@ fleet homes history <home>
 fleet accounts                       # accounts, with labels
 fleet accounts label <account> work  # name an account
 fleet account add personal           # new home + Claude Code's own login; Fleet never sees the token
+fleet account add work --agent grok  # the same for Grok Build
 
 fleet run work -- --model sonnet     # start claude signed in as "work"
 fleet pick                           # which account to use next, and why (never switches by itself)
@@ -87,7 +88,7 @@ Agents use Fleet through its CLI, which costs no context until they need it. Rea
 - **Claude Code plugin.** It bundles the skill and two hooks, both silent unless there is something to say. **SessionStart** adds one line of context when the session's account is at 80% or more of a limit, or a large resumed conversation's cache has gone cold, and names the account with room. **StopFailure** sends a desktop notification when a turn stops at a usage limit, with the command that moves the work. `fleet setup` installs it from a copy matching your `fleet`; to install from GitHub instead, run `/plugin marketplace add pesnik/fleet`, then `/plugin install fleet@fleet`.
 - **AGENTS.md / CLAUDE.md.** For a manager agent that runs workers, `fleet setup --print agents-md` prints a short block to paste: pick an account, move a stopped worker, follow `fleet watch`.
 - **Orchestrators.** These commands give orchestrators what they need:
-  - `fleet pick --json` says which account has room.
+  - `fleet pick --agent claude --json` says which account has room.
   - `fleet run <home> --plan` and `fleet continue <session> --as <home> --fresh --plan` prepare a start without running it. They print `argv`, `env`, `cwd` and a `shell` line, so the orchestrator can start the agent in its own pane.
   - `fleet watch --json` streams events: a session that stopped at a limit or is waiting, a login change, an account crossing 80% or 100%.
 - **MCP**, for clients without a shell: `claude mcp add fleet -- fleet mcp`. It offers 5 small read-only tools.
@@ -105,7 +106,7 @@ sync ──► append-only event log + login timelines (SQLite) ──► projec
 
 - `crates/fleet-core`: domain model, adapter trait, Host, store, sync. Knows nothing about any specific agent.
 - `crates/fleet-claude`: the Claude Code adapter.
-- `crates/fleet-grok`: the Grok Build adapter. It reads files only (`~/.grok`, or `GROK_HOME`; more homes with `FLEET_GROK_DIRS`) and runs nothing: Grok's `whoami` and `usage` commands, run without a terminal, were taken as a prompt.
+- `crates/fleet-grok`: the Grok Build adapter. It reads `~/.grok` (or `GROK_HOME`; more homes with `FLEET_GROK_DIRS`), and on refresh asks `grok whoami` and `grok usage --json`, always in a pseudo-terminal: without one, Grok takes them as a prompt.
 - `crates/fleet-cli`: the `fleet` binary.
 - `crates/fleet-tray`: the menu bar app.
 - `plugins/fleet`: the Claude Code plugin (skill and hooks); `.claude-plugin/marketplace.json` makes this repository its marketplace.

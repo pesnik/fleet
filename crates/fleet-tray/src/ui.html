@@ -184,7 +184,7 @@ footer{display:flex;align-items:center;gap:var(--s2);padding:6px 10px 8px 16px;f
   <footer><span id="foot"></span><span class="sp"></span><button class="ghost small" id="quit">Quit Fleet</button></footer>
 </div>
 <script>
-const S={tab:'accounts',pick:null,hist:{},confirm:null,status:null,sessions:null,recent:null,sview:'running',homes:null,usage:{},range:'7d',busy:{},err:{},edit:null};
+const S={tab:'accounts',pick:null,hist:{},confirm:null,status:null,sessions:null,recent:null,sview:'running',homes:null,usage:{},range:'7d',busy:{},err:{},edit:null,add:null,agent:null};
 let seq=0;const pend={};
 function call(cmd,args={}){return new Promise(res=>{const id=++seq;pend[id]=res;window.ipc.postMessage(JSON.stringify({id,cmd,args}))})}
 window.fleet={recv(id,r){const f=pend[id];delete pend[id];f&&f(r)},
@@ -224,7 +224,7 @@ function dur(sec){sec=Math.max(0,Math.round(sec));if(sec<60)return sec+'s';if(se
 const ago=t=>t?dur((Date.now()-Date.parse(t))/1000)+' ago':'';
 function num(n){n=n||0;if(n>=1e9)return(n/1e9).toFixed(1)+'B';if(n>=1e6)return(n/1e6).toFixed(1)+'M';if(n>=1e3)return(n/1e3).toFixed(1)+'k';return String(n)}
 const col=p=>p>=100?'var(--bad)':p>=80?'var(--warn)':'var(--ok)';
-const KIND={five_hour:'5-hour',seven_day:'Week',seven_day_opus:'Week · Opus',seven_day_sonnet:'Week · Sonnet'};
+const KIND={five_hour:'5-hour',seven_day:'Week',monthly:'Month',weekly:'Week',daily:'Day',seven_day_opus:'Week · Opus',seven_day_sonnet:'Week · Sonnet'};
 const kname=l=>(KIND[l.native_kind]||l.native_kind)+(l.scope?' · '+l.scope:'');
 const fresh=l=>!l.reset_passed&&l.percent!=null;
 // Seconds since a reading was taken; older than LIVE it is shown as a floor (≥).
@@ -232,6 +232,18 @@ const LIVE=300;
 const ageOf=l=>(l.age_secs||0)+(S.statusAt?(Date.now()-S.statusAt)/1000:0);
 const peak=a=>Math.max(-1,...(a.limits||[]).filter(fresh).map(l=>l.percent));
 const aname=a=>a.label||a.name;
+// Agents: named on cards and rows only when more than one is in use.
+const agentName=id=>S.status?.agents?.[id]||id||'agent';
+const agentsInUse=()=>new Set((S.homes||[]).filter(h=>h.status==='followed').map(h=>h.agent));
+const agentChip=id=>id&&agentsInUse().size>1?`<span class="chip">${esc(agentName(id))}</span>`:'';
+// The filter above Accounts, Sessions and Homes; no choice means all agents.
+const shows=id=>!S.agent||!agentsInUse().has(S.agent)||id===S.agent;
+function agentFilter(){
+  const ids=[...agentsInUse()].sort();if(ids.length<2)return '';
+  const on=ids.includes(S.agent)?S.agent:'';
+  return `<div class="seg" style="margin-bottom:8px">${[['','All'],...ids.map(i=>[i,agentName(i)])].map(([k,l])=>`<button data-agent="${esc(k)}" class="${on===k?'on':''}">${esc(l)}</button>`).join('')}</div>`;
+}
+const agentText=id=>id&&agentsInUse().size>1?esc(agentName(id))+' · ':'';
 function accountName(key){const a=(S.status?.accounts||[]).find(a=>a.account===key);return a?aname(a):null}
 
 async function load(kind,force){
@@ -272,7 +284,7 @@ function accountCard(a){
     (editing?`<input class="edit" id="ed" value="${esc(a.label||'')}" placeholder="name this account">`:`<div class="name" title="${esc(a.name)}">${esc(aname(a))}</div>`)+
     `<span style="flex:1"></span>`+
     (editing?`<button class="ghost" data-act="savelabel" data-a="${esc(a.account)}">Save</button>`:`<button class="ghost" data-act="label" data-a="${esc(a.account)}" title="Rename" aria-label="Rename">${I.pencil}</button>`)+
-    (a.homes_now.length?`<button data-act="run" data-a="${esc(a.account)}" title="Open Claude Code signed in as this account">Open</button>`:'')+
+    (a.homes_now.length?`<button data-act="run" data-a="${esc(a.account)}" title="Open ${esc(agentName(a.agent))} signed in as this account">Open</button>`:'')+
     `</div><div class="row" style="margin-top:4px;flex-wrap:wrap;gap:5px">`+
     (a.plan?`<span class="chip">${esc(a.plan)}</span>`:'')+
     (a.org_name&&!a.org_name.includes('@')?`<span class="chip">${esc(a.org_name)}</span>`:'')+
@@ -289,20 +301,46 @@ function accountCard(a){
   return h+`</div>`;
 }
 
+function addAccount(){
+  const f=S.add;
+  if(!f)return `<div class="row" style="justify-content:center;margin:2px 0 8px"><button data-act="addopen">Add account…</button></div>`;
+  const ids=Object.entries(S.status?.agents||{});
+  return `<div class="card"><div class="row"><div class="name">Add account</div><span style="flex:1"></span>${ids.length>1?`<div class="seg">${ids.map(([id,n])=>`<button data-addagent="${esc(id)}" class="${f.agent===id?'on':''}">${esc(n)}</button>`).join('')}</div>`:''}</div>`+
+    `<div class="row" style="margin-top:8px"><input class="edit" id="addname" value="${esc(f.label)}" placeholder="name it, e.g. work" style="flex:1"><button data-act="addcancel">Cancel</button><button class="pri" data-act="addgo">Sign in…</button></div>`+
+    `<div class="small mut" style="margin-top:6px">Opens ${esc(agentName(f.agent))}’s own login in Terminal, in a new folder. Fleet never sees your password.</div></div>`;
+}
+async function addGo(){
+  const f=S.add;if(!f?.label.trim())return;
+  const r=await call('addaccount',{label:f.label.trim(),agent:f.agent});
+  if(r.ok)S.add=null;else S.err.probe=r.error;render();
+}
+
 function vAccounts(){
   const st=S.status;if(!st)return S.err.status?`<div class="err">${esc(S.err.status)}</div>`:`<div class="empty"><span class="spin"></span></div>`;
-  let h='';
-  if(st.proposed_homes>0)h+=`<div class="banner"><div style="flex:1"><b>${st.proposed_homes} more folders found</b><div class="small mut">Fleet only reads folders you confirm. Follow them to see every account.</div></div><button class="pri" data-act="adoptall">Follow all</button></div>`;
+  let h=agentFilter();
+  const prop=S.homes?S.homes.filter(x=>x.status==='proposed'&&shows(x.agent)).length:st.proposed_homes;
+  if(prop>0)h+=`<div class="banner"><div style="flex:1"><b>${prop} more folders found</b><div class="small mut">Fleet only reads folders you confirm. Follow them to see every account.</div></div><button class="pri" data-act="adoptall">Follow all</button></div>`;
   if(S.err.probe)h+=`<div class="err">${esc(S.err.probe)}</div>`;
-  const best=(S.pick||[]).find(p=>p.verdict==='use');
-  if(best)h+=`<div class="banner ok"><div style="flex:1;min-width:0"><div class="small mut">Use next</div><b>${esc(accountName(best.account)||best.name)}</b> <span class="small mut">in ${esc(best.homes.join(', '))}</span><div class="small mut">${esc(best.reason)}</div></div><button data-act="run" data-a="${esc(best.account)}">Open</button></div>`;
-  else if(S.pick)h+=`<div class="banner"><div class="small">No account is free right now.</div></div>`;
-  for(const m of st.mixed_homes||[])h+=`<div class="note"><b>${esc(m.home.label)}</b> is signed in as ${esc(m.signed_in_as||'nobody')}, but its running sessions use ${esc(m.sessions_on.map(([a,n])=>n+' on '+a).join(', '))}.</div>`;
-  const all=[...(st.accounts||[])].sort((a,b)=>(b.homes_now.length>0)-(a.homes_now.length>0)||peak(b)-peak(a));
+  // One "use next" per agent: a Grok account can't take over a Claude conversation.
+  const byAgent={};for(const p of S.pick||[])if(p.verdict!=='not_signed_in')(byAgent[p.agent]??=[]).push(p);
+  const groups=Object.keys(byAgent);
+  for(const g of groups){const best=byAgent[g].find(p=>p.verdict==='use');
+   if(!shows(g))continue;
+   if(groups.length>1&&byAgent[g].length<2)continue; // nothing to choose between
+   if(best)h+=`<div class="banner ok"><div style="flex:1;min-width:0"><div class="small mut">Use next${groups.length>1?' · '+esc(agentName(g)):''}</div><b>${esc(accountName(best.account)||best.name)}</b> <span class="small mut">in ${esc(best.homes.join(', '))}</span><div class="small mut">${esc(best.reason)}</div></div><button data-act="run" data-a="${esc(best.account)}">Open</button></div>`;
+   else h+=`<div class="banner"><div class="small">No ${groups.length>1?esc(agentName(g))+' ':''}account is free right now.</div></div>`;
+  }
+  for(const m of st.mixed_homes||[])if(shows((S.homes||[]).find(x=>x.id===m.home.id)?.agent))h+=`<div class="note"><b>${esc(m.home.label)}</b> is signed in as ${esc(m.signed_in_as||'nobody')}, but its running sessions use ${esc(m.sessions_on.map(([a,n])=>n+' on '+a).join(', '))}.</div>`;
+  const all=(st.accounts||[]).filter(a=>shows(a.agent)).sort((a,b)=>(b.homes_now.length>0)-(a.homes_now.length>0)||peak(b)-peak(a));
   const live=all.filter(a=>a.homes_now.length||a.limits.some(fresh));
   const past=all.filter(a=>!live.includes(a));
   if(!all.length)h+=`<div class="empty">No signed-in accounts yet.</div>`;
-  for(const a of live)h+=accountCard(a);
+  const agents=[...new Set(live.map(a=>a.agent))].sort((a,b)=>String(a).localeCompare(String(b)));
+  for(const g of agents){
+    if(agents.length>1)h+=`<h3>${esc(agentName(g))}</h3>`;
+    for(const a of live.filter(a=>a.agent===g))h+=accountCard(a);
+  }
+  h+=addAccount();
   if(past.length){
     h+=`<h3>Seen in history · not signed in (${past.length})</h3><div class="card" style="padding:4px 12px">`;
     for(const a of past){
@@ -316,13 +354,15 @@ function vAccounts(){
     h+=`</div>`;
   }
   if(st.not_signed_in?.length)h+=`<div class="small mut" style="padding:2px 4px">Not signed in: ${esc(st.not_signed_in.map(x=>x.label).join(', '))}</div>`;
-  if(st.login_unknown?.length)h+=`<div class="small mut" style="padding:2px 4px">${esc(st.login_unknown.map(x=>x.label).join(', '))}: Fleet shows sessions and usage, but can't read which account is signed in yet.</div>`;
+  for(const x of st.login_unknown||[]){const n=esc(agentName((S.homes||[]).find(y=>y.id===x.id)?.agent));
+    h+=`<div class="small mut" style="padding:2px 4px">${esc(x.label)}: ${S.busy.probe?`asking ${n} who is signed in…`:`account not read yet. ↻ asks ${n}.`}</div>`}
   for(const e of st.errors||[])h+=`<div class="err">⚠ ${esc(e)}</div>`;
   return h;
 }
 
 function contSelect(sid,homeId,always){
-  const targets=(S.homes||[]).filter(x=>x.status==='followed'&&x.current?.account&&x.id!==homeId);
+  const agent=(S.homes||[]).find(x=>x.id===homeId)?.agent;
+  const targets=(S.homes||[]).filter(x=>x.agent===agent&&x.status==='followed'&&x.current?.account&&x.id!==homeId);
   if(!targets.length)return '';
   const opt=(x,f)=>`<option value="${f?'fresh:':''}${esc(x.label)}">${esc(x.label)} · ${esc(accountName(x.current.account)||x.current.account_name)}</option>`;
   return `<select class="cont${always?' show':''}" data-s="${esc(sid)}" title="Move this conversation to another folder / account"><option value="">Continue as…</option><optgroup label="Continue (re-sends the whole conversation)">${targets.map(x=>opt(x,false)).join('')}</optgroup><optgroup label="Fresh start with a brief (cheaper)">${targets.map(x=>opt(x,true)).join('')}</optgroup></select>`;
@@ -331,14 +371,15 @@ function viewSeg(){
   return `<div class="seg">${[['running','Running'],['waiting','Waiting'],['recent','Recent']].map(([k,l])=>`<button data-sview="${k}" class="${S.sview===k?'on':''}">${l}</button>`).join('')}</div>`;
 }
 function vRecent(){
-  let h=`<div class="row" style="margin-bottom:6px"><div class="small mut" style="flex:1">Last 7 days, running or ended</div>${viewSeg()}</div>`;
+  let h=agentFilter()+`<div class="row" style="margin-bottom:6px"><div class="small mut" style="flex:1">Last 7 days, running or ended</div>${viewSeg()}</div>`;
   if(!S.recent)return h+(S.err.recent?`<div class="err">${esc(S.err.recent)}</div>`:`<div class="empty"><span class="spin"></span></div>`);
-  if(!S.recent.length)return h+`<div class="empty">No conversations in the last 7 days.</div>`;
+  const rows=S.recent.filter(c=>shows(c.agent));
+  if(!rows.length)return h+`<div class="empty">No conversations in the last 7 days.</div>`;
   h+=`<div class="card" style="padding:2px 10px">`;
-  for(const c of S.recent){
+  for(const c of rows){
     const proj=(c.project||'').split('/').filter(Boolean).pop()||'';
     const acct=accountName(c.account)||c.account_name||'unknown account';
-    h+=`<div class="sess"><div class="dot ${c.alive?'busy':'idle'}" title="${c.alive?'running':'ended'}"></div><div style="flex:1;min-width:0"><div class="row"><div class="name" style="font-size:12.5px" title="${esc(c.title||'')}">${esc(c.title||'(untitled)')}</div><span style="flex:1"></span><span class="small mut" style="white-space:nowrap">${c.last_ts?ago(c.last_ts):''}</span></div><div class="small mut" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(proj)} · ${esc(c.home_label)} · ${esc(acct)} · <span title="${esc(c.session_id)}">${esc(c.session_id.slice(0,8))}</span></div>${contSelect(c.session_id,c.home_id)}</div></div>`;
+    h+=`<div class="sess"><div class="dot ${c.alive?'busy':'idle'}" title="${c.alive?'running':'ended'}"></div><div style="flex:1;min-width:0"><div class="row"><div class="name" style="font-size:12.5px" title="${esc(c.title||'')}">${esc(c.title||'(untitled)')}</div><span style="flex:1"></span><span class="small mut" style="white-space:nowrap">${c.last_ts?ago(c.last_ts):''}</span></div><div class="small mut" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${agentText(c.agent)}${esc(proj)} · ${esc(c.home_label)} · ${esc(acct)} · <span title="${esc(c.session_id)}">${esc(c.session_id.slice(0,8))}</span></div>${contSelect(c.session_id,c.home_id)}</div></div>`;
   }
   return h+`</div>`;
 }
@@ -347,10 +388,10 @@ function vSessions(){
   if(S.sview==='recent')return vRecent();
   if(!S.sessions)return S.err.sessions?`<div class="err">${esc(S.err.sessions)}</div>`:`<div class="empty"><span class="spin"></span></div>`;
   const rank=s=>s.status==='limited'?2:s.status==='waiting'?1:0;
-  let list=[...S.sessions].sort((a,b)=>rank(b)-rank(a)||Date.parse(b.status_updated_at||0)-Date.parse(a.status_updated_at||0));
+  const mine=S.sessions.filter(s=>shows(s.agent));let list=[...mine].sort((a,b)=>rank(b)-rank(a)||Date.parse(b.status_updated_at||0)-Date.parse(a.status_updated_at||0));
   const w=list.filter(s=>s.status==='waiting').length,lim=list.filter(s=>s.status==='limited').length;
   if(S.sview==='waiting')list=list.filter(s=>s.status==='waiting'||s.status==='limited');
-  let h=`<div class="row" style="margin-bottom:6px"><div class="small mut" style="flex:1">${S.sessions.length} running · ${w} waiting${lim?` · <span style="color:var(--bad)">${lim} at a limit</span>`:''}</div>${viewSeg()}</div>`;
+  let h=agentFilter()+`<div class="row" style="margin-bottom:6px"><div class="small mut" style="flex:1">${mine.length} running · ${w} waiting${lim?` · <span style="color:var(--bad)">${lim} at a limit</span>`:''}</div>${viewSeg()}</div>`;
   if(!list.length)return h+`<div class="empty">No ${S.sview==='waiting'?'waiting ':'running '}sessions.</div>`;
   h+=`<div class="card" style="padding:2px 10px">`;
   for(const s of list){
@@ -358,7 +399,7 @@ function vSessions(){
     const home=(s.home_id||'').split('/').pop();
     const acct=accountName(s.account)||s.account_name||'unknown account';
     const cont=contSelect(s.session_id,s.home_id,s.status==='limited');
-    h+=`<div class="sess"><div class="dot ${s.status==='limited'?'limited':s.status==='waiting'?'waiting':(s.status==='busy'||s.status==='working')?'busy':'idle'}"></div><div style="flex:1;min-width:0"><div class="row"><div class="name" style="font-size:12.5px">${esc(s.name||proj)}</div><span style="flex:1"></span><span class="small mut" style="white-space:nowrap">${s.status==='limited'?'hit '+esc((s.limit_kind||'usage').replace('seven_day','weekly').replace('five_hour','5-hour'))+' limit · resets in '+dur((Date.parse(s.limit_resets_at)-Date.now())/1000):esc(s.status||'')+(s.status_updated_at?' · '+ago(s.status_updated_at):'')}</span></div><div class="small mut" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(proj)} · ${esc(acct)} · ${esc(home)}</div>${cont}</div></div>`;
+    h+=`<div class="sess"><div class="dot ${s.status==='limited'?'limited':s.status==='waiting'?'waiting':(s.status==='busy'||s.status==='working')?'busy':'idle'}"></div><div style="flex:1;min-width:0"><div class="row"><div class="name" style="font-size:12.5px">${esc(s.name||proj)}</div><span style="flex:1"></span><span class="small mut" style="white-space:nowrap">${s.status==='limited'?'hit '+esc((s.limit_kind||'usage').replace('seven_day','weekly').replace('five_hour','5-hour'))+' limit · resets in '+dur((Date.parse(s.limit_resets_at)-Date.now())/1000):esc(s.status||'')+(s.status_updated_at?' · '+ago(s.status_updated_at):'')}</span></div><div class="small mut" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${agentText(s.agent)}${esc(proj)} · ${esc(acct)} · ${esc(home)}</div>${cont}</div></div>`;
   }
   return h+`</div>`;
 }
@@ -389,7 +430,7 @@ function vUsage(){
 function homeActions(x,cur){
   const id=esc(x.id),sure=S.confirm===x.id;
   let h=`<div class="row" style="margin-top:7px;gap:4px;flex-wrap:wrap">`+
-    `<button class="ghost small" data-act="login" data-h="${id}" title="Runs Claude Code's own login in this folder">${cur?'Switch account':'Sign in'}</button>`+
+    `<button class="ghost small" data-act="login" data-h="${id}" title="Runs ${esc(agentName(x.agent))}'s own login in this folder">${cur?'Switch account':'Sign in'}</button>`+
     `<button class="ghost small" data-act="history" data-h="${id}">${S.hist[x.id]?'Hide history':'History'}</button>`+
     `<button class="ghost small" data-act="reveal" data-h="${id}">Show in Finder</button>`+
     `<span style="flex:1"></span>`+
@@ -412,18 +453,18 @@ function homeActions(x,cur){
 function vHomes(){
   if(!S.homes)return S.err.homes?`<div class="err">${esc(S.err.homes)}</div>`:`<div class="empty"><span class="spin"></span></div>`;
   const order={proposed:0,followed:1,ignored:2};
-  const list=[...S.homes].sort((a,b)=>(order[a.status]??3)-(order[b.status]??3)||a.label.localeCompare(b.label));
+  const list=S.homes.filter(x=>shows(x.agent)).sort((a,b)=>(order[a.status]??3)-(order[b.status]??3)||a.label.localeCompare(b.label));
   const prop=list.filter(h=>h.status==='proposed').length;
-  let h=S.err.homes?`<div class="err">${esc(S.err.homes)}</div>`:'';
-  h+=`<div class="row" style="margin-bottom:8px"><div class="small mut" style="flex:1">Folders where Claude Code keeps its login and history. Fleet reads only the ones you follow.</div>${prop?'<button class="pri" data-act="adoptall">Follow all</button>':''}</div>`;
+  let h=agentFilter()+(S.err.homes?`<div class="err">${esc(S.err.homes)}</div>`:'');
+  h+=`<div class="row" style="margin-bottom:8px"><div class="small mut" style="flex:1">Folders where your agents keep their login and history. Fleet reads only the ones you follow.</div>${prop?'<button class="pri" data-act="adoptall">Follow all</button>':''}</div>`;
   for(const x of list){
     const cur=x.current?.account?(accountName(x.current.account)||x.current.account_name):null;
-    h+=`<div class="card" style="padding:9px 12px"><div class="row"><div class="name">${esc(x.label)}</div><span class="chip">${esc(x.status)}</span><span style="flex:1"></span>`+
+    h+=`<div class="card" style="padding:9px 12px"><div class="row"><div class="name">${esc(x.label)}</div><span class="chip">${esc(x.status)}</span>${agentChip(x.agent)}<span style="flex:1"></span>`+
       (x.status==='proposed'?`<button class="ghost" data-act="ignore" data-h="${esc(x.id)}">Ignore</button><button class="pri" data-act="adopt" data-h="${esc(x.id)}">Follow</button>`:'')+
       (x.status==='ignored'?`<button class="ghost" data-act="adopt" data-h="${esc(x.id)}">Follow</button>`:'')+
-      (x.status==='followed'?`<button data-act="openhome" data-h="${esc(x.id)}" title="Start Claude Code in this folder">Open</button>`:'')+
+      (x.status==='followed'?`<button data-act="openhome" data-h="${esc(x.id)}" title="Start ${esc(agentName(x.agent))} in this folder">Open</button>`:'')+
       `</div><div class="small mut" style="margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(x.path)}">${esc(x.path)}</div>`+
-      `<div class="small" style="margin-top:3px">${cur?'Signed in as <b>'+esc(cur)+'</b>':'<span class="mut">Not signed in</span>'}`+
+      `<div class="small" style="margin-top:3px">${cur?'Signed in as <b>'+esc(cur)+'</b>':`<span class="mut">${x.status!=='followed'?'Follow it to see its account':x.current?'Not signed in':'Account not read yet (↻)'}</span>`}`+
       (x.accounts_seen?.length>1?` <span class="mut">· ${x.accounts_seen.length} accounts over time</span>`:'')+`</div>`+
       (x.status==='followed'?homeActions(x,cur):'')+`</div>`;
   }
@@ -449,7 +490,7 @@ function vSettings(){
     row('Accent colour','Fleet violet, or your system accent',`<div class="seg">${[['fleet','Fleet'],['system','System']].map(([v,l])=>`<button data-setv="accent:${v}" class="${s.accent===v?'on':''}">${l}</button>`).join('')}</div>`)+
   `</div><h3>Menu bar</h3><div class="group">`+
     row('Show a number','Usage of your account with the most room, so you know when to switch',pop('menubar',s.menubar,[['none','Never'],['low','When running low'],['best','Always']]))+
-    row('Check limits','In the background, with Claude Code’s own /usage. No model calls.',pop('refresh_min',s.refresh_min,[[5,'Every 5 min'],[15,'Every 15 min'],[30,'Every 30 min'],[0,'Never']]))+
+    row('Check limits','In the background, with each agent’s own usage command. No model calls.',pop('refresh_min',s.refresh_min,[[5,'Every 5 min'],[15,'Every 15 min'],[30,'Every 30 min'],[0,'Never']]))+
   `</div><h3>Notifications</h3><div class="group">`+
     row('Limit alerts','When an account reaches 80% or 100% of a limit',sw('notify',s.notify))+
   `</div><h3>Claude Code</h3><div class="group">`+
@@ -469,6 +510,7 @@ function render(){
   $('#gear').innerHTML=I.gear;$('#gear').classList.toggle('on',S.tab==='settings');
   const v={accounts:vAccounts,sessions:vSessions,usage:vUsage,homes:vHomes,settings:vSettings}[S.tab]();
   const m=$('#main'),top=m.scrollTop;m.innerHTML=v;m.scrollTop=top;
+  const an=$('#addname');if(an&&document.activeElement!==an){an.focus();an.setSelectionRange(an.value.length,an.value.length)}
   const ed=$('#ed');if(ed&&document.activeElement!==ed){ed.focus();ed.select();ed.onkeydown=e=>{if(e.key==='Enter')saveLabel(S.edit);if(e.key==='Escape'){S.edit=null;render()}}}
 }
 async function saveLabel(acct){const v=$('#ed').value.trim();S.edit=null;if(v){const r=await call('label',{account:acct,label:v});if(!r.ok)S.err.status=r.error}load('status')}
@@ -484,7 +526,12 @@ document.addEventListener('click',async e=>{
   if(b.id==='quit'){call('quit');return}
   if(b.id==='gear'){S.tab==='settings'?closeSettings():openSettings();return}
   if(b.dataset.setv){const [k,v]=b.dataset.setv.split(':');setPref(k,v);return}
+  if(b.dataset.agent!=null){S.agent=b.dataset.agent||null;render();$('#main').scrollTop=0;return}
+  if(b.dataset.addagent){S.add.agent=b.dataset.addagent;render();return}
   const act=b.dataset.act;
+  if(act==='addopen'){S.add={agent:S.agent||Object.keys(S.status?.agents||{})[0]||'claude-code',label:''};render();return}
+  if(act==='addcancel'){S.add=null;render();return}
+  if(act==='addgo'){addGo();return}
   if(act==='closeset')closeSettings();
   else if(act==='quit')call('quit');
   else if(act==='setup'||act==='datadir'||act==='repo'){const r=await call(act);if(!r.ok){S.err.settings=r.error;render()}}
@@ -510,7 +557,9 @@ document.addEventListener('change',async e=>{
   const r=await call('continue',{session:sel.dataset.s,home,fresh});
   if(!r.ok){S.err.sessions=r.error;render()}else sel.value='';
 });
+document.addEventListener('input',e=>{if(e.target.id==='addname'&&S.add)S.add.label=e.target.value});
 document.addEventListener('keydown',e=>{
+  if(e.target.id==='addname'){if(e.key==='Enter'){addGo();return}if(e.key==='Escape'){S.add=null;render();return}}
   if(e.metaKey&&e.key===','){e.preventDefault();S.tab==='settings'?closeSettings():openSettings();return}
   if(e.key==='Escape'&&!S.edit){if(S.tab==='settings')closeSettings();else call('hide')}});
 if(window.__fleetStartTab&&window.__fleetStartTab!=='accounts')fleet.tab(window.__fleetStartTab);

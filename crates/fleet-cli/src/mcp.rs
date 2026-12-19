@@ -30,7 +30,7 @@ impl Backend for Live {
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
             )?,
-            "fleet_pick" => crate::pick_json(&store)?,
+            "fleet_pick" => crate::pick_json(&store, args.get("agent").and_then(Value::as_str))?,
             "fleet_usage" => crate::usage_json(
                 &store,
                 args.get("since").and_then(Value::as_str).unwrap_or("7d"),
@@ -82,8 +82,9 @@ fn tools() -> Value {
         },
         {
             "name": "fleet_pick",
-            "description": "Accounts ranked by which to use next, each with a verdict (use, ask_first, nearly_out, unknown, blocked, not_signed_in, never) and the reason. A recommendation: switching is up to the user.",
-            "inputSchema": {"type": "object", "properties": {}},
+            "description": "Accounts ranked by which to use next, each with its agent, a verdict (use, ask_first, nearly_out, unknown, blocked, not_signed_in, never) and the reason. Accounts of different agents can't stand in for each other: pass your own agent. A recommendation: switching is up to the user.",
+            "inputSchema": {"type": "object", "properties": {
+                "agent": {"type": "string", "description": "Only this agent's accounts: claude or grok"}}},
             "annotations": {"readOnlyHint": true}
         },
         {

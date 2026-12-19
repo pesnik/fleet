@@ -79,6 +79,13 @@ pub trait AgentAdapter: Send + Sync {
         mode: LimitMode,
     ) -> anyhow::Result<Option<LoginObservation>>;
 
+    /// Whether the agent's files say who is signed in. If not, `login` with
+    /// `Cached` returning `None` means "can't tell" rather than "signed out",
+    /// and the kernel asks with `Probe` now and then.
+    fn login_on_disk(&self) -> bool {
+        true
+    }
+
     fn limits(&self, host: &Host, home: &Home, mode: LimitMode)
         -> anyhow::Result<Vec<LimitWindow>>;
 

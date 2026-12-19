@@ -193,6 +193,9 @@ pub struct AccountView {
     /// Label, else a short form of the key.
     pub name: String,
     pub vendor: String,
+    /// The agent whose homes it is used in.
+    #[serde(default)]
+    pub agent: Option<String>,
     pub plan: Option<String>,
     pub org_name: Option<String>,
     /// Local use only; plain output hides it unless asked.
@@ -1152,6 +1155,7 @@ impl Store {
             label: labels.get(k).cloned(),
             name: account_name(k, &labels),
             vendor: vendor_of(k).to_string(),
+            agent: None,
             plan: None,
             org_name: None,
             email: None,
@@ -1211,6 +1215,10 @@ impl Store {
         }
         for (a, hs) in seen_homes {
             if let Some(v) = views.get_mut(&a) {
+                v.agent = hs
+                    .iter()
+                    .find_map(|h| homes.get(h))
+                    .map(|h| h.agent.clone());
                 v.homes_seen = hs.len();
             }
         }

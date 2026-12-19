@@ -7,28 +7,38 @@
 //! - `agent-host/sessions/<id>/usage.json`: tokens per turn and model;
 //! - `agent-host/sessions/<id>/grok-session-effort`: reasoning effort.
 //!
-//! It runs nothing. Grok's own `grok whoami` and `grok usage --json` give the
-//! account and the plan limit, but run without a terminal (as Fleet runs
-//! probes) Grok Build 2.0 took them as a prompt and started a model turn, so
-//! the login and limits stay unknown until a call is known to be safe.
+//! The signed-in account and the plan limit are in no file it may read, so it
+//! asks Grok's own commands, `grok whoami` and `grok usage --json`. They make
+//! no model call, but only when run in a terminal: without one, Grok Build 2.0
+//! takes the words as a prompt and starts a turn. So they always run in a
+//! pseudo-terminal ([`Host::run_tty`]), never through [`Host::run`].
+//!
 //! Credential files (`auth.json`, `mcp_credentials.json`) are never opened
 //! (rule R1; the host refuses them too).
 
-use anyhow::{bail, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use chrono::{DateTime, TimeZone, Utc};
+use fleet_core::model::account_key;
 use fleet_core::{
-    ActivityBatch, AdapterManifest, AgentAdapter, Attribution, ContinuePlan, Home, Host,
-    LaunchSpec, LimitMode, LimitWindow, LoginObservation, RequestRecord, Session, SessionStatus,
+    ActivityBatch, AdapterManifest, AgentAdapter, Attribution, AuthKind, ContinuePlan, Home, Host,
+    LaunchSpec, LimitKind, LimitMode, LimitWindow, LoginObservation, LoginSource, RequestRecord,
+    Session, SessionStatus, Source, Unit,
 };
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 /// Adapter id.
 pub const ID: &str = "grok-build";
 /// Vendor used in account keys and as the provider of requests.
 pub const VENDOR: &str = "xai";
 const PROGRAM: &str = "grok";
+
+const CLI_TIMEOUT: Duration = Duration::from_secs(45);
+/// The login and limit reads of one refresh share one `grok usage` answer.
+const USAGE_REUSE: Duration = Duration::from_secs(30);
 
 /// A session counts as working if it was active this recently.
 const WORKING_SECS: i64 = 30;
@@ -38,6 +48,8 @@ pub struct GrokBuild {
     manifest: AdapterManifest,
     fleet_homes: PathBuf,
     env_dirs: Vec<String>,
+    /// The last `grok usage --json` per home.
+    usage: Mutex<Vec<(String, Instant, Value)>>,
 }
 
 fn fleet_homes_default() -> PathBuf {
@@ -97,7 +109,7 @@ impl GrokBuild {
                 name: "Grok Build",
                 reads,
                 writes: vec![],
-                runs: vec![],
+                runs: vec![PROGRAM.into()],
                 vendor_terms: vec![
                     "https://x.ai/legal/terms-of-service",
                     "https://x.ai/legal/acceptable-use-policy",
@@ -106,6 +118,7 @@ impl GrokBuild {
             },
             fleet_homes,
             env_dirs,
+            usage: Mutex::new(vec![]),
         }
     }
 
@@ -142,6 +155,40 @@ impl GrokBuild {
         let t = host.read_to_string(m, path).ok()?;
         let t = t.trim();
         (!t.is_empty()).then(|| t.to_string())
+    }
+
+    /// Run a Grok command that prints one JSON object. Always in a terminal.
+    fn ask(&self, host: &Host, home: &Home, args: &[&str]) -> Result<Value> {
+        let dir = home.path.to_string_lossy().to_string();
+        let grok_home = (!is_default(home)).then_some(dir.as_str());
+        let cwd = host.cache_dir().join("probe");
+        let out = host.run_tty(
+            &self.manifest,
+            PROGRAM,
+            args,
+            &[("GROK_HOME", grok_home)],
+            Some(&cwd),
+            CLI_TIMEOUT,
+        )?;
+        json_object(&String::from_utf8_lossy(&out.stdout))
+            .with_context(|| format!("`grok {}` gave no JSON", args.join(" ")))
+    }
+
+    fn plan_usage(&self, host: &Host, home: &Home) -> Result<Value> {
+        let recent = |l: &Vec<(String, Instant, Value)>| {
+            l.iter()
+                .find(|(id, at, _)| *id == home.id && at.elapsed() < USAGE_REUSE)
+                .map(|(_, _, v)| v.clone())
+        };
+        if let Some(v) = self.usage.lock().ok().and_then(|l| recent(&l)) {
+            return Ok(v);
+        }
+        let v = self.ask(host, home, &["usage", "--json"])?;
+        if let Ok(mut l) = self.usage.lock() {
+            l.retain(|(id, _, _)| *id != home.id);
+            l.push((home.id.clone(), Instant::now(), v.clone()));
+        }
+        Ok(v)
     }
 
     fn session_dir(home: &Home, session_id: &str) -> Option<PathBuf> {
@@ -202,6 +249,92 @@ fn parse_ts(v: &Value) -> Option<DateTime<Utc>> {
 
 fn n(v: &Value, k: &str) -> u64 {
     v[k].as_u64().unwrap_or(0)
+}
+
+/// The first JSON object in a command's output.
+fn json_object(text: &str) -> Option<Value> {
+    let start = text.find('{')?;
+    serde_json::Deserializer::from_str(&text[start..])
+        .into_iter::<Value>()
+        .next()?
+        .ok()
+        .filter(Value::is_object)
+}
+
+/// Who `grok whoami --format json` says is signed in. Unclear answers are
+/// errors, so a hiccup never reads as a sign-out.
+fn parse_whoami(
+    home: &Home,
+    v: &Value,
+    plan: Option<String>,
+    now: DateTime<Utc>,
+) -> Result<LoginObservation> {
+    let mut o = LoginObservation {
+        agent: ID.into(),
+        home_id: home.id.clone(),
+        auth: AuthKind::None,
+        account: None,
+        org_name: None,
+        email: None,
+        plan: None,
+        provider: None,
+        login_expires_at: None,
+        source: LoginSource::AuthStatus,
+        observed_at: now,
+    };
+    match v["isAuthenticated"].as_bool() {
+        Some(false) => return Ok(o),
+        Some(true) => {}
+        None => bail!("`grok whoami` didn't say whether anyone is signed in"),
+    }
+    let user = &v["userInfo"];
+    let id = user["userId"]
+        .as_str()
+        .map(str::to_string)
+        .or_else(|| user["userId"].as_u64().map(|n| n.to_string()))
+        .ok_or_else(|| anyhow!("`grok whoami` gave no user id"))?;
+    o.auth = if plan.is_some() {
+        AuthKind::Subscription
+    } else {
+        AuthKind::Unknown
+    };
+    o.account = Some(account_key(VENDOR, &id, None));
+    o.email = user["email"].as_str().map(str::to_string);
+    o.plan = plan;
+    o.provider = Some(VENDOR.into());
+    Ok(o)
+}
+
+/// The plan limit from `grok usage --json`: one window, named by its period.
+fn parse_usage(home: &Home, v: &Value, now: DateTime<Utc>) -> Result<Vec<LimitWindow>> {
+    if v["status"].as_str() != Some("ok") {
+        bail!("`grok usage` answered {}", v["status"]);
+    }
+    let percent = v["usedPercent"]
+        .as_f64()
+        .ok_or_else(|| anyhow!("`grok usage` gave no percentage"))?;
+    let period = v["period"].as_str().unwrap_or("plan").to_string();
+    Ok(vec![LimitWindow {
+        agent: ID.into(),
+        home_id: home.id.clone(),
+        account: None,
+        kind: match period.as_str() {
+            "monthly" => LimitKind::Monthly,
+            "weekly" => LimitKind::Weekly,
+            "daily" => LimitKind::Daily,
+            _ => LimitKind::Other,
+        },
+        native_kind: period,
+        scope: None,
+        unit: Unit::Percent,
+        percent: Some(percent),
+        used: None,
+        limit: None,
+        resets_at: parse_ts(&v["resetsAt"]),
+        severity: None,
+        source: Source::UsageProbe,
+        observed_at: now,
+    }])
 }
 
 /// One record per model per turn from a session's `usage.json`. Grok counts
@@ -316,19 +449,29 @@ impl AgentAdapter for GrokBuild {
         Ok(self.make_home(host, path, layout, dir_name(path), true))
     }
 
-    /// Unknown: only Grok's CLI or its credential file can say, and Fleet
-    /// uses neither yet (see the module notes).
-    fn login(&self, _: &Host, _: &Home, _: LimitMode) -> Result<Option<LoginObservation>> {
-        Ok(None)
+    /// Only a probe can tell: no file but the credentials names the account.
+    fn login(&self, host: &Host, home: &Home, mode: LimitMode) -> Result<Option<LoginObservation>> {
+        if mode != LimitMode::Probe {
+            return Ok(None);
+        }
+        let who = self.ask(host, home, &["whoami", "--format", "json"])?;
+        // The plan's name comes with the usage; the login stands without it.
+        let plan = (who["isAuthenticated"] == true)
+            .then(|| self.plan_usage(host, home).ok())
+            .flatten()
+            .and_then(|u| u["plan"].as_str().map(str::to_string));
+        parse_whoami(home, &who, plan, Utc::now()).map(Some)
     }
 
-    /// Not yet: Grok keeps no copy of the plan limit on disk, and its
-    /// `grok usage --json` isn't safe to run without a terminal.
-    fn limits(&self, _: &Host, _: &Home, mode: LimitMode) -> Result<Vec<LimitWindow>> {
-        if mode == LimitMode::Probe {
-            bail!("Fleet can't read Grok's plan limit yet: run `grok usage` in a terminal");
+    fn login_on_disk(&self) -> bool {
+        false
+    }
+
+    fn limits(&self, host: &Host, home: &Home, mode: LimitMode) -> Result<Vec<LimitWindow>> {
+        if mode != LimitMode::Probe {
+            return Ok(vec![]);
         }
-        Ok(vec![])
+        parse_usage(home, &self.plan_usage(host, home)?, Utc::now())
     }
 
     fn sessions(&self, host: &Host, home: &Home) -> Result<Vec<Session>> {
@@ -551,9 +694,38 @@ mod tests {
     }
 
     #[test]
-    fn it_runs_nothing_and_writes_nothing() {
+    fn reads_the_account_and_the_monthly_limit() {
+        let now = Utc::now();
+        let who = json_object(
+            "\n{\"status\":\"authenticated\",\"isAuthenticated\":true,\"userInfo\":{\"email\":\"u@example.invalid\",\"userId\":42}}\n",
+        )
+        .unwrap();
+        let o = parse_whoami(&home(), &who, Some("Pro+".into()), now).unwrap();
+        assert_eq!(o.account.as_deref(), Some("xai:42:"));
+        assert_eq!(o.plan.as_deref(), Some("Pro+"));
+        let out = parse_whoami(&home(), &json!({"isAuthenticated": false}), None, now).unwrap();
+        assert!(out.account.is_none());
+        assert!(parse_whoami(&home(), &json!({"status": "?"}), None, now).is_err());
+
+        let u = json!({"status":"ok","plan":"Pro+","period":"monthly","usedPercent":82.5,
+                       "resetsAt":"2027-01-06T05:26:21Z"});
+        let l = parse_usage(&home(), &u, now).unwrap();
+        assert_eq!(
+            (l[0].native_kind.as_str(), l[0].percent),
+            ("monthly", Some(82.5))
+        );
+        assert_eq!(l[0].kind, LimitKind::Monthly);
+        assert!(l[0].resets_at.is_some());
+        assert!(parse_usage(&home(), &json!({"status":"error"}), now).is_err());
+        // A model's prose around JSON is not an answer to `whoami`.
+        let prose = json_object("I'll check that tool. ```json\n{\"id\":\"74\"}\n```").unwrap();
+        assert!(parse_whoami(&home(), &prose, None, now).is_err());
+    }
+
+    #[test]
+    fn it_runs_only_grok_and_writes_nothing() {
         let g = GrokBuild::new();
-        assert!(g.manifest().runs.is_empty());
+        assert_eq!(g.manifest().runs, ["grok"]);
         assert!(g.manifest().writes.is_empty());
     }
 }

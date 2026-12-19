@@ -71,7 +71,11 @@ fn here(store: &Store) -> Result<Option<Here>> {
         .unwrap_or_default();
     let next = rank(&accounts, &store.policies()?, now)
         .into_iter()
-        .find(|p| p.verdict == Verdict::Use && Some(&p.account) != account.as_ref())
+        .find(|p| {
+            p.verdict == Verdict::Use
+                && p.agent.as_deref() == Some(h.agent.as_str())
+                && Some(&p.account) != account.as_ref()
+        })
         .map(|p| (p.name, p.homes, p.reason));
     Ok(Some(Here {
         home: h.label,

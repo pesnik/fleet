@@ -5,7 +5,7 @@ Agents on this machine run under several accounts. `fleet`
 makes a model call and never switches accounts by itself.
 
 - Before long work, or when a worker stops at a usage limit, run
-  `fleet pick --json`. Use the first entry whose `verdict` is `use`. Ask the
+  `fleet pick --agent claude --json` (or `--agent grok`). Use the first entry whose `verdict` is `use`. Ask the
   person before using any other.
 - To move a stopped conversation, run
   `fleet continue <session-id> --as <home> --fresh --plan`, then start the

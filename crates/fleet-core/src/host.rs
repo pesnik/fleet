@@ -8,6 +8,8 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
+#[cfg(unix)]
+use std::time::Instant;
 use wait_timeout::ChildExt;
 
 #[derive(Debug, Clone)]
@@ -152,7 +154,7 @@ impl Host {
         if !m.runs.iter().any(|r| r == program) {
             bail!("refused: {} may not run {program}", m.id);
         }
-        let mut cmd = Command::new(program);
+        let mut cmd = Command::new(self.find_program(program));
         cmd.args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -196,6 +198,161 @@ impl Host {
         })
     }
 
+    /// Like [`Host::run`], but the program gets a pseudo-terminal, for agent
+    /// CLIs that act differently without one (some take a command's words
+    /// as a prompt and start a model turn). Nothing is ever typed into
+    /// it. Output has terminal escapes and carriage returns removed; stderr is
+    /// merged into stdout. Unix only.
+    #[cfg(unix)]
+    pub fn run_tty(
+        &self,
+        m: &AdapterManifest,
+        program: &str,
+        args: &[&str],
+        env: &[(&str, Option<&str>)],
+        cwd: Option<&Path>,
+        timeout: Duration,
+    ) -> Result<Output> {
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        if !m.runs.iter().any(|r| r == program) {
+            bail!("refused: {} may not run {program}", m.id);
+        }
+        let (mut master, mut slave) = (0, 0);
+        let mut size = libc::winsize {
+            ws_row: 50,
+            ws_col: 200,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        let rc = unsafe {
+            libc::openpty(
+                &mut master,
+                &mut slave,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut size,
+            )
+        };
+        if rc != 0 {
+            bail!(
+                "opening a pseudo-terminal: {}",
+                std::io::Error::last_os_error()
+            );
+        }
+        let (master, slave) =
+            unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
+        // The child must not inherit the master, or the end of output never comes.
+        unsafe { libc::fcntl(master.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) };
+
+        let mut cmd = Command::new(self.find_program(program));
+        cmd.args(args)
+            .stdin(Stdio::from(slave.try_clone()?))
+            .stdout(Stdio::from(slave.try_clone()?))
+            .stderr(Stdio::from(slave))
+            .env("TERM", "xterm-256color")
+            .env("NO_COLOR", "1");
+        for (k, v) in env {
+            match v {
+                Some(v) => cmd.env(k, v),
+                None => cmd.env_remove(k),
+            };
+        }
+        if let Some(d) = cwd {
+            std::fs::create_dir_all(d).ok();
+            cmd.current_dir(d);
+        }
+        let mut child = cmd.spawn().with_context(|| format!("spawning {program}"))?;
+        drop(cmd); // closes our copies of the slave
+
+        // Read until the program ends. A background helper it leaves behind
+        // can hold the terminal open, so stop shortly after it exits.
+        let start = Instant::now();
+        let mut out = Vec::new();
+        let mut exited: Option<(std::process::ExitStatus, Instant)> = None;
+        loop {
+            let mut pfd = libc::pollfd {
+                fd: master.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let ready = unsafe { libc::poll(&mut pfd, 1, 50) };
+            let mut eof = false;
+            if ready > 0 {
+                let mut b = [0u8; 8192];
+                let n = unsafe { libc::read(master.as_raw_fd(), b.as_mut_ptr().cast(), b.len()) };
+                match n {
+                    n if n > 0 => out.extend_from_slice(&b[..n as usize]),
+                    // 0 (macOS) or EIO (Linux): every copy of the slave is closed.
+                    _ => eof = true,
+                }
+            }
+            if exited.is_none() {
+                if let Some(s) = child.try_wait()? {
+                    exited = Some((s, Instant::now()));
+                }
+            }
+            if let Some((_, t)) = exited {
+                if eof || t.elapsed() > Duration::from_millis(300) {
+                    break;
+                }
+            }
+            if start.elapsed() > timeout {
+                child.kill().ok();
+                child.wait().ok();
+                bail!("{program} timed out after {}s", timeout.as_secs());
+            }
+            if eof {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        Ok(Output {
+            status: exited.expect("the loop ends after the exit").0,
+            stdout: plain_text(&out),
+            stderr: Vec::new(),
+        })
+    }
+
+    /// Not available without Unix pseudo-terminals.
+    #[cfg(not(unix))]
+    pub fn run_tty(
+        &self,
+        m: &AdapterManifest,
+        program: &str,
+        _args: &[&str],
+        _env: &[(&str, Option<&str>)],
+        _cwd: Option<&Path>,
+        _timeout: Duration,
+    ) -> Result<Output> {
+        if !m.runs.iter().any(|r| r == program) {
+            bail!("refused: {} may not run {program}", m.id);
+        }
+        bail!("reading {program} needs a pseudo-terminal, which Fleet doesn't have on this system yet")
+    }
+
+    /// Where `program` is: the PATH, else the usual install folders. Apps
+    /// started at login get a short PATH without ~/.local/bin or Homebrew.
+    fn find_program(&self, program: &str) -> PathBuf {
+        let on_path = std::env::var_os("PATH")
+            .map(|p| std::env::split_paths(&p).any(|d| d.join(program).is_file()))
+            .unwrap_or(false);
+        if on_path || program.contains('/') {
+            return program.into();
+        }
+        [
+            self.home.join(".local/bin"),
+            "/opt/homebrew/bin".into(),
+            "/usr/local/bin".into(),
+            self.home.join(".bun/bin"),
+            self.home.join(".npm-global/bin"),
+            self.home.join(".volta/bin"),
+            self.home.join(".cargo/bin"),
+        ]
+        .iter()
+        .map(|d: &PathBuf| d.join(program))
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| program.into())
+    }
+
     /// Copy `from` (readable under the manifest) to `to` (inside a `writes`
     /// pattern). Creates parent dirs; refuses to overwrite and refuses
     /// credential locations on either side.
@@ -231,6 +388,39 @@ impl Host {
             .unwrap_or_else(|| self.home.join(".cache"))
             .join("fleet")
     }
+}
+
+/// Terminal output as plain text: no CSI/OSC escapes, no carriage returns,
+/// no other control bytes but newline and tab.
+fn plain_text(b: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match (b[i], b.get(i + 1)) {
+            (0x1b, Some(b'[')) => {
+                i += 2;
+                while i < b.len() && !(0x40..=0x7e).contains(&b[i]) {
+                    i += 1;
+                }
+            }
+            (0x1b, Some(b']')) => {
+                // Ends with BEL or ESC \.
+                i += 2;
+                while i < b.len() && b[i] != 0x07 {
+                    if b[i] == 0x1b && b.get(i + 1) == Some(&b'\\') {
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            (0x1b, Some(_)) => i += 1,
+            (c, _) if c == b'\n' || c == b'\t' || c >= 0x20 && c != 0x7f => out.push(c),
+            _ => {}
+        }
+        i += 1;
+    }
+    out
 }
 
 /// Paths no adapter may ever open, regardless of manifest.
@@ -317,5 +507,59 @@ mod tests {
             .run(&m, "echo", &["hi"], &[], None, Duration::from_secs(5))
             .unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "hi");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pseudo_terminal_looks_like_a_terminal_and_gives_plain_output() {
+        let h = Host::with_home("/nonexistent-home");
+        let mut m = manifest();
+        m.runs = vec!["sh".into()];
+        let script = "test -t 0 && test -t 1 && test -t 2 && printf '\\033[32m{\"ok\":1}\\033[0m\\n'; exit 3";
+        let out = h
+            .run_tty(
+                &m,
+                "sh",
+                &["-c", script],
+                &[],
+                None,
+                Duration::from_secs(10),
+            )
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "{\"ok\":1}\n");
+        assert_eq!(out.status.code(), Some(3));
+        // A helper left running with the terminal open doesn't hang the read.
+        let t = Instant::now();
+        h.run_tty(
+            &m,
+            "sh",
+            &["-c", "sleep 5 & echo hi"],
+            &[],
+            None,
+            Duration::from_secs(4),
+        )
+        .unwrap();
+        assert!(t.elapsed() < Duration::from_secs(3));
+        assert!(h
+            .run_tty(
+                &m,
+                "sh",
+                &["-c", "sleep 9"],
+                &[],
+                None,
+                Duration::from_millis(300)
+            )
+            .is_err());
+        assert!(h
+            .run_tty(&m, "ls", &[], &[], None, Duration::from_secs(1))
+            .is_err());
+    }
+
+    #[test]
+    fn escapes_are_removed() {
+        assert_eq!(
+            plain_text(b"\x1b]0;title\x07a\x1b[1;2mb\r\n\x1b[?25hc"),
+            b"ab\nc"
+        );
     }
 }

@@ -151,7 +151,7 @@ pub fn router(st: Arc<AppState>) -> Router {
         .route(
             "/v1/pick",
             get(|State(s): State<Arc<AppState>>| async move {
-                api(crate::pick_json(&s.store.lock().unwrap()))
+                api(crate::pick_json(&s.store.lock().unwrap(), None))
             }),
         )
         .route(

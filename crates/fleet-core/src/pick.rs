@@ -1,6 +1,7 @@
 //! `fleet pick`: which account to use next, and why. A recommendation only:
 //! Fleet never switches accounts by itself (decision R6).
 
+use crate::model::LimitKind;
 use crate::store::{AccountView, LimitView};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -29,12 +30,21 @@ pub enum Verdict {
 pub struct Pick {
     pub account: String,
     pub name: String,
+    /// Accounts are only comparable within one agent: a conversation
+    /// can't go on in another agent's account.
+    #[serde(default)]
+    pub agent: Option<String>,
     pub verdict: Verdict,
     pub reason: String,
     pub homes: Vec<String>,
     pub five_hour: Option<f64>,
     pub week: Option<f64>,
     pub week_resets_at: Option<DateTime<Utc>>,
+    /// For plans counted by the month.
+    #[serde(default)]
+    pub month: Option<f64>,
+    #[serde(default)]
+    pub month_resets_at: Option<DateTime<Utc>>,
     pub available_at: Option<DateTime<Utc>>,
     /// Weekly allowance left per hour until it resets: higher means it is
     /// lost sooner if unused, so it should be spent first.
@@ -63,6 +73,12 @@ fn week_window(a: &AccountView) -> Option<&LimitView> {
         .next()
 }
 
+fn month_window(a: &AccountView) -> Option<&LimitView> {
+    a.limits
+        .iter()
+        .find(|l| fresh(l) && l.window.scope.is_none() && l.window.kind == LimitKind::Monthly)
+}
+
 fn dur(secs: i64) -> String {
     let s = secs.max(0);
     if s >= 86_400 {
@@ -84,31 +100,39 @@ pub fn rank(
         .map(|a| {
             let five = short_window(a);
             let week = week_window(a);
+            let month = month_window(a);
             let pct = |l: Option<&LimitView>| l.and_then(|l| l.window.percent);
             let mut p = Pick {
                 account: a.account.clone(),
                 name: a.name.clone(),
+                agent: a.agent.clone(),
                 verdict: Verdict::Use,
                 reason: String::new(),
                 homes: a.homes_now.iter().map(|h| h.label.clone()).collect(),
                 five_hour: pct(five),
                 week: pct(week),
                 week_resets_at: week.and_then(|l| l.window.resets_at),
+                month: pct(month),
+                month_resets_at: month.and_then(|l| l.window.resets_at),
                 available_at: None,
                 urgency: None,
             };
             let policy = policies.get(&a.account).map(String::as_str).unwrap_or("ok");
             let mut parts = Vec::new();
-            if let Some(w) = p.week {
-                let r = p.week_resets_at.map_or(String::new(), |t| {
+            for (name, used, resets) in [
+                ("week", p.week, p.week_resets_at),
+                ("month", p.month, p.month_resets_at),
+            ] {
+                let Some(u) = used else { continue };
+                let r = resets.map_or(String::new(), |t| {
                     format!(", resets in {}", dur((t - now).num_seconds()))
                 });
-                parts.push(format!("week {w:.0}% used{r}"));
+                parts.push(format!("{name} {u:.0}% used{r}"));
             }
             if let Some(f) = p.five_hour {
                 parts.push(format!("5-hour {f:.0}%"));
             }
-            let blocked = [five, week]
+            let blocked = [five, week, month]
                 .into_iter()
                 .flatten()
                 .filter(|l| l.window.percent.unwrap_or(0.0) >= 100.0)
@@ -127,17 +151,23 @@ pub fn rank(
                     0,
                     format!("at its limit for {}", dur((t - now).num_seconds())),
                 );
-            } else if p.week.is_none() && p.five_hour.is_none() {
+            } else if p.week.is_none() && p.month.is_none() && p.five_hour.is_none() {
                 p.verdict = Verdict::Unknown;
                 parts.push("no current numbers (fleet status --refresh)".into());
             } else {
-                let week_left = 100.0 - p.week.unwrap_or(0.0);
+                // The long window with the least left decides.
+                let (long_used, long_resets) = match (p.week, p.month) {
+                    (Some(w), Some(m)) if m > w => (m, p.month_resets_at),
+                    (None, Some(m)) => (m, p.month_resets_at),
+                    (w, _) => (w.unwrap_or(0.0), p.week_resets_at),
+                };
+                let long_left = 100.0 - long_used;
                 let five_left = 100.0 - p.five_hour.unwrap_or(0.0);
-                let hours = p.week_resets_at.map_or(168.0, |t| {
+                let hours = long_resets.map_or(168.0, |t| {
                     ((t - now).num_seconds() as f64 / 3600.0).max(1.0)
                 });
-                p.urgency = Some(week_left / hours);
-                p.verdict = if week_left < 5.0 || five_left < 10.0 {
+                p.urgency = Some(long_left / hours);
+                p.verdict = if long_left < 5.0 || five_left < 10.0 {
                     Verdict::NearlyOut
                 } else if policy == "ask" {
                     Verdict::AskFirst
@@ -153,7 +183,7 @@ pub fn rank(
         })
         .collect();
     out.sort_by(|a, b| {
-        a.verdict.cmp(&b.verdict).then(
+        a.agent.cmp(&b.agent).then(a.verdict.cmp(&b.verdict)).then(
             b.urgency
                 .unwrap_or(0.0)
                 .partial_cmp(&a.urgency.unwrap_or(0.0))
@@ -198,6 +228,7 @@ mod tests {
             label: None,
             name: key.into(),
             vendor: "v".into(),
+            agent: Some("a".into()),
             plan: None,
             org_name: None,
             email: None,
@@ -287,5 +318,43 @@ mod tests {
         let r = rank(&accounts, &BTreeMap::new(), now);
         assert_eq!(r[0].account, "roomy");
         assert_eq!(r[1].verdict, Verdict::NearlyOut);
+    }
+
+    #[test]
+    fn agents_rank_apart_and_a_monthly_plan_counts() {
+        let now = Utc::now();
+        let month = |p: f64| {
+            let mut l = lim("monthly", p, 400, now);
+            l.window.kind = LimitKind::Monthly;
+            l
+        };
+        let grok = |key: &str, p: f64| {
+            let mut a = acct(key, vec![month(p)], true);
+            a.agent = Some("g".into());
+            a
+        };
+        let r = rank(
+            &[
+                grok("g-full", 100.0),
+                grok("g-ok", 82.6),
+                acct("other", vec![lim("seven_day", 97.0, 40, now)], true),
+            ],
+            &BTreeMap::new(),
+            now,
+        );
+        let got: Vec<(&str, Verdict)> = r.iter().map(|p| (p.name.as_str(), p.verdict)).collect();
+        assert_eq!(
+            got,
+            [
+                ("other", Verdict::NearlyOut),
+                ("g-ok", Verdict::Use),
+                ("g-full", Verdict::Blocked),
+            ]
+        );
+        assert!(
+            r[1].reason.starts_with("month 83% used, resets in 16d"),
+            "{}",
+            r[1].reason
+        );
     }
 }

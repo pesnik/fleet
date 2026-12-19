@@ -804,6 +804,7 @@ dependencies = [
  "chrono",
  "dirs 5.0.1",
  "glob",
+ "libc",
  "rusqlite",
  "serde",
  "serde_json",

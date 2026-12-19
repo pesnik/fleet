@@ -88,6 +88,9 @@ enum Cmd {
     },
     /// Which account to use next, and why (a recommendation; Fleet never switches by itself).
     Pick {
+        /// Only this agent's accounts: claude, grok. (They can't stand in for each other.)
+        #[arg(long)]
+        agent: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -238,6 +241,9 @@ enum AccountCmd {
     /// Create a home, run the agent's own sign-in in it, then label the account.
     Add {
         label: String,
+        /// Which agent: claude, grok.
+        #[arg(long, default_value = "claude")]
+        agent: String,
         /// Use this directory instead of Fleet's homes folder.
         #[arg(long)]
         home: Option<PathBuf>,
@@ -255,7 +261,12 @@ enum HomesCmd {
     /// Stop proposing (and reading) homes.
     Ignore { homes: Vec<String> },
     /// Follow a directory the user names.
-    Add { path: PathBuf },
+    Add {
+        path: PathBuf,
+        /// Which agent keeps its state there: claude, grok.
+        #[arg(long, default_value = "claude")]
+        agent: String,
+    },
     /// Sign in (or switch account) in a home, through the agent's own login.
     Login { home: String },
     /// Who a home has been signed in as over time.
@@ -269,7 +280,7 @@ enum HomesCmd {
 }
 
 /// The registry, with the homes the user added made readable (manifest).
-pub fn registry(store: &Store, extra: &[PathBuf]) -> Registry {
+pub fn registry(store: &Store, extra: Option<(&str, &Path)>) -> Registry {
     let added = |agent: &str| -> Vec<PathBuf> {
         store
             .home_records(Some(HomeStatus::Followed))
@@ -277,12 +288,13 @@ pub fn registry(store: &Store, extra: &[PathBuf]) -> Registry {
             .into_iter()
             .filter(|h| h.layout == "user" && h.agent == agent)
             .map(|h| h.path)
+            .chain(extra.filter(|(a, _)| *a == agent).map(|(_, p)| p.into()))
             .collect()
     };
-    let mut claude = added(fleet_claude::ID);
-    claude.extend(extra.iter().cloned());
     let mut r = Registry::new();
-    r.register(Arc::new(fleet_claude::ClaudeCode::with_extra_dirs(claude)));
+    r.register(Arc::new(fleet_claude::ClaudeCode::with_extra_dirs(added(
+        fleet_claude::ID,
+    ))));
     r.register(Arc::new(fleet_grok::GrokBuild::with_extra_dirs(added(
         fleet_grok::ID,
     ))));
@@ -292,7 +304,7 @@ pub fn registry(store: &Store, extra: &[PathBuf]) -> Registry {
 /// Run a sync and return its report; problems go to stderr.
 /// `activity`: also ingest transcripts (needed for usage; slow on big histories).
 pub fn run_sync(store: &Store, mode: LimitMode, activity: bool) -> Result<SyncReport> {
-    let r = sync(&registry(store, &[]), &Host::new(), store, mode, activity)?;
+    let r = sync(&registry(store, None), &Host::new(), store, mode, activity)?;
     for e in &r.errors {
         eprintln!("fleet: {e}");
     }
@@ -302,7 +314,7 @@ pub fn run_sync(store: &Store, mode: LimitMode, activity: bool) -> Result<SyncRe
 /// A sync that refreshes limits older than `max_age` seconds.
 pub fn run_sync_fresh(store: &Store, max_age: i64) -> Result<SyncReport> {
     let r = fleet_core::sync::sync_with(
-        &registry(store, &[]),
+        &registry(store, None),
         &Host::new(),
         store,
         LimitMode::Probe,
@@ -409,6 +421,7 @@ pub fn status_data(store: &Store) -> Result<StatusData> {
 pub fn status_json(store: &Store, errors: &[String]) -> Result<Value> {
     let mut v = serde_json::to_value(status_data(store)?)?;
     v["errors"] = json!(errors);
+    v["agents"] = json!(agent_names(store));
     if let Some(accts) = v["accounts"].as_array_mut() {
         for a in accts {
             let key = a["account"].as_str().unwrap_or_default().to_string();
@@ -424,10 +437,28 @@ pub fn status_json(store: &Store, errors: &[String]) -> Result<Value> {
     Ok(v)
 }
 
-pub fn pick_json(store: &Store) -> Result<Value> {
-    let ranked =
-        fleet_core::pick::rank(&store.accounts(Utc::now())?, &store.policies()?, Utc::now());
-    Ok(serde_json::to_value(ranked)?)
+/// The ranked accounts, of one agent if named.
+pub fn picks(store: &Store, agent: Option<&str>) -> Result<Vec<fleet_core::pick::Pick>> {
+    let id = agent
+        .map(|a| Ok::<_, anyhow::Error>(agent_named(&registry(store, None), a)?.manifest().id))
+        .transpose()?;
+    let now = Utc::now();
+    let mut ranked = fleet_core::pick::rank(&store.accounts(now)?, &store.policies()?, now);
+    ranked.retain(|p| id.is_none() || p.agent.as_deref() == id);
+    Ok(ranked)
+}
+
+pub fn pick_json(store: &Store, agent: Option<&str>) -> Result<Value> {
+    Ok(serde_json::to_value(picks(store, agent)?)?)
+}
+
+/// Agent id → name, for display.
+pub fn agent_names(store: &Store) -> std::collections::BTreeMap<String, String> {
+    registry(store, None)
+        .adapters()
+        .iter()
+        .map(|a| (a.manifest().id.to_string(), a.manifest().name.to_string()))
+        .collect()
 }
 
 pub fn accounts_json(store: &Store) -> Result<Value> {
@@ -456,7 +487,7 @@ pub fn recent_conversations(
 ) -> Result<Vec<fleet_core::store::Conversation>> {
     let since = Utc::now() - parse_since(since)?;
     let mut list = store.conversations(Some(since), limit)?;
-    let reg = registry(store, &[]);
+    let reg = registry(store, None);
     let host = Host::new();
     let mut homes = std::collections::BTreeMap::new();
     for h in store.home_records(None)? {
@@ -623,22 +654,37 @@ fn expand_tilde(p: &Path) -> PathBuf {
     }
 }
 
-fn fleet_homes_dir() -> PathBuf {
+fn fleet_homes_dir(agent: &str) -> PathBuf {
     dirs::data_local_dir()
         .unwrap_or_else(|| PathBuf::from("."))
-        .join("fleet/homes/claude-code")
+        .join("fleet/homes")
+        .join(agent)
 }
 
-fn first_adapter(registry: &Registry) -> Result<Arc<dyn fleet_core::AgentAdapter>> {
-    registry
-        .adapters()
-        .first()
+/// An agent the user named: its id ("grok-build"), the id's first word
+/// ("grok"), or its name ("Grok Build").
+fn agent_named(reg: &Registry, name: &str) -> Result<Arc<dyn fleet_core::AgentAdapter>> {
+    let n = name.trim().to_lowercase();
+    reg.adapters()
+        .iter()
+        .find(|a| {
+            let m = a.manifest();
+            m.id == n || m.id.split('-').next() == Some(n.as_str()) || m.name.to_lowercase() == n
+        })
         .cloned()
-        .context("no agent adapter is registered")
+        .with_context(|| {
+            let known: Vec<&str> = reg
+                .adapters()
+                .iter()
+                .filter_map(|a| a.manifest().id.split('-').next())
+                .collect();
+            format!("no agent '{name}' (known: {})", known.join(", "))
+        })
 }
 
-fn account_add(label: &str, home: Option<PathBuf>) -> Result<u8> {
+fn account_add(label: &str, agent: &str, home: Option<PathBuf>) -> Result<u8> {
     let store = Store::open_default()?;
+    let agent = agent_named(&registry(&store, None), agent)?.manifest().id;
     if label.trim().is_empty() {
         bail!("give the account a label, e.g. `fleet account add work`");
     }
@@ -651,12 +697,12 @@ fn account_add(label: &str, home: Option<PathBuf>) -> Result<u8> {
     }
     let (path, layout) = match home {
         Some(p) => (expand_tilde(&p), "user"),
-        None => (fleet_homes_dir().join(label.trim()), "fleet"),
+        None => (fleet_homes_dir(agent).join(label.trim()), "fleet"),
     };
     std::fs::create_dir_all(&path).with_context(|| format!("creating {}", path.display()))?;
     let host = Host::new();
-    let reg = registry(&store, std::slice::from_ref(&path));
-    let adapter = first_adapter(&reg)?;
+    let reg = registry(&store, Some((agent, &path)));
+    let adapter = agent_named(&reg, agent)?;
     let h = adapter.home_at(&host, &path, layout)?;
     store.upsert_home(&h, Utc::now())?;
     store.set_home_status(&h.id, HomeStatus::Followed)?;
@@ -670,7 +716,12 @@ fn account_add(label: &str, home: Option<PathBuf>) -> Result<u8> {
     if code != 0 {
         eprintln!("fleet: the login exited with status {code}");
     }
-    let report = sync(&reg, &host, &store, LimitMode::Cached, false)?;
+    let mut report = sync(&reg, &host, &store, LimitMode::Cached, false)?;
+    if code == 0 {
+        report
+            .errors
+            .extend(fleet_core::sync::read_login(&reg, &host, &store, &h)?.errors);
+    }
     for e in &report.errors {
         eprintln!("fleet: {e}");
     }
@@ -691,9 +742,10 @@ fn account_add(label: &str, home: Option<PathBuf>) -> Result<u8> {
         }
         None => {
             println!(
-                "Not signed in yet. Run `claude auth login` with CLAUDE_CONFIG_DIR={} (or retry \
-                 `fleet account add`), then `fleet accounts label <account> {label}`.",
-                h.path.display()
+                "Not signed in yet. Try again with `fleet homes login '{}'`, then name the \
+                 account: `fleet accounts label <account> '{}'`.",
+                h.path.display(),
+                label.trim()
             );
             Ok(1)
         }
@@ -824,6 +876,7 @@ fn continue_as(o: &ContinueOpts) -> Result<u8> {
     // `--as` names a home (continue there, as whoever is signed in) or an account
     // (continue in the home where it was most recently used).
     let (to, to_account) = match store.resolve_home(&o.target) {
+        Ok(h) if h.status == HomeStatus::Followed && h.agent != loc.agent => (h, String::new()),
         Ok(h) if h.status == HomeStatus::Followed => {
             let account = store
                 .current_login(&h.id)?
@@ -836,6 +889,18 @@ fn continue_as(o: &ContinueOpts) -> Result<u8> {
             (home_for_account(&store, &account)?, account)
         }
     };
+    if to.agent != loc.agent {
+        let names = agent_names(&store);
+        let name = |a: &str| names.get(a).cloned().unwrap_or_else(|| a.to_string());
+        bail!(
+            "that conversation is {}'s, and {} is a {} home: a conversation can't move between \
+             agents. (To hand the work over, print a brief with --fresh --print-brief, aimed at \
+             one of its own agent's homes.)",
+            name(&loc.agent),
+            to.label,
+            name(&to.agent)
+        );
+    }
     if to.id == loc.home_id && !o.fresh {
         bail!(
             "that session is already in {} ({}); resume it there, or use --fresh",
@@ -859,7 +924,7 @@ fn continue_as(o: &ContinueOpts) -> Result<u8> {
     let from = store
         .home_record(&loc.home_id)?
         .context("the session's home is unknown")?;
-    let reg = registry(&store, &[]);
+    let reg = registry(&store, None);
     let adapter = reg
         .get(&from.agent)
         .cloned()
@@ -1069,14 +1134,21 @@ fn homes_cmd(cmd: HomesCmd) -> Result<u8> {
                 println!("ignoring {} ({})", h.label, h.path.display());
             }
         }
-        HomesCmd::Add { path } => {
+        HomesCmd::Add { path, agent } => {
             let path = std::fs::canonicalize(expand_tilde(&path))
                 .with_context(|| format!("{} does not exist", path.display()))?;
-            let reg = registry(&store, std::slice::from_ref(&path));
-            let h = first_adapter(&reg)?.home_at(&Host::new(), &path, "user")?;
+            let agent = agent_named(&registry(&store, None), &agent)?.manifest().id;
+            let reg = registry(&store, Some((agent, &path)));
+            let adapter = agent_named(&reg, agent)?;
+            let h = adapter.home_at(&Host::new(), &path, "user")?;
             store.upsert_home(&h, Utc::now())?;
             store.set_home_status(&h.id, HomeStatus::Followed)?;
-            println!("following {} ({})", h.label, h.path.display());
+            println!(
+                "following {} ({}) as a {} home",
+                h.label,
+                h.path.display(),
+                adapter.manifest().name
+            );
             let r = sync(&reg, &Host::new(), &store, LimitMode::Cached, false)?;
             r.errors.iter().for_each(|e| eprintln!("fleet: {e}"));
         }
@@ -1132,7 +1204,7 @@ fn home_login(store: &Store, home: &str) -> Result<u8> {
             "{running} session(s) are running in this home; they may switch to the new login."
         );
     }
-    let reg = registry(store, &[]);
+    let reg = registry(store, None);
     let adapter = reg
         .get(&h.agent)
         .cloned()
@@ -1142,6 +1214,8 @@ fn home_login(store: &Store, home: &str) -> Result<u8> {
         eprintln!("fleet: the login exited with status {code}");
     }
     run_sync(store, LimitMode::Cached, false)?;
+    let read = fleet_core::sync::read_login(&reg, &Host::new(), store, &h.to_home())?;
+    read.errors.iter().for_each(|e| eprintln!("fleet: {e}"));
     match store.current_login(&h.id)?.and_then(|l| l.account) {
         Some(a) if Some(&a) == before.as_ref() => {
             println!("Still signed in as {}.", account_name(&a, &labels))
@@ -1227,14 +1301,13 @@ fn run(cmd: Cmd) -> Result<u8> {
             once,
             json,
         } => watch::run(interval, json, once),
-        Cmd::Pick { json } => {
+        Cmd::Pick { agent, json } => {
             let st = Store::open_default()?;
             run_sync(&st, LimitMode::Cached, false)?;
-            let v = pick_json(&st)?;
+            let picks = picks(&st, agent.as_deref())?;
             if json {
-                print_json(&v);
+                print_json(&serde_json::to_value(&picks)?);
             } else {
-                let picks: Vec<fleet_core::pick::Pick> = serde_json::from_value(v)?;
                 print!("{}", render::picks(&picks));
             }
             Ok(0)
@@ -1255,8 +1328,8 @@ fn run(cmd: Cmd) -> Result<u8> {
             Ok(0)
         }
         Cmd::Account {
-            cmd: AccountCmd::Add { label, home },
-        } => account_add(&label, home),
+            cmd: AccountCmd::Add { label, agent, home },
+        } => account_add(&label, &agent, home),
         Cmd::Homes { cmd: Some(cmd), .. } => homes_cmd(cmd),
         Cmd::Homes {
             cmd: None,
@@ -1285,7 +1358,7 @@ fn run(cmd: Cmd) -> Result<u8> {
                 Ok(h) if h.status == HomeStatus::Followed => h,
                 _ => home_for_account(&st, &st.resolve_account(&account)?)?,
             };
-            let reg = registry(&st, &[]);
+            let reg = registry(&st, None);
             let adapter = reg
                 .get(&home.agent)
                 .cloned()
