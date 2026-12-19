@@ -1,15 +1,9 @@
 # The pet: evidence and concept
 
-The pet in the app (`crates/fleet-tray/src/pet.html`) comes from here.
-`concept.png`, the first idea, is drawn by `render.html` (our own shader, no
-third-party art) from `concept.json`.
-
-To play with it in a browser, run `python3 -m http.server` at the top of the
-repository and open `localhost:8000/design/pet/play.html`. `motion.py` draws the clips (joints posed
-over time, 24 frames a second, transparent) with `render-motion.html`.
-
-    python3 motion.py cat <folder> 288     # draw the cat's movements
-    python3 motion.py ship cat <folder>    # compress them into the app
+The pet in the app (`crates/fleet-tray/src/pet/`) started here. `concept.png`,
+the first idea, is drawn by `render.html` from `concept.json`. Until December 2026
+the pet was drawings played back; since then it has a body with physics, and
+nothing is drawn in advance (`docs/ARCHITECTURE.md` §10).
 
 - **Acts out the work:** spells at a laptop, with headphones, or juggling. (At
   first these showed how many sessions ran, but anyone with three or more only

@@ -320,18 +320,29 @@ change. Repeated dismissals offer a rule: "Stop suggesting personal for this pro
 
 ### How it behaves
 
-- It has a life of its own: it walks, runs and leaps, washes, stretches and chases
-  its tail, never the same thing twice in a row. Free to roam, it uses the bottom
-  of the screen, where it is least in the way; otherwise it stays exactly where it
-  is and does the rest on the spot. It stands still while you are near it or its bubble is open, and does
-  nothing when nobody has touched the mouse for two minutes. The charm is the
-  point, but it never hides news: what happens to your work comes first.
+- It has a life of its own, from a few needs that rise and fall (rest, play,
+  grooming, curiosity, company): it sits and watches, washes with a paw, scratches
+  an ear, stretches, loafs, naps curled up, rolls on its side, chases its tail,
+  plays with a ball of yarn, walks, trots and jumps onto the tops of windows. Free
+  to roam, it uses the bottom of the screen and the windows on it; otherwise it
+  stays where it is and does the rest on the spot. It sits still while you are
+  near it or its bubble is open, and naps when nobody has touched the mouse for two
+  minutes. The charm is the point, but it never hides news: what happens to your
+  work comes first.
+- It notices what is around it: a window that opens or comes to the front (it
+  turns to look), that you type (it types along with you, and stays out of the
+  way), the time of day (sleepier at night), a computer saving its battery
+  (calmer). It knows only where windows are and which app they belong to: never
+  titles, what they show, or which keys you press.
+- It remembers what happened lately (you stroked it, threw it, it jumped onto the
+  Ghostty window) and tells its brain where it is and what it did, so it can talk
+  about it (§12).
 - Click the pet: what it has to say, or a summary. Click a button: the action,
   with its preview.
-- It answers touch: stroke it and it purrs, poke it too often and it turns its
-  back, pick it up and it dangles, throw it and it lands (dizzy, if thrown hard).
-  Put down gently, it stays where you put it, and remembers where. At the edge of
-  the screen it tucks in and peeks, and comes out when it has something to say.
+- It answers touch: stroke it and it purrs, poke it and it turns to you, pull its
+  tail or poke it too often and it puffs up, arches and turns its back; pick it up
+  by the scruff and it dangles, throw it and it turns in the air and lands on its
+  feet (dizzy, if shaken).
 - Only the pet and its bubble take the mouse. Clicks around them go to what is
   behind.
 - It never takes the keyboard, makes a sound, or covers a full-screen app. It
@@ -342,44 +353,47 @@ change. Repeated dismissals offer a rule: "Stop suggesting personal for this pro
 
 ### What it looks like
 
-Its own character, not another company's mascot: a small furry animal in a
-captain's cap with Fleet's F. There are three, a cat (the first choice), an otter
-and a duckling, and they all do the same things. `design/pet/README.md` has the
-evidence for how it looks and moves. The logo itself never changes.
-
-Characters are a folder of drawings, one file of frames per movement
-(`crates/fleet-tray/pets`), and contain no code, so people can make and share
-their own later.
+Its own character, not another company's mascot: a kitten-proportioned cat, in
+calico, ginger, grey or black (`COAT` in `pet/fur.js`: a colour for every place on
+the body, so more can be added without code). Fleet's captain's cap is a choice,
+off by default. Each running piece of work is a kitten beside it (at most five,
+then a number), with a collar that is green when it works, orange when it waits
+for you (it waves) and red when it stopped (it sleeps). The kittens have bodies
+too: they follow it, and jump up after it.
 
 ### How big it is
 
 Fitted to the screen it's on: 10% of the usable height, between 72 and 120
-points, so that its face and what it holds can be read. That is 88 on a 13-inch
-laptop, 104 on a 16-inch one and 120 on a 27-inch display. Moving it to another screen refits it. Only the
-character scales; the bubble's text keeps the system's reading size, because text
-should not shrink on a small laptop. Settings offers a step smaller or larger.
+points, so that its face can be read. Moving it to another screen refits it. Only
+the character scales; the bubble's text keeps the system's reading size, because
+text should not shrink on a small laptop. Settings offers a step smaller or larger.
 
 ### How it's built
 
-A second small, transparent window of the menu bar app, reading the same
-suggestions as the panel. The page moves the character; the app moves the window
-and says where the mouse is. Movement is drawn in advance (`design/pet`) and
-played back: 12 steps a second on its own, 24 while it reacts, 30 while it walks,
-60 in the air, one when nobody has touched the mouse for two minutes. It needs the loop
-(§6) first: a pet that reacts a minute late looks broken.
+Nothing is recorded: it has a body.
 
-What it costs, measured on an M3 Pro at the large size with sessions beside it
-(December 2026): 7 to 8% of one processor core, and about 320 MB for the whole
-menu bar app. The system's web view alone takes 126 MB as soon as anything in it
-moves. Getting lower means drawing without a web view.
+- **Skeleton and physics** (`pet/body.js`): 28 weighted points (spine, head, four
+  legs, tail) in a world with gravity. Each moment it works out how it means to
+  hold itself (a posture, steps of a real gait: walk, trot; gallop exists but isn't
+  used), and muscles pull the body towards that by shape matching (Müller et al.
+  2005). They cannot lift it: it moves because its paws push on the ground, falls
+  when they don't, and rights itself in the air.
+- **Fur** (`pet/fur.js`): one skin made at start from rounded shapes on the bones,
+  bent by them on the graphics chip, drawn 16 times further out with thinner hairs
+  (shell fur, Lengyel et al. 2001), combed along the body. WebGL 2.
+- **Behaviour** (`pet/alive.js`): small programs that say what they want (go
+  there, sit, put this paw there, look at that). Any can be broken off; the next
+  starts from wherever the body is.
+- **Its window covers the screen and never moves.** The page moves the picture
+  inside it in the same frame as it draws it. (A window that follows the animal
+  always arrives a moment late, and the picture shakes: people felt sick.) The
+  drawn body is the simulated one with the jolts of each footfall smoothed out,
+  most at the head; planted paws are not smoothed, so they don't slide.
+- It draws in step with the display: every frame while something moves, every
+  other one at rest, 15 a second asleep, two when nobody is there.
 
-**Built so far:** the window, the moods, its own life, touch, suggestions with their steps, the
-three characters, the size, and quiet for an hour. "Done" is a short happy moment, not
-yet a list of results. Focus modes, the morning greeting, offered rules and
-shared characters are not built.
-
-**Worth keeping if**, after two weeks, people who turned it on still have it on,
-and stopped work starts again sooner than before. Otherwise it goes.
+Not yet measured on the new body: what it costs (the old drawings took 7 to 8% of
+one core and about 320 MB for the whole app).
 
 ## 11. Productivity
 

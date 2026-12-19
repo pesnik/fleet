@@ -207,7 +207,6 @@ pub fn try_out(p: &Provider, dir: &Path) -> Result<Trial> {
         label: "Move \"Example\" to spare".into(),
     }];
     let q = Question {
-        kind: "cat",
         facts: "Accounts:\n- main: 100% used, no room\n- spare: 20% used, 80% left\nSessions:\n- \"Example\": stopped at a limit, account main\n",
         steps: &steps,
         before: &[],
@@ -315,7 +314,6 @@ pub(crate) mod tests {
 
     fn question(steps: &[Step]) -> Question<'_> {
         Question {
-            kind: "cat",
             facts: "spare: 80% left",
             steps,
             before: &[],

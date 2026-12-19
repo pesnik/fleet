@@ -724,7 +724,7 @@ fn main() {
                     "listen" => p.listen(m["on"] == true),
                     "ask" => {
                         let said = json!({
-                            "text": m["text"], "before": m["before"], "kind": prefs_now.pet_kind,
+                            "text": m["text"], "before": m["before"], "around": m["around"],
                         });
                         let argv = ["ask".to_string(), "--stdin".into()];
                         spawn(&proxy, BRAIN, move || {
@@ -736,14 +736,16 @@ fn main() {
                         spawn(&proxy, PET, move || take_offer(&o, &f));
                     }
                     "release" => p.release(),
-                    "settle" => p.settle(false),
+                    "settle" => p.settle(),
+                    "windows" => p.look_for_windows(),
                     "move" => p.go(n("x"), n("y")),
                     "drop" => {
-                        p.settle(m["tuck"] == true);
+                        p.settle();
                         prefs_now.pet_at = Some(p.at());
                         let _ = prefs_now.save();
                     }
                     "menu" => p.menu(&menu),
+                    "fault" => eprintln!("pet: {}", m["m"].as_str().unwrap_or("")),
                     "panel" => {
                         if let Some(r) = last_rect.or_else(|| tray.as_ref().and_then(|t| t.rect()))
                         {

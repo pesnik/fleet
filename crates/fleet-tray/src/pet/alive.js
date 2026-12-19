@@ -1,0 +1,270 @@
+/* What it does with its body (`body.js`), and what shows on its face.
+
+   A deed is a small program that says what it wants: go there, hold yourself
+   like this, look at that, put this paw there. The body works out how, so a deed
+   can be broken off at any moment and the next one starts from wherever it is.
+   What it feels like doing comes from a few needs that rise and fall (`feel`).
+
+   Places are in the body's own units here; `S` is how many points one unit has. */
+const Alive=host=>{
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v)),mix=(a,b,t)=>a+(b-a)*t,some=(a,b)=>a+Math.random()*(b-a),pick=l=>l[Math.random()*l.length|0],hyp=Math.hypot,PI=Math.PI;
+const CALM=matchMedia('(prefers-reduced-motion: reduce)').matches,AWAY=120;
+const b=Body(),w=b.want,fur=Fur(host.canvas,host.kind);
+let S=65,scr={x:0,y:0,w:1440,h:900},wins=[],now=0,placed=false,roam=true;
+const mouse={x:-1e5,y:-1e5,at:-1e3,v:0,play:0};
+const feel={rest:.2,play:.4,groom:.2,look:.5,love:.5}; // needs, 0 to 1
+const face={ears:[[.3,0],[.3,0]],pupil:.6,lids:[1,1],smile:0,mouth:0,puff:0,look:[0,0]},to={ear:[.3,0],pupil:.6,lid:1,smile:0,mouth:0,puff:0};
+let blink=2,wink=0,slow=0,deed=null,name='',then=null,calmTo=0,work=null,asleep=false,loose=0,hatV=[0,0,0],hat=[0,0,0],things=[],ball=null,laptop=null,aim=null,watchIt=null; // what a deed looks at; else what moves
+const clock=host.clock||(()=>performance.now()/1000);
+
+/* The world: the bottom of the screen, and the top edges of the windows on it. */
+const X=px=>px/S,Y=py=>-py/S;
+function world(){
+  // There is ground in front of it: what it stretches towards the person is drawn lower.
+  const f=[{a:X(scr.x),b:X(scr.x+scr.w),y:Y(scr.y+scr.h)+.32,id:0}];
+  wins.forEach((r,i)=>{ // what is in front of an edge hides it; so does the top of the screen
+    if(r.y<scr.y+S*2.3||r.y>scr.y+scr.h-S*1.2||r.w<S*3)return;
+    let parts=[[Math.max(r.x,scr.x),Math.min(r.x+r.w,scr.x+scr.w)]];
+    for(const q of wins.slice(0,i))if(q.y<r.y+2&&q.y+q.h>r.y-S*1.2)parts=parts.flatMap(([a,c])=>[[a,Math.min(c,q.x)],[Math.max(a,q.x+q.w),c]].filter(([s,t])=>t-s>S*1.6));
+    parts.forEach(([a,c])=>{if(c-a>S*2)f.push({a:X(a)+.1,b:X(c)-.1,y:Y(r.y),id:r.id,app:r.app})})});
+  b.floors=f;b.walls=[X(scr.x),X(scr.x+scr.w)]}
+const on=()=>b.floors.reduce((m,f)=>b.at.x>=f.a-.3&&b.at.x<=f.b+.3&&Math.abs(f.y-b.at.y)<.12&&(!m||f.id)?f:m,null);
+
+/* Senses: what it notices around it, and remembers for a while. The same things
+   steer its body and are told to its brain, in words. */
+let keyAt=-1e3,keys=0,front=null,known=new Set,frontApp='',low=false,diary=[],stood=0;
+const hour=()=>new Date().getHours(),night=()=>hour()>=23||hour()<6,typing=()=>now-keyAt<2.5;
+const note=s=>{if(diary.length&&diary[diary.length-1].s===s)diary.pop();diary.push({t:now,s});if(diary.length>8)diary.shift()};
+const where=()=>{const f=on();return f?.id?`on top of the ${f.app||'a'} window`:'at the bottom of the screen'};
+const ago=t=>{const m=Math.round((now-t)/60);return m<1?'just now':m<60?m+' min ago':Math.round(m/60)+' h ago'};
+const DOING={sit:'sitting',walk:'walking',climb:'climbing onto a window',type:'typing at your little laptop',nap:'napping',loaf:'lying like a loaf of bread',wash:'washing',scratch:'scratching your ear',stretch:'stretching',play:'playing with a ball of yarn',zoom:'running around',roll:'lying on your side',flop:'lying on your side',purr:'purring',hunt:'stalking the mouse pointer',bat:'boxing at the mouse pointer',notice:'looking at something new',chase:'chasing your tail',sniff:'sniffing'};
+function sense(){
+  const d=new Date(),at=(b.at.x-b.walls[0])/(b.walls[1]-b.walls[0]),up=Math.round((b.at.y-b.floors[0].y)*S),m=mouse,apps=[...new Set(wins.map(q=>q.app).filter(Boolean))].slice(0,8),most=Object.entries({'sleepy':feel.rest,'playful':feel.play,'curious':feel.look,'loved':feel.love}).sort((a,c)=>c[1]-a[1]).slice(0,2).map(e=>e[0]);
+  return['Where you are and what is around you:',
+    `- you are ${where()}, ${at<.33?'on the left':at>.67?'on the right':'in the middle'}${up>20?`, ${up} points above the bottom`:''}`,
+    `- before they spoke to you, you were ${DOING[before]||'sitting'}; you feel ${most.join(' and ')}`,
+    `- it is ${d.toLocaleDateString('en',{weekday:'long'})}, ${d.toTimeString().slice(0,5)}${night()?', late at night':''}${low?', and the computer saves its battery':''}`,
+    frontApp&&`- they are using ${frontApp}`,apps.length>1&&`- open windows: ${apps.join(', ')}`,
+    kits.length&&`- ${kits.length===1?'a kitten is':kits.length+' kittens are'} with you, one for each running session`,
+    ...diary.slice(-6).map(e=>`- ${ago(e.t)}: ${e.s}`)].filter(Boolean).join('\n')}
+let before='sit';
+
+/* Needs. */
+function need(dt){const still=b.speed<.3;
+  feel.rest=clamp(feel.rest+dt*(asleep?-.02:(still?.0015:.02)*(night()?3:1)),0,1);feel.play=clamp(feel.play+dt*(asleep?.004:.008),0,1);feel.groom=clamp(feel.groom+dt*.006,0,1);feel.look=clamp(feel.look+dt*.02,0,1);feel.love=clamp(feel.love-dt*.002,0,1)}
+
+/* Deeds. `yield` waits for the next moment. */
+const wait=function*(s){const t=now+s;while(now<t)yield};
+const hold=(p,o={})=>{w.posture=p;w.speed=0;w.nod=0;w.tilt=0;w.tail=o.tail??null;w.sway=o.sway??.10;w.beat=o.beat??.9;w.reach=[null,null,null,null];to.ear=o.ear||[.3,0];to.pupil=o.pupil??.6;to.lid=o.lid??1;to.smile=o.smile??0;to.mouth=to.puff=0;b.hurry=false;w.quick=false;w.flip=right()?1:-1};
+const right=()=>Math.cos(b.yaw)>=0,nigh=()=>right()?1:0; // the paw on the person's side
+
+const you=(d=.95)=>{w.yaw=right()?d:PI-d};                 // turned towards the person
+const side=(r=right(),d=.16)=>{w.yaw=r?d:PI-d};            // along the screen
+const eye=(f=0,u=0)=>{const a=b.yaw+f;return[b.x[12]+9*Math.cos(a),b.x[13]+u,b.x[14]+9*Math.sin(a)]};
+const person=()=>[b.x[12]+Math.cos(b.yaw)*1.5,b.x[13]+.6,b.x[14]+12];
+const limits=()=>{const f=on()||b.floors[0];return[f.a+.9,f.b-.9]};
+function*go(x,v=2.2){const[lo,hi]=limits();x=clamp(x,lo,hi);const t=now+12;hold('stand',{tail:v>4?.9:1.25,sway:.12,ear:[.12,0]});
+  while(now<t){const d=x-b.at.x;if(Math.abs(d)<(v>4?.6:.2))break;side(d>0,.18);aim=v>4?null:[b.x[12]+Math.sign(d)*5,b.x[13]-.3,3.4];w.speed=Math.min(v,.7+Math.abs(d)*2.2);yield}w.speed=0;aim=null;yield*wait(.2)}
+function*jump(x,y,over=.55){const d=x-b.at.x;if(Math.abs(d)>.3)side(d>0,.12);w.speed=0;
+  const t0=now+1.2;while(Math.abs(Math.atan2(Math.sin(w.yaw-b.yaw),Math.cos(w.yaw-b.yaw)))>.25&&now<t0)yield;
+  hold('coil',{ear:[.05,0],pupil:.95,sway:.3,beat:2});aim=[x,y+.4,0];w.quick=true;yield*wait(.42);b.hurry=true;w.posture='fly';b.leap(x,y,over);
+  yield*wait(.12);while(b.flying()){if(b.vy<-3)w.posture='fall';yield}w.posture='stand';aim=null;yield*wait(.30);b.hurry=false}
+function*sit(s=some(3,7)){hold('sit');you(some(.8,1.2));yield*wait(.5);yield*watch(s)}
+function*watch(s){const end=now+s;while(now<end){const r=Math.random();aim=r<.35?person():eye(some(-.9,.9),some(-1,2.5));if(r<.2)slow=1;to.ear=[some(.05,.6),0];w.tilt=r>.85?some(-.3,.3):0;feel.look-=.1;yield*wait(some(.8,2.2))}aim=null;w.tilt=0}
+function*yawn(){to.lid=.05;to.ear=[.9,-.35];w.nod=.35;for(let i=0;i<20;i++){to.mouth=i/20;yield}yield*wait(.7);to.mouth=0;w.nod=0;yield*wait(.25);to.lid=1;to.ear=[.3,0]}
+function*stretch(){side();hold('bow',{tail:1.2,lid:.25,ear:[.7,-.2]});yield*wait(.6);yield*yawn();yield*wait(.4);hold('long',{lid:.5});yield*wait(1.1);hold('stand');yield*wait(.4);feel.rest-=.05}
+// A paw in front of the mouth, licked, then drawn over the ear.
+const point=(f,u,s)=>{const c=Math.cos(b.gazeYaw),n=Math.sin(b.gazeYaw);return[b.x[12]+f*c-s*n,b.x[13]+u,b.x[14]+f*n+s*c]};
+function*wash(){hold('sit',{lid:.35,ear:[.5,0]});you(1.05);yield*wait(.7);const i=nigh(),z=i?1:-1;aim=eye(z*.25,-3.5);
+  for(let k=0;k<3;k++){const t=now;while(now<t+1.2){const q=(now-t)*2*PI*2.1;w.reach[i]=point(.40,-.22+.03*Math.sin(q),z*.10);w.nod=.07*Math.sin(q);to.mouth=.10+.08*Math.sin(q);yield}to.mouth=0;
+    const t2=now;while(now<t2+.95){const u=(now-t2)/.95,a=Math.sin(u*PI);w.reach[i]=point(.16+.16*(1-a),-.15+.48*a,z*(.26+.06*a));w.tilt=-z*.35*a;w.nod=-.25*a;to.lid=.1;face.ears[i][1]=-.5*a;yield}to.lid=.35}
+  w.tilt=0;w.reach[i]=null;feel.groom=0;yield*wait(.4)}
+function*scratch(){hold('sit',{lid:.2,ear:[.9,-.3]});you(.7);yield*wait(.6);const z=nigh(),i=2+z,s=z?1:-1;w.tilt=s*.55;w.nod=-.1;const t=now;while(now<t+1.8){w.reach[i]=point(-.12+.05*Math.sin(now*55),-.10+.05*Math.sin(now*55),s*.36);yield}w.reach[i]=null;w.tilt=0;feel.groom=0;yield*wait(.3);yield*shake()}
+function*shake(){const t=now;to.lid=.1;while(now<t+.7){const a=Math.sin((now-t)*60)*(1-(now-t)/.7);w.tilt=a*.7;face.ears[0][0]=.3+a;face.ears[1][0]=.3-a;hatV[2]+=a*.8;yield}w.tilt=0;to.lid=1}
+function*loaf(s=some(8,16)){hold('loaf',{lid:.6,sway:.05,beat:.4});you(some(.6,1));yield*wait(.8);slow=1;const t=now+s;while(now<t){aim=Math.random()<.4?person():null;to.lid=some(.25,.7);if(Math.random()<.4)slow=1;feel.rest-=.02;yield*wait(some(1.5,4))}aim=null}
+function*nap(s=some(40,100)){yield*yawn();hold('curl',{lid:0,sway:.02,beat:.25,ear:[.5,-.15]});side(right(),.5);aim=null;yield*wait(1);asleep=true;const t=now+s;
+  while(now<t&&feel.rest>.02){yield*wait(some(3,7));if(Math.random()<.35){const e=pick([0,1]);face.ears[e][0]+=.7}if(Math.random()<.15)w.tail=some(-.1,.2)}asleep=false;to.lid=1;yield*wait(.5);yield*stretch()}
+function*flop(s=5){side(right(),.25);hold('side',{lid:.55,sway:.28,beat:.6,ear:[.6,-.1]});aim=person();w.tilt=right()?-.45:.45;yield*wait(s)}
+function*roll(){yield*flop(1);for(let k=0;k<2;k++){const t=now;while(now<t+1.1){const a=Math.sin((now-t)*9);const z=right()?1:-1;w.reach[0]=point(.1+.1*a,-.28+.06*a,z*.45);w.reach[1]=point(.1-.1*a,-.20-.06*a,z*.5);to.smile=.8;yield}w.reach=[null,null,null,null];yield*wait(.5)}feel.play-=.2}
+function*circle(){hold('low',{pupil:1,ear:[.1,0],sway:.7,beat:2});w.posture='stand';b.hurry=true;const z=pick([-1,1]),end=b.yaw+z*2*PI*pick([2,3]);let t=now;while(now<t+4&&(end-b.yaw)*z>.3){w.yaw=b.yaw+z*1.1;w.speed=.9;aim=[b.x[(b.TAIL+6)*3],b.x[(b.TAIL+6)*3+1],b.x[(b.TAIL+6)*3+2]];yield}b.hurry=false;w.speed=0;aim=null;hold('sit',{lid:.7});you();yield*shake();yield*wait(.6);feel.play-=.25}
+function*zoom(){const[lo,hi]=limits();to.pupil=1;for(let k=0;k<pick([2,3]);k++){yield*go(right()===(k%2===0)?hi:lo,7);b.hurry=true;yield*wait(.15);b.hurry=false}feel.play-=.5;feel.rest+=.2;yield*sit(3)}
+function*stalk(at){ // low, slow, then a wiggle and a spring
+  const d0=at()[0]-b.at.x;side(d0>0);hold('low',{pupil:1,ear:[0,0],sway:.22,beat:1.6});w.quick=true;const t=now+5;
+  while(now<t){const g=at();aim=[g[0],g[1],0];const d=g[0]-b.at.x;side(d>0);w.speed=Math.abs(d)>1.7?1.3:0;if(Math.abs(d)<1.8)break;yield}
+  w.speed=0;const t2=now;while(now<t2+.9){w.yaw=b.yaw+.10*Math.sin((now-t2)*22);const g=at();aim=[g[0],g[1],0];yield}
+  const g=at(),[lo,hi]=limits();yield*jump(clamp(g[0]-(right()?.5:-.5),lo,hi),b.at.y,.7);feel.play-=.3}
+// Paws at something near: the mouse, the ball.
+function*bat(at,n=4){hold('sit',{pupil:1,ear:[.05,0]});w.quick=true;for(let k=0;k<n;k++){const i=k%2,t=now;while(now<t+.30){const g=at(),a=Math.sin((now-t)/.30*PI);aim=[g[0],g[1],.6];const[cx,cy]=[b.x[9],b.x[10]],dx=g[0]-cx,dy=g[1]-cy,l=Math.max(1,hyp(dx,dy)/.68);w.reach[i]=[cx+dx/l*a+.1*Math.cos(b.yaw),cy+dy/l*a-.15*(1-a),b.x[11]+.25+.2*a];yield}w.reach[i]=null;yield*wait(some(.02,.2))}aim=null;feel.play-=.12}
+function*play(){ // a ball of yarn, with weight of its own
+  const[lo,hi]=limits(),d=right()?1:-1;ball={x:clamp(b.at.x+d*1.6,lo-.5,hi+.5),y:b.at.y+2.2,vx:0,vy:0,a:0,until:now+24};
+  yield*wait(.5);for(let k=0;k<5&&ball;k++){const at=()=>[ball?ball.x:b.at.x,ball?ball.y:b.at.y,.1];
+    if(Math.abs(ball.x-b.at.x)>2&&Math.random()<.5)yield*stalk(at);else yield*go(ball.x-(ball.x>b.at.x?1:-1)*.75,4.5);if(!ball)break;
+    side(ball.x>b.at.x);yield*wait(.12);hold('low',{pupil:1,sway:.4,beat:2});aim=at();const i=pick([0,1]),t=now;let hit=false;
+    while(now<t+.35&&ball){const u=(now-t)/.35;w.reach[i]=[mix(b.x[9],ball.x,Math.min(1,u*1.6)),b.at.y+.25+.35*Math.sin(u*PI),.1];if(!hit&&u>.5){hit=true;const s=ball.x>b.at.x?1:-1;if(Math.abs(ball.x-b.at.x)<1.5){ball.vx=s*some(2,6);ball.vy=some(1,6)}}yield}w.reach[i]=null;yield*wait(some(.2,.7))}
+  if(ball)ball.until=now+1.5;feel.play=.05;feel.rest+=.1;note('you played with a ball of yarn');aim=null;yield*sit(2)}
+function*type(s=some(10,20)){ // at a laptop on the floor, paws on the keys
+  const away=kits.length?flank<0:right(),edge=away?b.walls[1]-b.at.x:b.at.x-b.walls[0];side(edge>1.7?away:!away,.62); // not in front of the kittens
+  yield*wait(.5);hold('sit',{ear:[.15,0],pupil:.7,tail:null});yield*wait(.7);const d=b.yaw,c=Math.cos(d),n=Math.sin(d);laptop={x:b.at.x+c*1.02,y:b.at.y,z:b.at.z+n*1.02,yaw:d,k:0};const t=now+s;
+  aim=[laptop.x+c*.3,b.at.y+.35,laptop.z+n*.3];let look=now+some(3,6);
+  while(now<t){if(now>look){look=now+some(4,8);aim=person();slow=1;w.reach[0]=w.reach[1]=null;yield*wait(1.3);aim=[laptop.x+c*.3,b.at.y+.35,laptop.z+n*.3]}
+    for(const i of[0,1]){const z=(i?1:-1)*.13,u=typing()?(keys%2===i?0:.11):Math.max(0,Math.sin(now*(i?19:17)+i*2))*.07, // with the person's own keys, when they type
+        f=.66+.03*Math.sin(now*3+i);w.reach[i]=[b.at.x+c*f-n*z,b.at.y+.08+u,b.at.z+n*f+c*z]}w.nod=.03*Math.sin(now*5);yield}
+  w.reach=[null,null,null,null];aim=null;laptop.until=now+.4;yield*wait(.4)}
+function*climb(){ // up to a window, or down from it
+  const here=on(),all=b.floors.filter(f=>f!==here&&Math.abs(f.y-b.at.y)<6.2&&f.b-f.a>1.8);if(!all.length)return yield*walk();
+  const up=all.filter(f=>f.y>b.at.y),f=all.find(q=>q.id&&q.id===front&&Math.random()<.5)||pick(up.length&&Math.random()<.7?up:all),x=clamp(b.at.x+some(-1.5,1.5),f.a+1,f.b-1);
+  if(Math.abs(x-b.at.x)>3.5)yield*go(x+(b.at.x<x?-1.6:1.6),3);
+  aim=[x,f.y+.3,0];side(x>b.at.x);yield*wait(.7);yield*jump(x,f.y,.6);feel.look-=.3;note(`you jumped ${f.id?`onto the ${f.app||''} window`:'down to the bottom of the screen'}`);yield*sit(4)}
+// Something opened or came to the front: what is that?
+function*notice(q){const x=X(q.x+q.w/2),y=Y(q.y+q.h*.35);hold(w.posture==='loaf'||w.posture==='sit'?w.posture:'sit',{ear:[.02,0],pupil:.95});w.quick=true;aim=[x,y,1.2];if(w.posture==='sit')side(x>b.at.x,.8);yield*wait(some(1.2,2));w.tilt=pick([-.3,.3]);yield*wait(.8);w.tilt=0;feel.look=Math.min(1,feel.look+.25)}
+function*walk(){const[lo,hi]=limits();yield*go(clamp(b.at.x+some(-6,6),lo,hi),pick([1.6,2.2,2.6,5]));feel.look-=.2;if(Math.random()<.5)yield*sniff()}
+function*sniff(){hold('stand',{ear:[.1,0]});w.nod=-.7;aim=eye(0,-2);const t=now;while(now<t+1.3){w.nod=-.7+.05*Math.sin(now*28);yield}w.nod=0;aim=null}
+function*joy(){hold('stand',{pupil:.9,smile:.7,ear:[.1,0],tail:1.4});for(let k=0;k<2;k++)yield*jump(b.at.x,b.at.y,.75);you();yield*wait(.5);hold('sit',{smile:.9});yield*wait(1)}
+function*hello(){hold('stand',{tail:1.45,ear:[.05,0],smile:.5,curl:.2});you(1.1);aim=person();yield*wait(.7);slow=1;to.mouth=.5;yield*wait(.25);to.mouth=0;yield*wait(1)}
+function*ask(){hold('sit',{pupil:.85,ear:[.05,0]});you(1.15);aim=person();yield*wait(.5);host.emote('?');for(let k=0;k<2;k++){to.mouth=.5;const t=now;while(now<t+1.5){w.reach[1]=point(.30,.10+.10*Math.sin((now-t)*9),.42);if(now>t+.25)to.mouth=0;yield}}w.reach[1]=null;yield*wait(1)}
+function*stopped(){yield*yawn();yield*flop(6)}
+function*puzzled(){hold('sit',{ear:[.1,0],pupil:.8});you(1.1);aim=person();w.tilt=.45;host.emote('?');yield*wait(1.6);w.tilt=-.3;yield*wait(.8);w.tilt=0}
+// Too much: a round back, all its hair on end, and then its back turned.
+function*huff(){side(right(),.1);hold('arched',{ear:[1.2,-.6],pupil:1,sway:.25,beat:3});b.hurry=true;aim=pointer();to.puff=1;to.mouth=.5;yield*wait(1.1);to.mouth=0;yield*wait(.4);to.puff=0;hold('sit',{ear:[1.2,-.5],pupil:.25,lid:.6,sway:.5,beat:1.6});w.yaw=right()?-1.2:PI+1.2;aim=null;yield*wait(3.5);you();yield*wait(.6)}
+function*purr(){hold(w.posture==='loaf'||w.posture==='side'?w.posture:'sit',{lid:.08,smile:.9,ear:[.5,-.1],sway:.15});feel.love=Math.min(1,feel.love+.1);host.emote('♥');while(now<calmTo){const g=touchAt();aim=[g[0],g[1]+.5,g[2]+1.2];w.tilt=clamp((g[0]-b.x[12])*.9,-.4,.4);b.impulse(2,0,some(-.25,.25),0);yield}aim=null;w.tilt=0;to.lid=.6;slow=1;yield*wait(1)}
+function*dizzy(){hold('stand',{ear:[1,-.4],lid:.5});b.collapse(1.1);host.emote('✦');yield*wait(1.5);hold('low');aim=null;const t=now;while(now<t+1.3){w.tilt=.4*Math.sin(now*7);w.nod=.2*Math.cos(now*7);yield}hold('sit');yield*shake()}
+function*dance(){side(right(),1);for(let k=0;k<6;k++){hold(k%2?'beg':'sit',{smile:.8,ear:[.2,0]});w.tilt=k%2?.35:-.35;const t=now;while(now<t+.45){w.reach[k%2]=point(.35,.15+.15*Math.sin((now-t)*14),k%2?.3:-.3);yield}host.emote('♪')}hold('sit');yield*wait(.4)}
+function*fall(){w.posture='fall';b.hurry=true;while(b.mode==='air')yield;hold('stand');yield*wait(.4)}
+
+const DEEDS={sit,wash,scratch,stretch,yawn:stretch,loaf,nap,flop,roll,chase:circle,zoom,walk,climb,play,type,sniff,joy,hello,ask,notice,stopped,puzzled,huff,purr,dizzy,dance,look:function*(){yield*sit(3)},run:zoom,
+  leap:function*(){const[lo,hi]=limits();yield*jump(clamp(b.at.x+(right()?1:-1)*some(1.5,3),lo,hi),b.at.y,some(.6,1.2))},hunt:function*(){yield*stalk(pointer)},bat:function*(){side(pointer()[0]>b.at.x,.6);yield*bat(pointer,4)}};
+const QUICK=new Set(['ask','joy','hello','huff','dizzy','puzzled','stopped','purr']);
+function start(n,...a){if(!DEEDS[n])return;asleep=false;if(laptop&&n!=='type')laptop.until??=now+.3;if(name==='play'&&ball)ball.until=now+1;name=n;deed=DEEDS[n](...a);aim=null;w.reach=[null,null,null,null];w.tilt=w.nod=0;b.hurry=false;to.mouth=to.puff=0;wake()}
+
+/* What to do next: what it needs most, with some chance in it. */
+let last='';
+function next(){
+  if(CALM||mouse.near||host.talking()||now-mouse.at>AWAY){last='';return start(now-mouse.at>AWAY?(feel.rest>.15?'nap':'loaf'):CALM?'loaf':'sit')}
+  if(work&&last!=='type'&&Math.random()<.75){last='type';return start('type')}
+  // While the person types it stays out of the way; late at night and on battery it is calm.
+  const calm=typing()||low;if(typing()&&last!=='type'&&Math.random()<.5){last='type';return start('type')}
+  const l=[['sit',.25],['loaf',feel.rest*.8],['nap',work?0:feel.rest>.5?feel.rest:0],['wash',feel.groom],['scratch',feel.groom*.4],['stretch',.15+feel.rest*.2],['roll',feel.love*.3],['chase',feel.play*.35],['sniff',feel.look*.2]];
+  if(roam&&!calm)l.push(['walk',feel.look*.8],['climb',b.floors.length>1?feel.look*.8:0],['play',feel.play*.8],['zoom',feel.play>.7?feel.play*.6:0],['leap',feel.play*.2]);
+  const c=l.filter(([n])=>n!==last).map(([n,v])=>[n,v*v]);let r=Math.random()*c.reduce((a,q)=>a+q[1],0);for(const[n,v]of c)if((r-=v)<=0){last=n;return start(n)}
+  start(last='sit')}
+
+/* The mouse: it watches it, plays with it when it is teased, and enjoys a hand. */
+const pointer=()=>[X(mouse.x),Y(mouse.y),.3],touchAt=()=>[X(mouse.x),Y(mouse.y),.4];
+const nearest=()=>{const g=touchAt();let m=9,i=0;for(let k=0;k<b.N;k++){const d=hyp(b.x[k*3]-g[0],b.x[k*3+1]-g[1]);if(d<m){m=d;i=k}}return[i,m]};
+
+/* The face. */
+function feature(dt){
+  const k=1-Math.exp(-dt*14),m=mouse,seen=now-m.at<6;
+  for(let i=0;i<2;i++){face.ears[i][0]+=(to.ear[0]-face.ears[i][0])*k*.7;face.ears[i][1]+=(to.ear[1]-face.ears[i][1])*k*.7}
+  face.pupil+=(clamp(to.pupil+(m.play>.4?.3:0),0,1)-face.pupil)*k*.5;face.smile+=(to.smile-face.smile)*k;face.puff+=(to.puff-face.puff)*k;face.mouth+=(to.mouth-face.mouth)*Math.min(1,k*1.6);
+  let lid=to.lid;if(now>blink){if(now>blink+.16)blink=now+some(1.6,5);lid*=.02}if(slow>0){slow-=dt*.75;lid*=1-Math.sin(clamp(1-slow,0,1)*PI)**.6}
+  for(let i=0;i<2;i++)face.lids[i]+=(lid-face.lids[i])*Math.min(1,dt*32);
+  // Eyes go first, the head follows.
+  let gx=0,gy=0;const g=aim||(seen&&!asleep?[X(m.x),Y(m.y),2.2]:null);if(g&&!aim&&deed&&!CALM&&hyp(g[0]-b.x[12],g[1]-b.x[13])<7&&b.speed<.5&&!['type','wash','scratch','huff'].includes(name))watchIt=g;else watchIt=null;
+  if(g){const dx=g[0]-b.x[12],dy=g[1]-b.x[13],dz=g[2]-b.x[14],a=Math.atan2(dz,dx)-b.gazeYaw;gx=clamp(Math.atan2(Math.sin(a),Math.cos(a))*1.2,-1,1);gy=clamp((Math.atan2(dy,hyp(dx,dz))-b.gazePitch)*1.4,-1,1)}
+  face.look[0]+=(gx-face.look[0])*Math.min(1,dt*24);face.look[1]+=(gy-face.look[1])*Math.min(1,dt*24);
+  // The cap sits loose: it lags behind jumps and slips a little.
+  const acc=[b.vyHead-(hat.v??0),0];hat.v=b.vyHead;hatV[0]+=(-acc[0]*.16-hat[0]*700*dt)-hatV[0]*20*dt;hat[0]=clamp(hat[0]+hatV[0]*dt,0,.28);if(hat[0]===0)hatV[0]=Math.max(0,hatV[0]);
+  for(const i of[1,2]){hatV[i]+=-hat[i]*260*dt-hatV[i]*12*dt;hat[i]=clamp(hat[i]+hatV[i]*dt,-.35,.35)}}
+
+/* Things: a ball of yarn and a laptop. */
+fur.thing('yarn',(m,c)=>{m.ball(1,c(0x8b7cf6,.12));for(let k=0;k<9;k++){const p=[];const ax=[Math.cos(k*2.4),Math.sin(k*1.7),Math.cos(k*.9+1)],l=hyp(...ax),n=ax.map(v=>v/l),u=[-n[1],n[0],0].map((v,i,a)=>v/(hyp(...a)||1)),q=[n[1]*u[2]-n[2]*u[1],n[2]*u[0]-n[0]*u[2],n[0]*u[1]-n[1]*u[0]],o=(k%3-1)*.35,r=Math.sqrt(1-o*o)*1.03;for(let i=0;i<=26;i++){const t=i/26*2*PI;p.push([0,1,2].map(j=>n[j]*o+(u[j]*Math.cos(t)+q[j]*Math.sin(t))*r))}
+  p.forEach((a,i)=>{if(i){const b0=p[i-1],mid=a.map((v,j)=>(v+b0[j])/2);m.strip([b0,a],.06,c(k%2?0xa99cff:0x6f5fe0,.1),mid)}})}});
+fur.thing('laptop',(m,c)=>{const g=c(0xd5d8df,.5),d=c(0x23252e,.2);m.box([-.34,0,-.46],[.30,.035,.46],g);m.box([-.26,.035,-.40],[.10,.042,.40],d);
+  const tilt=.35,ct=Math.cos(tilt),st=Math.sin(tilt),r=(x,y,z)=>[.30+x*ct+y*st,.03-x*st+y*ct,z];const quad=(a,e,n,k)=>{const v=[[0,0],[1,0],[1,1],[0,1]].map(([i,j])=>m.v(r(a[0],mix(a[1],e[1],j),mix(a[2],e[2],i)),n,k));m.tri(v[0],v[1],v[2]);m.tri(v[0],v[2],v[3])};
+  quad([.02,0,-.46],[.02,.60,.46],[ct,-st,0],g);quad([0,0,-.46],[0,.60,.46],[-ct,st,0],d);quad([-.004,.04,-.42],[-.004,.56,.42],[-ct,st,0],c(0x4b57c9,2));
+  for(let i=0;i<5;i++)quad([-.008,.46-i*.08,-.36],[-.008,.49-i*.08,-.36+.18+.3*((i*7%5)/5)],[-ct,st,0],c([0xcfd6ff,0x9ff0c8,0xffd59a][i%3],2))});
+function props(dt){things=[];
+  if(ball){ball.vy-=39*dt;ball.x+=ball.vx*dt;ball.y+=ball.vy*dt;ball.a-=ball.vx*dt/.2;const g=b.ground(ball.x,ball.y)+.2;if(ball.y<g){ball.y=g;ball.vy=ball.vy<-2?-ball.vy*.5:0;ball.vx*=1-dt*1.4}
+    if(ball.x<b.walls[0]+.2||ball.x>b.walls[1]-.2){ball.x=clamp(ball.x,b.walls[0]+.2,b.walls[1]-.2);ball.vx*=-.6}
+    const k=clamp((ball.until-now)*4,0,1)*.2;if(k<=0)ball=null;else{const c=Math.cos(ball.a)*k,s=Math.sin(ball.a)*k;things.push({name:'yarn',f:[c,s,0],u:[-s,c,0],s:[0,0,k],o:[ball.x,ball.y,.1]})}}
+  if(laptop){laptop.k=Math.min(1,laptop.k+dt*5);const k=laptop.until?clamp((laptop.until-now)*4,0,1):laptop.k;if(laptop.until&&k<=0)laptop=null;else{const c=Math.cos(laptop.yaw)*k,s=Math.sin(laptop.yaw)*k;things.push({name:'laptop',f:[c,0,s],u:[0,k,0],s:[-s,0,c],o:[laptop.x,laptop.y,laptop.z]})}}}
+
+/* A kitten for every session, at most five, each with a body of its own. A green
+   collar plays, an orange one sits and waves because it waits for the person, and
+   a red one has stopped and sleeps. They keep close to the big one. */
+const K=.46,COLLAR={works:[.10,.62,.26],asks:[1,.42,.03],stopped:[.85,.10,.09]};
+let kits=[],flank=1;
+const beside=i=>b.at.x+flank*(1.4+i*.76);
+function crew(l){l=l.slice(0,5);kits.length=Math.min(kits.length,l.length);
+  l.forEach((s,i)=>{let c=kits[i];if(!c){const q=Body();c=kits[i]={b:q,n:i*1.7,ears:[[.3,0],[.3,0]],lids:[1,1],look:[0,0],due:0,blink:0,new:true}}c.state=s});wake()}
+function kitten(c,i,dt){const q=c.b,u=q.want,here=on(),f=here||{a:b.at.x-9,b:b.at.x+9,y:b.at.y};
+  q.floors=b.floors.map(g=>({a:g.a/K,b:g.b/K,y:g.y/K}));q.walls=b.walls&&b.walls.map(v=>v/K);
+  const tx=clamp(beside(i),f.a+.5,f.b-.5),x=q.at.x*K,y=q.at.y*K,lost=Math.abs(tx-x)>9||Math.abs(b.at.y-y)>7;
+  if(c.new||lost&&b.mode==='ground'){if(b.mode!=='ground')return;c.new=false;u.posture='sit';q.put(tx/K,b.at.y/K,flank>0?PI-1:1)}
+  const d=tx-x,home=b.mode==='ground'&&!b.pin,far=c.run?Math.abs(d)>.12:Math.abs(d)>.55;
+  if(q.mode==='ground'&&!q.flying()){
+    if(home&&Math.abs(b.at.y-y)>.15){ // after it, up or down
+      if(now>c.due){c.due=now+1.2+i*.2;u.posture='coil';c.jump=now+.35}
+      if(c.jump&&now>c.jump){c.jump=0;u.posture='fly';q.hurry=true;q.leap(tx/K,b.at.y/K,.8)}}
+    else if(home&&far){c.run=true;u.posture='stand';u.tail=1.3;u.yaw=d>0?.15:PI-.15;u.speed=clamp(Math.abs(d)/K*1.6,1.2,6);u.reach=[null,null,null,null];u.gaze=null}
+    else{c.run=false;u.speed=0;u.tail=null;q.hurry=false;const r=Math.cos(q.yaw)>=0;u.flip=r?1:-1;
+      if(now>c.due){c.due=now+some(3,8);c.act=Math.random();u.yaw=c.state==='works'&&c.act<.35?(b.at.x>x?.5:PI-.5):r?1.1:PI-1.1}
+      const m=q.x,wave=(a,e,s)=>{const cs=Math.cos(q.gazeYaw),sn=Math.sin(q.gazeYaw),z=r?1:-1;return[m[12]+a*cs-s*z*sn,m[13]+e,m[14]+a*sn+s*z*cs]},paw=r?1:0;u.reach=[null,null,null,null];u.tilt=0;
+      if(c.state==='stopped'){u.posture='curl';u.gaze=null}
+      else if(c.state==='asks'){u.posture='sit';u.gaze=[m[12],m[13]+.8,m[14]+9];if((now+c.n)%4<2.4)u.reach[paw]=wave(.30,.10+.10*Math.sin(now*9+c.n),.42)}
+      else if(c.act<.35){u.posture='sit';u.gaze=[b.x[12]/K,b.x[13]/K,0];u.reach[(now*2.2|0)%2]=wave(.35+.2*Math.sin(now*13),.0,.15)} // boxes at the big one
+      else if(c.act<.55){u.posture='side';u.gaze=null}
+      else if(c.act<.75){u.posture='sit';u.gaze=null;u.reach[paw]=wave(.40,-.2+.03*Math.sin(now*13),.10);u.nod=.05*Math.sin(now*13)}
+      else{u.posture='sit';u.gaze=now-mouse.at<6?[X(mouse.x)/K,Y(mouse.y)/K,6]:null}}}
+  else if(q.vy<-3)u.posture='fall';
+  const n=Math.max(1,Math.ceil(dt/.034));for(let k=0;k<n;k++)q.step(dt/n);
+  if(now>c.blink+.15)c.blink=now+some(1.5,5);const lid=c.state==='stopped'&&!c.run?0:now>c.blink?.02:1;for(let k=0;k<2;k++)c.lids[k]+=(lid-c.lids[k])*Math.min(1,dt*26)}
+const litter=()=>kits.filter(c=>!c.new).map(c=>{const p=c.b.com();return{body:c.b,k:K,x:0,y:0,v:{ground:b.ground(p[0]*K,p[1]*K),ears:c.ears,look:c.look,pupil:.75,lids:c.lids,mouth:0,layers:9,collar:COLLAR[c.state]}}});
+
+/* Where it is on the screen: the point between its paws. */
+let base=null;
+const spot=()=>{const c=b.com(),g=b.mode==='ground'?b.at.y:c[1]-.78;base=base==null||Math.abs(base-g)>3?g:mix(base,g,b.mode==='ground'?.25:1);return[c[0]*S,-base*S]};
+
+let timer=0,raf=0,lastT=0;
+const wake=()=>{clearTimeout(timer);cancelAnimationFrame(raf);raf=requestAnimationFrame(frame)};
+/* As often as there is something to see: 60 a second in motion, 30 at rest, 12
+   asleep, and two when nobody is here. */
+let every=0;
+function again(){const lively=b.pin||b.mode!=='ground'||b.speed>.3||b.motion>.2||ball||mouse.near||name==='purr'||name==='type'||kits.some(c=>c.run||c.b.mode!=='ground');
+  every=lively?0:CALM||now-mouse.at>AWAY?.45:asleep?1/15:1/30;
+  if(every>.2)timer=setTimeout(()=>{raf=requestAnimationFrame(frame)},every*1000);else raf=requestAnimationFrame(frame)}
+function frame(){
+  const t=clock();let dt=t-lastT;if(dt<Math.max(.004,every-.006)){raf=requestAnimationFrame(frame);return}lastT=t;if(!placed)return;dt=Math.min(dt,.6);now=t;
+  think(dt);const n=Math.max(1,Math.ceil(Math.min(dt,.12)/.034));for(let i=0;i<n;i++)b.step(Math.min(dt,.12)/n);b.vyHead=b.x[13]-(b.lastHead??b.x[13]);b.vyHead/=Math.max(dt,.001);b.lastHead=b.x[13];
+  feature(dt);props(Math.min(dt,.05));if(b.mode==='ground'&&!b.pin){const mid=(b.walls[0]+b.walls[1])/2,away=b.at.x-mid;if(away*flank>3.2)flank=-flank}
+  kits.forEach((c,i)=>kitten(c,i,Math.min(dt,.12)));host.moved(spot(),{up:b.mode!=='ground',speed:b.speed});render();again()} // placed first, then drawn there
+function think(dt){need(dt);
+  const m=mouse;m.play=Math.max(0,m.play-dt*.5);const d=hyp(X(m.x)-b.x[6],Y(m.y)-b.x[7]);m.near=d<1.7&&now-m.at<4;m.d=d;
+  if(b.pin){w.posture='hang';w.speed=0;aim=person();return}
+  if(b.mode==='air'&&!['leap','climb','joy','hunt','play'].includes(name)&&name!=='fall'){name='fall';deed=fall()}
+  // Teased with the mouse, it can't help itself.
+  if(m.play>.75&&!CALM&&!asleep&&!host.talking()&&!QUICK.has(name)&&name!=='bat'&&name!=='hunt'&&b.mode==='ground'){m.play=.2;if(d<1.6)start('bat');else if(d<5&&roam&&Y(m.y)<b.at.y+2)start('hunt')}
+  if(m.near&&b.speed>.5&&!['bat','hunt','fall','zoom','climb','leap','joy'].includes(name))start('sit',4);
+  if(!deed||deed.next().done){deed=null;if(then){const n=then;then=null;start(...n)}else next()}
+  w.gaze=aim||watchIt}
+function render(){
+  const c=b.com(),o=host.origin();// o: the world point in the middle of the canvas, in points
+  loose+=((b.pin?.25:b.limp>0?1:0)-loose)*.2;
+  fur.draw(b,{x:X(o[0]),y:Y(o[1]),scale:S*(devicePixelRatio||1),ground:b.ground(c[0],c[1]),ears:face.ears,look:face.look,pupil:face.pupil,lids:face.lids,smile:face.smile,mouth:face.mouth,puff:face.puff,loose,cap:host.cap?.(),capAt:hat,things,kits:litter(),layers:16,wind:[clamp(-(b.vx??0)*.03-Math.cos(b.yaw)*b.speed*.05,-.8,.8),clamp(-(b.vy||0)*.02*(b.mode==='air'),-.6,.6),0]});}
+
+b.onland=v=>{feel.play-=.02;hatV[0]+=v*.2;if(v>26&&name==='fall'){start('dizzy')}};
+return{b,feel,face,mouse,
+  size(s,wide,high){S=s;const d=devicePixelRatio||1;fur.size(Math.round(wide*d),Math.round(high*d));world()},
+  screen(v){scr={...v};world()},
+  key(){keyAt=now;keys++;if(['sit','loaf','type'].includes(name))wake()},saving(v){low=v},sense,
+  windows(l){const was=on();const top=l[0],fresh=known.size&&l.find(q=>!known.has(q.id));known=new Set(l.map(q=>q.id));
+    if(top&&top.id!==front){const first=front==null;front=top.id;frontApp=top.app;if(!first&&!asleep&&!CALM&&b.mode==='ground'&&!b.pin&&!host.talking()&&now-stood>8&&['sit','loaf','wash','look','sniff'].includes(name)){stood=now;start('notice',fresh||top)}}
+    if(was?.id&&!l.some(q=>q.id===was.id))note(`the ${was.app||''} window under you went away and you fell`);
+   const old=was&&wins.find(q=>q.id===was.id),neu=old&&l.find(q=>q.id===old.id);wins=l;
+    // It rides along when the window under it is moved.
+    if(old&&neu&&b.mode==='ground'&&!b.pin&&was.id&&(old.x!==neu.x||old.y!==neu.y)){const dx=X(neu.x-old.x),dy=-X(neu.y-old.y);if(hyp(dx,dy)<6){b.at.x+=dx;b.at.y+=dy;for(let i=0;i<b.N;i++){b.x[i*3]+=dx;b.x[i*3+1]+=dy}b.feet.forEach(f=>{f.x+=dx;f.y+=dy})}}
+    world();if(placed)wake()},
+  put(px,py,r=false){world();hold('sit');b.put(X(px),Y(py),r?.95:PI-.95);placed=true;base=null;wake()},
+  crew,roam(v){roam=v;if(!v&&['walk','climb','play','zoom','leap','hunt'].includes(name))start('sit')},
+  work(v){if(v&&!work&&!QUICK.has(name))then=['type'];work=v},
+  cursor(x,y){const t=clock(),dt=Math.max(.01,t-mouse.at),v=hyp(x-mouse.x,y-mouse.y)/dt/S;const back=t-mouse.at>AWAY;if(dt<.4&&mouse.d<4.5){const turn=Math.sign(x-mouse.x);if(v>7&&turn!==mouse.turn)mouse.play=Math.min(1,mouse.play+.22);mouse.turn=turn||mouse.turn}mouse.x=x;mouse.y=y;mouse.at=t;if(back&&placed){note('they came back to the computer');asleep=false;start('hello')}},
+  do(n){before=name||before;if(asleep&&n!=='nap')asleep=false;if(b.pin)return;start(n)},can:n=>n in DEEDS,doing:()=>name,asleep:()=>asleep,
+  stroke(){calmTo=now+1.1;if(name!=='purr')note('they stroked you');if(asleep)return;if(name!=='purr'&&!b.pin&&b.mode==='ground')start('purr')},
+  poke(){const[i]=nearest(),s=Math.sign(b.x[i*3]-X(mouse.x))||1;b.impulse(i,s*9,3,-5);to.ear=[1,-.3];note(i>=b.TAIL?'they pulled your tail':'they poked you');if(asleep)start('stretch');else if(i>=b.TAIL){start('huff')}else if(name!=='type')start(Math.random()<.4?'hello':'sit',3)},
+  grab(x,y){deed=null;name='held';asleep=false;laptop&&(laptop.until=now+.2);ball&&(ball.until=now+.2);b.grab([X(x),Y(y),0]);hold('hang',{ear:[.8,-.2],pupil:.8,sway:.1});w.yaw=right()?1.1:PI-1.1;wake()},
+  drag(x,y){if(b.pin){b.pin[0]=X(x);b.pin[1]=Y(y)}},
+  drop(vx,vy,hard){note(hard?'they shook you until you were dizzy':hyp(vx,vy)>500?'they threw you through the air':'they picked you up and put you down');b.release(X(vx),Y(vy));name='fall';deed=fall();if(hard)then=['dizzy'];wake()},
+  box(){let a=1e9,c=-1e9,d=1e9,e=-1e9;for(let i=0;i<b.N;i++){a=Math.min(a,b.x[i*3]-b.R[i]);c=Math.max(c,b.x[i*3]+b.R[i]);d=Math.min(d,b.x[i*3+1]-b.R[i]);e=Math.max(e,b.x[i*3+1]+b.R[i])}e+=.25;return[a*S,-e*S,(c-a)*S,(e-d)*S]},
+  over(x,y){mouse.x=x;mouse.y=y;return nearest()[1]<.34},
+  head:()=>[b.x[12]*S,-(b.x[13]+.62)*S],flank:()=>flank,last:()=>{const c=kits[kits.length-1];return c&&!c.new?[c.b.x[12]*K*S,-c.b.at.y*K*S]:null},spot,wake,frame,away:()=>now-mouse.at>AWAY,aloft:()=>b.mode==='ground'&&!!on()?.id}};

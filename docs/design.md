@@ -13,11 +13,12 @@ explains them; when the two disagree, the code wins and this page is wrong.
 
 ## The pet
 
-A small furry animal in a captain's cap with Fleet's F (`crates/fleet-tray/src/pet.html`,
-drawings in `crates/fleet-tray/pets`, how they are made in `design/pet`). It acts
-out what the agents are doing, and answers touch. It is the one part of Fleet that
-is there to be liked, so it moves more than the rest and has a life of its own;
-with Reduce Motion it holds one pose per mood and stays put. Its bubble and numbers
+A furry cat with a body of its own (`crates/fleet-tray/src/pet/`: its skeleton
+and physics, its fur, and what it does), in one of four coats, with Fleet's
+captain's cap if the person wants it. It acts out what the agents are doing, and
+answers touch. It is the one part of Fleet that is there to be liked, so it moves
+more than the rest and has a life of its own; with Reduce Motion it sits or lies
+and stays put. Its picture must never shake: see `ARCHITECTURE.md` §10. Its bubble and numbers
 use the panel's tokens. Its size follows the screen, its text doesn't
 (`ARCHITECTURE.md` §10). The logo itself never changes.
 

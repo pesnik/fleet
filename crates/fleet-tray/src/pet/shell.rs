@@ -247,3 +247,111 @@ pub fn screens(target: &EventLoopWindowTarget<UserEvent>) -> Vec<super::Rect> {
     })
     .collect()
 }
+
+/// A window on the screen: where it is, in points from the top left, and the
+/// name of the app it belongs to. Never its title or what it shows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Place {
+    pub id: u32,
+    pub at: super::Rect,
+    pub app: String,
+}
+
+/// The ordinary windows on the screen, the front one first. The system tells this
+/// without the screen recording permission.
+#[cfg(target_os = "macos")]
+pub fn windows() -> Vec<Place> {
+    use objc2::rc::Retained;
+    use objc2::runtime::AnyObject;
+    use objc2_core_foundation::{CFRetained, CFString};
+    use objc2_core_graphics::{
+        kCGWindowAlpha, kCGWindowBounds, kCGWindowLayer, kCGWindowNumber, kCGWindowOwnerPID,
+        CGWindowListCopyWindowInfo, CGWindowListOption,
+    };
+    use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString};
+    type Info = NSDictionary<NSString, AnyObject>;
+    let which = CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements;
+    let Some(list) = CGWindowListCopyWindowInfo(which, 0) else {
+        return vec![];
+    };
+    let raw = CFRetained::into_raw(list).as_ptr().cast::<NSArray<Info>>();
+    // SAFETY: the documented contents, an array of dictionaries with string keys,
+    // and arrays, dictionaries and strings are the same objects in both frameworks.
+    let Some(list) = (unsafe { Retained::from_raw(raw) }) else {
+        return vec![];
+    };
+    let number = |d: &Info, key: &NSString| -> Option<f64> {
+        let v = d.objectForKey(key)?;
+        Some(v.downcast_ref::<NSNumber>()?.doubleValue())
+    };
+    // SAFETY: as above.
+    let key = |k: &'static CFString| unsafe { &*(k as *const CFString).cast::<NSString>() };
+    // SAFETY: constants of the system.
+    let (layer, alpha, pid, id, bounds) = unsafe {
+        (
+            key(kCGWindowLayer),
+            key(kCGWindowAlpha),
+            key(kCGWindowOwnerPID),
+            key(kCGWindowNumber),
+            key(kCGWindowBounds),
+        )
+    };
+    let own = f64::from(std::process::id());
+    let part = |d: &Info, k: &str| number(d, &NSString::from_str(k));
+    list.iter()
+        .filter(|w| {
+            number(w, layer) == Some(0.0)
+                && number(w, alpha).is_some_and(|a| a > 0.1)
+                && number(w, pid) != Some(own)
+        })
+        .filter_map(|w| {
+            let at = w.objectForKey(bounds)?;
+            // SAFETY: the documented contents of this key.
+            let at: Retained<Info> = unsafe { Retained::cast_unchecked(at) };
+            let (x, y) = (part(&at, "X")?, part(&at, "Y")?);
+            let place = (x, y, part(&at, "Width")?, part(&at, "Height")?);
+            let app = objc2_app_kit::NSRunningApplication::runningApplicationWithProcessIdentifier(
+                number(&w, pid)? as i32,
+            );
+            Some(Place {
+                id: number(&w, id)? as u32,
+                at: place,
+                app: app
+                    .and_then(|a| a.localizedName())
+                    .map(|n| n.to_string())
+                    .unwrap_or_default(),
+            })
+        })
+        .take(40)
+        .collect()
+}
+
+/// Elsewhere it has the bottom of the screen.
+#[cfg(not(target_os = "macos"))]
+pub fn windows() -> Vec<Place> {
+    vec![]
+}
+
+/// Seconds since the person last pressed a key. Not which one: the system tells
+/// nobody that without permission, and Fleet doesn't ask.
+#[cfg(target_os = "macos")]
+pub fn since_key() -> Option<f64> {
+    use objc2_core_graphics::{CGEventSource, CGEventSourceStateID, CGEventType};
+    Some(CGEventSource::seconds_since_last_event_type(
+        CGEventSourceStateID::CombinedSessionState,
+        CGEventType::KeyDown,
+    ))
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn since_key() -> Option<f64> {
+    None
+}
+
+/// The computer is saving its battery.
+pub fn saving_power() -> bool {
+    #[cfg(target_os = "macos")]
+    return objc2_foundation::NSProcessInfo::processInfo().isLowPowerModeEnabled();
+    #[cfg(not(target_os = "macos"))]
+    false
+}

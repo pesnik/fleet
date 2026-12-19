@@ -23,12 +23,15 @@ use crate::settings::Settings;
 use crate::{fleet_bin, UserEvent, HTML};
 
 const PAGE: &str = include_str!("pet.html");
-const CLIPS: &str = include_str!("../pets/clips.json");
-/// The drawing around the character, in character heights: room for what it
-/// holds and for its arms.
+/// The animal: its body, its fur, and what it does. In this order.
+const ANIMAL: [(&str, &str); 3] = [
+    ("/*BODY*/", include_str!("pet/body.js")),
+    ("/*FUR*/", include_str!("pet/fur.js")),
+    ("/*ALIVE*/", include_str!("pet/alive.js")),
+];
+/// The square around the character, in character heights: room for its tail and
+/// for what it plays with.
 const FRAME: f64 = 1.5;
-/// Room for the bubble, which is 272 points wide, with a long answer in it.
-const BUBBLE: (f64, f64) = (288.0, 256.0);
 /// Space kept to the edges of the screen where it first appears.
 const EDGE: f64 = 16.0;
 
@@ -39,27 +42,12 @@ type Rect = (f64, f64, f64, f64);
 fn page(kind: &str) -> String {
     let from = HTML.find(":root{").expect("tokens");
     let to = HTML.find("*{box-sizing").expect("end of tokens");
-    PAGE.replace("/*TOKENS*/", &HTML[from..to])
-        .replace("/*CLIPS*/", CLIPS.trim())
-        .replace("/*KIND*/", kind)
-}
-
-macro_rules! drawings {
-    ($path:expr, $($kind:literal)*) => { $(drawings!(@ $path, $kind,
-        "gaze" "type" "groove" "juggle" "ask" "hop" "look" "held" "land" "poke" "huff" "flop"
-        "purr" "dizzy" "right" "left" "doze" "sleep" "wake" "pup-working" "pup-asks"
-        "pup-stopped" "wash" "stretch" "chase" "hello" "crouch" "leapright" "leapleft");)* };
-    (@ $path:expr, $kind:literal, $($clip:literal)*) => { $(
-        if $path == concat!($kind, "/", $clip, ".webp") {
-            return Some(include_bytes!(concat!("../pets/", $kind, "/", $clip, ".webp")));
-        }
-    )* };
-}
-
-/// A character's drawings, by path: they ship inside the app.
-fn drawing(path: &str) -> Option<&'static [u8]> {
-    drawings!(path, "cat" "otter" "duck");
-    None
+    let page = PAGE
+        .replace("/*TOKENS*/", &HTML[from..to])
+        .replace("/*KIND*/", kind);
+    ANIMAL
+        .iter()
+        .fold(page, |p, (slot, code)| p.replace(slot, code))
 }
 
 /// Reads `fleet stuck --follow` for as long as it lives.
@@ -125,12 +113,17 @@ pub struct Pet {
     at: (f64, f64),
     /// Side of its drawing.
     frame: f64,
-    look: Layout,
+    /// Its window, from `room`.
+    room: Rect,
     size: String,
     /// Places in the window that take the mouse.
     hot: Vec<Rect>,
     grabbed: bool,
     cursor: (f64, f64),
+    /// The windows it was last told about.
+    windows: Vec<shell::Place>,
+    /// The person's last key press it heard of, in seconds before now.
+    key: f64,
     _follower: Option<Follower>,
 }
 
@@ -152,33 +145,13 @@ fn bounds((x, y, w, h): Rect) -> Value {
     json!({"x": x, "y": y, "w": w, "h": h})
 }
 
-/// Where things are in the window.
-#[derive(Clone, Copy, Debug, PartialEq, Default)]
-struct Layout {
-    size: (f64, f64),
-    /// The drawing's place in the window.
-    inside: (f64, f64),
-    /// The bubble is below it, not above.
-    below: bool,
-}
-
-/// The window is larger than the character, so that it never has to change size
-/// while something moves: room on both sides for the sessions and the bubble
-/// (it walks from one side of the screen to the other), above or below for the
-/// bubble, all around to swing. Half a frame more at the sides, for the bubble of
-/// a pet that is tucked behind an edge.
-fn layout(at: (f64, f64), frame: f64, screen: Rect) -> Layout {
-    let below = at.1 + frame * 0.1 - BUBBLE.1 < screen.1;
-    let side = (frame * 1.35).max(BUBBLE.0 - frame * 0.5);
-    let (over, under) = (frame * 0.3, frame * 0.15);
-    Layout {
-        size: (
-            side + frame + side,
-            frame + BUBBLE.1 + if below { over } else { under },
-        ),
-        inside: (side, if below { over } else { BUBBLE.1 }),
-        below,
-    }
+/// Its window: the free part of the screen it is on, and below that room for
+/// what it holds out towards you. The window never moves while it lives there:
+/// the page moves the animal inside it, in the same frame as it draws it, so
+/// nothing lags behind and nothing shakes. A moving window always arrives a
+/// moment after the picture.
+fn room((x, y, w, h): Rect, frame: f64) -> Rect {
+    (x, y, w, h + frame * 0.45)
 }
 
 impl Pet {
@@ -193,15 +166,10 @@ impl Pet {
         let ipc = Mutex::new(proxy.clone());
         let page = page(&prefs.pet_kind);
         let webview = WebViewBuilder::new()
-            .with_custom_protocol("fleet-pet".into(), move |_, req| {
-                let path = req.uri().path().trim_start_matches('/');
-                let (kind, body) = match drawing(path) {
-                    Some(b) => ("image/webp", Cow::Borrowed(b)),
-                    None => ("text/html", Cow::Owned(page.clone().into_bytes())),
-                };
+            .with_custom_protocol("fleet-pet".into(), move |_, _| {
                 Response::builder()
-                    .header("Content-Type", kind)
-                    .body(body)
+                    .header("Content-Type", "text/html")
+                    .body(Cow::Owned(page.clone().into_bytes()))
                     .expect("a valid response")
             })
             .with_url("fleet-pet://localhost/")
@@ -228,11 +196,13 @@ impl Pet {
             on: None,
             at: (0.0, 0.0),
             frame: 0.0,
-            look: Layout::default(),
+            room: (0.0, 0.0, 0.0, 0.0),
             size: prefs.pet_size.clone(),
             hot: vec![],
             grabbed: false,
             cursor: (f64::NAN, 0.0),
+            windows: vec![],
+            key: f64::INFINITY,
             _follower: follower,
         };
         // A saved place may be on a screen that is gone.
@@ -244,7 +214,7 @@ impl Pet {
                 pet.at = (x + w - side - EDGE, y + h - side);
             }
         }
-        pet.settle(false);
+        pet.settle();
         pet.shell.show();
         Some(pet)
     }
@@ -271,25 +241,26 @@ impl Pet {
     pub fn prefer(&self, s: &Settings) {
         self.js(&format!(
             "pet.prefs({})",
-            json!({"crew": s.pet_crew, "roam": s.pet_roam})
+            json!({"crew": s.pet_crew, "roam": s.pet_roam, "cap": s.pet_cap})
         ));
     }
 
-    fn set_frame(&self) {
-        let (x, y) = self.look.inside;
-        let origin = (self.at.0 - x, self.at.1 - y);
-        self.shell.set_frame(origin, self.look.size);
+    /// Its window covers the screen it is on.
+    fn fit_window(&mut self) {
+        let r = room(self.screen(), self.frame);
+        if r != self.room {
+            self.room = r;
+            self.shell.set_frame((r.0, r.1), (r.2, r.3));
+        }
     }
 
     /// Tell the page where everything is. It asks for this once it has loaded.
     pub fn ready(&self) {
-        let l = self.look;
         self.js(&format!(
             "pet.place({})",
             json!({
                 "x": self.at.0, "y": self.at.1, "f": self.frame,
-                "ox": l.inside.0, "oy": l.inside.1, "below": l.below,
-                "screen": bounds(self.screen()),
+                "window": bounds(self.room), "screen": bounds(self.screen()),
             })
         ));
     }
@@ -331,16 +302,15 @@ impl Pet {
         self.grabbed = true;
     }
 
-    /// It travels: the window goes with it.
+    /// Where it is now. Carried to another screen, its window goes there too.
     pub fn go(&mut self, x: f64, y: f64) {
         if x.is_finite() && y.is_finite() {
             self.at = (x, y);
-            self.set_frame();
-            // Carried to another screen: it lands and tucks in there.
             let now = self.screen();
             if self.on != Some(now) {
                 self.on = Some(now);
-                self.js(&format!("pet.bounds({})", bounds(now)));
+                self.fit_window();
+                self.ready();
             }
         }
     }
@@ -350,8 +320,8 @@ impl Pet {
         self.grabbed = false;
     }
 
-    /// It came to rest. `tuck`: half behind the edge of the screen, on purpose.
-    pub fn settle(&mut self, tuck: bool) {
+    /// It came to rest.
+    pub fn settle(&mut self) {
         self.grabbed = false;
         let on = self.screen();
         self.on = Some(on);
@@ -363,14 +333,11 @@ impl Pet {
             self.at.1 += self.frame - frame;
         }
         self.frame = frame;
-        if !tuck {
-            // The drawing has empty margins; they may hang over the edge.
-            let (a, b) = (x - frame * 0.18, x + w - frame * 0.82);
-            self.at.0 = self.at.0.clamp(a, b);
-        }
+        // The square has empty margins; they may hang over the edge.
+        let (a, b) = (x - frame * 0.40, x + w - frame * 0.60);
+        self.at.0 = self.at.0.clamp(a, b);
         self.at.1 = self.at.1.clamp(y - frame * 0.1, y + h - frame * 0.93);
-        self.look = layout(self.at, frame, (x, y, w, h));
-        self.set_frame();
+        self.fit_window();
         self.ready();
     }
 
@@ -379,7 +346,7 @@ impl Pet {
         let now = shell::screens(target);
         if now != self.screens && !self.grabbed {
             self.screens = now;
-            self.settle(false);
+            self.settle();
         }
     }
 
@@ -392,6 +359,13 @@ impl Pet {
     /// The page asks where the mouse is: its eyes follow it, and the empty parts
     /// of the window must let clicks through to whatever is behind them.
     pub fn look_for_mouse(&mut self, target: &EventLoopWindowTarget<UserEvent>) {
+        // It hears you type: that a key went down, never which.
+        if let Some(ago) = shell::since_key() {
+            if ago < self.key && ago < 1.0 {
+                self.js("pet.key()");
+            }
+            self.key = ago;
+        }
         let Some(c) = shell::cursor(target) else {
             return;
         };
@@ -399,12 +373,31 @@ impl Pet {
             return;
         }
         self.cursor = c;
-        let (x, y) = self.look.inside;
-        let (cx, cy) = (c.0 - self.at.0 + x, c.1 - self.at.1 + y);
+        let (cx, cy) = (c.0 - self.room.0, c.1 - self.room.1);
         let on = |r: &Rect| (r.0..r.0 + r.2).contains(&cx) && (r.1..r.1 + r.3).contains(&cy);
         let wanted = self.grabbed || self.hot.iter().any(on);
         self.shell.let_clicks_through(!wanted);
         self.js(&format!("pet.cursor({},{})", c.0, c.1));
+    }
+
+    /// The page asks what there is to stand on: the windows on the screen, the
+    /// front one first.
+    pub fn look_for_windows(&mut self) {
+        let now = shell::windows();
+        if now != self.windows {
+            let all: Vec<Value> = now
+                .iter()
+                .map(|p| {
+                    let mut v = bounds(p.at);
+                    v["id"] = json!(p.id);
+                    v["app"] = json!(p.app);
+                    v
+                })
+                .collect();
+            let around = json!({"windows": all, "saving": shell::saving_power()});
+            self.js(&format!("pet.around({around})"));
+            self.windows = now;
+        }
     }
 
     pub fn menu(&self, menu: &tray_icon::menu::Menu) {
@@ -458,15 +451,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_window_has_room_for_the_bubble() {
-        let screen = (0.0, 0.0, 1440.0, 900.0);
-        let l = layout((1250.0, 700.0), 132.0, screen);
-        assert!(!l.below && l.inside.1 >= BUBBLE.1);
-        assert!(l.inside.0 + 132.0 >= BUBBLE.0);
-        assert!(l.size.0 - l.inside.0 >= BUBBLE.0);
-        // Near the top, the bubble goes below.
-        let l = layout((20.0, 60.0), 132.0, screen);
-        assert!(l.below && l.size.1 - l.inside.1 >= 132.0 + BUBBLE.1);
+    fn the_animal_fits_in_its_window() {
+        // pet.html: the picture is 1.6 frames tall, its middle .45 above the feet at .93.
+        assert!(PAGE.contains("FEET=.93,TALL=1.6,RISE=.45"));
+        let (screen, frame) = ((0.0, 25.0, 1440.0, 850.0), 132.0);
+        let r = room(screen, frame);
+        // Standing at the bottom, all it holds towards you is inside.
+        let feet = screen.1 + screen.3;
+        assert!(feet + frame * (-0.45 + 0.8) <= r.1 + r.3);
+        // Put at the very top, its ears are.
+        let top = screen.1 - frame * 0.1;
+        assert!(top + frame * (0.93 - 1.0 / 1.5) >= r.1);
+        assert_eq!((r.0, r.2), (screen.0, screen.2));
     }
 
     #[test]
@@ -481,16 +477,18 @@ mod tests {
     }
 
     #[test]
-    fn every_character_has_every_clip() {
-        let clips: serde_json::Map<String, Value> = serde_json::from_str(CLIPS).unwrap();
+    fn the_page_has_the_whole_animal() {
+        let fur = ANIMAL[1].1;
         for kind in crate::settings::PET_KIND {
-            for (clip, frames) in &clips {
-                let d = drawing(&format!("{kind}/{clip}.webp"));
-                assert!(d.is_some_and(|b| b.starts_with(b"RIFF")), "{kind}/{clip}");
-                assert!(frames.as_u64() > Some(0));
-            }
+            assert!(fur.contains(&format!("{kind}:")), "{kind} has no coat");
+            assert!(fur.contains(&format!("'{kind}'")), "{kind} isn't offered");
         }
-        assert_eq!(drawing("../Cargo.toml"), None);
+        let page = page("grey");
+        for (slot, code) in ANIMAL {
+            assert!(!page.contains(slot) && page.contains(code));
+            assert!(!code.contains("</script"));
+        }
+        assert!(page.contains("KIND='grey'"));
     }
 
     #[test]
@@ -503,7 +501,7 @@ mod tests {
 
     #[test]
     fn the_pet_uses_the_panels_tokens() {
-        let css = page("cat");
+        let css = page("calico");
         assert!(css.contains("--accent-fill:#") && !css.contains("/*TOKENS*/"));
         let own = &PAGE[PAGE.find("*{box-sizing").unwrap()..PAGE.find("</style>").unwrap()];
         for line in own.lines().filter(|l| !l.contains("shadow")) {

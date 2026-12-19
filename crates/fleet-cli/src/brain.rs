@@ -216,7 +216,8 @@ pub fn what_it_sees(p: &Provider) -> String {
     }
     format!(
         "Your question goes to {} with the last few before it, account names and limits, and \
-         titles and folder names of open sessions. Whoever runs it can read that. Never emails, \
+         titles and folder names of open sessions. The pet adds where it sits, what it just did, \
+         and the names of your open apps. Whoever runs it can read that. Never emails, \
          keys, code, or your conversations with agents.",
         p.host()
     )
@@ -229,9 +230,10 @@ pub fn what_it_sees(p: &Provider) -> String {
 struct Chat {
     text: String,
     #[serde(default)]
-    kind: Option<String>,
-    #[serde(default)]
     before: Vec<Turn>,
+    /// What the pet knows of where it is and what goes on around it.
+    #[serde(default)]
+    around: String,
 }
 
 /// A step Fleet can offer, and how a face takes it.
@@ -250,8 +252,8 @@ pub fn ask(question: &str, show: bool, as_json: bool, stdin: bool) -> Result<u8>
     } else {
         Chat {
             text: question.into(),
-            kind: None,
             before: vec![],
+            around: String::new(),
         }
     };
     let brain = if show { None } else { Some(current(&brains)?) };
@@ -271,13 +273,8 @@ pub fn ask(question: &str, show: bool, as_json: bool, stdin: bool) -> Result<u8>
         id: o.step.id.clone(),
         label: without_emails(&o.step.label),
     }));
-    let facts = without_emails(&facts);
+    let facts = without_emails(&format!("{facts}\n{}", chat.around));
     let q = Question {
-        kind: match chat.kind.as_deref() {
-            Some("otter") => "otter",
-            Some("duck") => "duckling",
-            _ => "cat",
-        },
         facts: &facts,
         steps: &steps,
         before: &chat.before,

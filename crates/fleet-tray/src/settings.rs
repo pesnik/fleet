@@ -18,7 +18,7 @@ pub const REFRESH: &[u64] = &[5, 15, 30, 0];
 /// The pet's size: fitted to the screen, or a step smaller or larger.
 pub const PET_SIZE: &[&str] = &["small", "auto", "large"];
 /// Which character it is.
-pub const PET_KIND: &[&str] = &["cat", "otter", "duck"];
+pub const PET_KIND: &[&str] = &["calico", "ginger", "grey", "black"];
 /// The accent colour: Fleet's own violet, or the system's.
 pub const ACCENT: &[&str] = &["fleet", "system"];
 
@@ -34,6 +34,8 @@ pub struct Settings {
     /// A small one beside it for every session; free to walk the whole screen.
     pub pet_crew: bool,
     pub pet_roam: bool,
+    /// It wears a captain's cap.
+    pub pet_cap: bool,
     pub pet_size: String,
     pub pet_at: Option<(f64, f64)>,
 }
@@ -46,9 +48,10 @@ impl Default for Settings {
             notify: true,
             accent: "fleet".into(),
             pet: false,
-            pet_kind: "cat".into(),
+            pet_kind: "calico".into(),
             pet_crew: true,
             pet_roam: true,
+            pet_cap: false,
             pet_size: "auto".into(),
             pet_at: None,
         }
@@ -103,6 +106,7 @@ impl Settings {
             "pet_kind": self.pet_kind,
             "pet_crew": self.pet_crew,
             "pet_roam": self.pet_roam,
+            "pet_cap": self.pet_cap,
             "pet_size": self.pet_size,
             "pet_at": self.pet_at,
         })
@@ -128,6 +132,7 @@ impl Settings {
             "pet" => self.pet = v.as_bool().ok_or_else(bad)?,
             "pet_crew" => self.pet_crew = v.as_bool().ok_or_else(bad)?,
             "pet_roam" => self.pet_roam = v.as_bool().ok_or_else(bad)?,
+            "pet_cap" => self.pet_cap = v.as_bool().ok_or_else(bad)?,
             "pet_kind" => {
                 let s = v
                     .as_str()
