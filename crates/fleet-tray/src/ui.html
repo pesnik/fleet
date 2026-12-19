@@ -397,8 +397,13 @@ function contSelect(sid,homeId,always){
   const agent=(S.homes||[]).find(x=>x.id===homeId)?.agent;
   const targets=(S.homes||[]).filter(x=>x.agent===agent&&x.status==='followed'&&x.current?.account&&x.id!==homeId);
   if(!targets.length)return '';
-  const opt=(x,f)=>`<option value="${f?'fresh:':''}${esc(x.label)}">${esc(x.label)} · ${esc(accountName(x.current.account)||x.current.account_name)}</option>`;
-  return `<select class="cont${always?' show':''}" data-s="${esc(sid)}" title="Move this conversation to another folder / account"><option value="">Continue as…</option><optgroup label="Continue (re-sends the whole conversation)">${targets.map(x=>opt(x,false)).join('')}</optgroup><optgroup label="Fresh start with a brief (cheaper)">${targets.map(x=>opt(x,true)).join('')}</optgroup></select>`;
+  // Accounts by how much room they have; the folder's id says exactly where to go.
+  const rank=x=>{const i=(S.pick||[]).findIndex(p=>p.account===x.current.account);return i<0?99:i};
+  const full=x=>(S.pick||[]).find(p=>p.account===x.current.account&&p.verdict==='blocked');
+  const opt=(x,f)=>{const p=full(x),until=p?.available_at?`, resets in ${dur((Date.parse(p.available_at)-Date.now())/1000)}`:'';
+    return `<option value="${f?'fresh:':''}${esc(x.id)}">${esc(accountName(x.current.account)||x.current.account_name)}${p?` · at its limit${until}`:''} · ${esc(x.label)}</option>`};
+  const list=targets.sort((a,b)=>rank(a)-rank(b)),group=(t,f)=>`<optgroup label="${t}">${list.map(x=>opt(x,f)).join('')}</optgroup>`;
+  return `<select class="cont${always?' show':''}" data-s="${esc(sid)}" title="Move this conversation to another account"><option value="">Continue as…</option>${group('Continue (re-sends the whole conversation)',false)}${group('Fresh start with a brief (cheaper)',true)}</select>`;
 }
 function viewSeg(){
   return `<div class="seg">${[['running','Running'],['waiting','Waiting'],['recent','Recent']].map(([k,l])=>`<button data-sview="${k}" class="${S.sview===k?'on':''}">${l}</button>`).join('')}</div>`;
@@ -497,11 +502,11 @@ function vHomes(){
   h+=`<div class="row" style="margin-bottom:8px"><div class="small mut" style="flex:1">Folders where your agents keep their login and history. Fleet reads only the ones you follow.</div>${prop?'<button class="pri" data-act="adoptall">Follow all</button>':''}</div>`;
   for(const x of list){
     const cur=x.current?.account?(accountName(x.current.account)||x.current.account_name):null;
-    h+=`<div class="card" style="padding:9px 12px"><div class="row"><div class="name">${esc(x.label)}</div><span class="chip">${esc(x.status)}</span>${agentChip(x.agent)}<span style="flex:1"></span>`+
+    h+=`<div class="card" style="padding:9px 12px"><div class="row"><div class="name" style="flex:1" title="${esc(x.path)}">${esc(x.label)}</div>`+
       (x.status==='proposed'?`<button class="ghost" data-act="ignore" data-h="${esc(x.id)}">Ignore</button><button class="pri" data-act="adopt" data-h="${esc(x.id)}">Follow</button>`:'')+
       (x.status==='ignored'?`<button class="ghost" data-act="adopt" data-h="${esc(x.id)}">Follow</button>`:'')+
       (x.status==='followed'?`<button data-act="openhome" data-h="${esc(x.id)}" title="Start ${esc(agentName(x.agent))} in this folder">Open</button>`:'')+
-      `</div><div class="small mut" style="margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(x.path)}">${esc(x.path)}</div>`+
+      `</div><div class="small mut" style="margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(x.path)}">${S.agent?'':esc(agentName(x.agent))+' · '}${x.status==='followed'?'':esc(x.status)+' · '}${esc(x.path)}</div>`+
       `<div class="small" style="margin-top:3px">${cur?'Signed in as <b>'+esc(cur)+'</b>':`<span class="mut">${x.status!=='followed'?'Follow it to see its account':perProvider(x.agent)?'Signs in per provider':x.current?'Not signed in':'Account not read yet (↻)'}</span>`}`+
       (x.accounts_seen?.length>1?` <span class="mut">· ${x.accounts_seen.length} accounts over time</span>`:'')+`</div>`+
       (x.status==='followed'?homeActions(x,cur):'')+`</div>`;

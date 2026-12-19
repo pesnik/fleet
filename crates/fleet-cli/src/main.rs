@@ -98,7 +98,8 @@ enum Cmd {
     Continue {
         /// Start of the session id.
         session: String,
-        /// Account to continue as, or a home (folder label or path) to continue in.
+        /// Account to continue as (a name always means the account), or a folder: its
+        /// name or path.
         #[arg(long = "as")]
         account: String,
         /// Start a new conversation with a short brief (request, repo state, where it
@@ -366,7 +367,7 @@ pub struct MixedHome {
 }
 
 fn mixed_homes(store: &Store, homes: &[HomeView]) -> Result<Vec<MixedHome>> {
-    let labels = store.labels()?;
+    let labels = store.names()?;
     let live = store.sessions(true, false)?;
     let mut out = Vec::new();
     for h in homes
@@ -568,7 +569,7 @@ fn run_spec(spec: &LaunchSpec) -> Result<i32> {
     Ok(status.code().unwrap_or(1))
 }
 
-fn sh_quote(s: &str) -> String {
+pub fn sh_quote(s: &str) -> String {
     if !s.is_empty()
         && s.chars()
             .all(|c| c.is_ascii_alphanumeric() || "-_./:=@%+,".contains(c))
@@ -649,6 +650,43 @@ fn exit_code(code: i32) -> u8 {
 }
 
 /// The followed home currently signed in to `account` with the most recent activity.
+/// The followed home a name stands for: that home, or the one signed in to the
+/// account of that name.
+fn target_home(store: &Store, name: &str) -> Result<HomeRecord> {
+    use fleet_core::store::Target;
+    match store.resolve_target(name)? {
+        Target::Home(h) if h.status == HomeStatus::Followed => Ok(h),
+        Target::Home(h) => bail!(
+            "Fleet doesn't follow {} yet: fleet homes adopt {}",
+            h.path.display(),
+            sh_quote(&h.path.to_string_lossy())
+        ),
+        Target::Account(a) => home_for_account(store, &a),
+    }
+}
+
+/// Says so when the account a home is signed in to can't reply now, and which
+/// one can.
+fn full_note(store: &Store, home: &HomeRecord) -> Result<Option<String>> {
+    use fleet_core::pick::Verdict;
+    let account = store.current_login(&home.id)?.and_then(|l| l.account);
+    let all = picks(store, Some(&home.agent))?;
+    let Some(p) = all
+        .iter()
+        .find(|p| Some(&p.account) == account.as_ref() && p.verdict == Verdict::Blocked)
+    else {
+        return Ok(None);
+    };
+    let room = match all.iter().find(|p| p.verdict == Verdict::Use) {
+        Some(u) => format!("{} has room ({}).", u.name, u.reason),
+        None => "No other account has room either.".into(),
+    };
+    Ok(Some(format!(
+        "{} (in {}) can't reply yet: {}. {room}",
+        p.name, home.label, p.reason
+    )))
+}
+
 fn home_for_account(store: &Store, account: &str) -> Result<HomeRecord> {
     let mut best: Option<(
         Option<chrono::DateTime<Utc>>,
@@ -671,7 +709,7 @@ fn home_for_account(store: &Store, account: &str) -> Result<HomeRecord> {
             "no followed home is signed in to {}.\n\
              Sign in with `fleet account add <label>`, or sign in inside one of your homes \
              (see `fleet homes`) and run `fleet sync`.",
-            account_name(account, &store.labels()?)
+            account_name(account, &store.names()?)
         ),
     }
 }
@@ -898,7 +936,7 @@ fn continue_as(o: &ContinueOpts) -> Result<u8> {
     let store = Store::open_default()?;
     run_sync(&store, LimitMode::Cached, true)?;
     let locs = store.find_sessions(&o.session)?;
-    let labels = store.labels()?;
+    let labels = store.names()?;
     let loc = match locs.as_slice() {
         [one] => one.clone(),
         [] => bail!("no session starts with '{}'", o.session),
@@ -911,21 +949,11 @@ fn continue_as(o: &ContinueOpts) -> Result<u8> {
                 .join(", ")
         ),
     };
-    // `--as` names a home (continue there, as whoever is signed in) or an account
-    // (continue in the home where it was most recently used).
-    let (to, to_account) = match store.resolve_home(&o.target) {
-        Ok(h) if h.status == HomeStatus::Followed && h.agent != loc.agent => (h, String::new()),
-        Ok(h) if h.status == HomeStatus::Followed => {
-            let account = store
-                .current_login(&h.id)?
-                .and_then(|l| l.account)
-                .with_context(|| format!("{} is not signed in to an account", h.label))?;
-            (h, account)
-        }
-        _ => {
-            let account = store.resolve_account(&o.target)?;
-            (home_for_account(&store, &account)?, account)
-        }
+    let to = target_home(&store, &o.target)?;
+    let to_account = match store.current_login(&to.id)?.and_then(|l| l.account) {
+        Some(a) => a,
+        None if to.agent != loc.agent => String::new(), // refused just below
+        None => bail!("{} is not signed in to an account", to.label),
     };
     if to.agent != loc.agent {
         let names = agent_names(&store);
@@ -972,6 +1000,7 @@ fn continue_as(o: &ContinueOpts) -> Result<u8> {
     let ctx = store.session_context_tokens(&loc.agent, &loc.session_id)?;
     let mut notes: Vec<String> = Vec::new();
 
+    notes.extend(full_note(&store, &to)?);
     // Where the new account stands.
     if let Some(a) = store
         .accounts(Utc::now())?
@@ -1058,10 +1087,10 @@ fn continue_as(o: &ContinueOpts) -> Result<u8> {
                 line.push_str(&format!(
                     " Consider --fresh instead: a new conversation with a short brief \
                      (fleet continue {id8} --as {} --fresh).",
-                    o.target
+                    sh_quote(&o.target)
                 ));
             }
-            notes.insert(0, line);
+            notes.push(line);
         }
         notes.extend(
             plan.warnings
@@ -1219,7 +1248,7 @@ fn home_login(store: &Store, home: &str) -> Result<u8> {
             h.label
         );
     }
-    let labels = store.labels()?;
+    let labels = store.names()?;
     let before = store.current_login(&h.id)?.and_then(|l| l.account);
     let running = store
         .sessions(true, false)?
@@ -1319,7 +1348,7 @@ fn run(cmd: Cmd) -> Result<u8> {
             let st = Store::open_default()?;
             let key = st.resolve_account(&account)?;
             st.set_policy(&key, &policy)?;
-            println!("{}: {policy}", account_name(&key, &st.labels()?));
+            println!("{}: {policy}", account_name(&key, &st.names()?));
             Ok(0)
         }
         Cmd::Setup {
@@ -1401,11 +1430,8 @@ fn run(cmd: Cmd) -> Result<u8> {
         } => {
             let st = Store::open_default()?;
             run_sync(&st, LimitMode::Cached, false)?;
-            // A followed home runs right there; otherwise it names an account.
-            let home = match st.resolve_home(&account) {
-                Ok(h) if h.status == HomeStatus::Followed => h,
-                _ => home_for_account(&st, &st.resolve_account(&account)?)?,
-            };
+            let home = target_home(&st, &account)?;
+            let full = full_note(&st, &home)?;
             let reg = registry(&st, None);
             let adapter = reg
                 .get(&home.agent)
@@ -1416,9 +1442,13 @@ fn run(cmd: Cmd) -> Result<u8> {
                 let account = st.current_login(&home.id)?.and_then(|l| l.account);
                 print_json(&plan_json(
                     &spec,
-                    json!({"home": home.label, "account": account}),
+                    json!({"home": home.label, "account": account,
+                           "notes": full.into_iter().collect::<Vec<_>>()}),
                 ));
                 return Ok(0);
+            }
+            if let Some(n) = full {
+                eprintln!("fleet: {n}");
             }
             Ok(exit_code(run_spec(&spec)?))
         }
@@ -1505,7 +1535,7 @@ fn run(cmd: Cmd) -> Result<u8> {
             if json {
                 print_json(&serde_json::to_value(&r)?);
             } else {
-                print!("{}", render::sync_summary(&r, &st.labels()?));
+                print!("{}", render::sync_summary(&r, &st.names()?));
             }
             Ok(0)
         }

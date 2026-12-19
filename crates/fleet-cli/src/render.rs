@@ -356,7 +356,7 @@ pub fn conversations(list: &[Conversation], now: DateTime<Utc>) -> String {
         )
         .ok();
     }
-    o.push_str("Continue one elsewhere: fleet continue <id> --as <home or account>\n");
+    o.push_str("Continue one elsewhere: fleet continue <id> --as <account or folder>\n");
     o
 }
 
@@ -503,7 +503,8 @@ pub fn picks(list: &[fleet_core::pick::Pick]) -> String {
             writeln!(
                 o,
                 "  fleet run {}   or   fleet continue <session> --as {}",
-                p.name, p.name
+                crate::sh_quote(&p.name),
+                crate::sh_quote(&p.name)
             )
             .ok();
         }

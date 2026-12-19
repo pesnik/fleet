@@ -806,7 +806,7 @@ mod tests {
             r.login_changes,
             [LoginChange {
                 home_id: "/a".into(),
-                home: "/a".into(),
+                home: "a".into(),
                 from: Some("v:u1:".into()),
                 to: Some("v:u2:".into())
             }]
@@ -884,7 +884,7 @@ mod tests {
         let fail = store.refresh_failure("v:u1:").unwrap().unwrap();
         assert_eq!(
             (fail["n"].as_i64(), fail["home"].as_str()),
-            (Some(1), Some("/a"))
+            (Some(1), Some("a"))
         );
         // Failed: no retry for 5 minutes even though max-age allows one.
         go(now() + chrono::Duration::minutes(2));

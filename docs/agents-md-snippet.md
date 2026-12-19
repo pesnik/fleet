@@ -8,7 +8,7 @@ makes a model call and never switches accounts by itself.
   `fleet pick --agent claude --json` (or `codex`, `grok`). Use the first entry whose `verdict` is `use`. Ask the
   person before using any other.
 - To move a stopped conversation, run
-  `fleet continue <session-id> --as <home> --fresh --plan`, then start the
+  `fleet continue <session-id> --as <account> --fresh --plan` (the entry's `account`), then start the
   printed `shell` line in a new pane. If its `notes` say the account is in
   another organization, ask first.
 - To follow workers, run `fleet watch --json`. It emits `session_state` (to

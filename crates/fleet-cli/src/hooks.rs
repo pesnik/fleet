@@ -33,7 +33,7 @@ struct Here {
     /// Fresh windows of this account: (window, percent, seconds to reset)
     windows: Vec<(String, f64, Option<i64>)>,
     /// The first account recommended for use that is not this one.
-    next: Option<(String, Vec<String>, String)>,
+    next: Option<(String, String)>,
 }
 
 fn here(store: &Store) -> Result<Option<Here>> {
@@ -46,7 +46,7 @@ fn here(store: &Store) -> Result<Option<Here>> {
     if h.status != HomeStatus::Followed {
         return Ok(None);
     }
-    let labels = store.labels()?;
+    let labels = store.names()?;
     let account = store.current_login(&h.id)?.and_then(|l| l.account);
     let now = Utc::now();
     let accounts = store.accounts(now)?;
@@ -76,7 +76,7 @@ fn here(store: &Store) -> Result<Option<Here>> {
                 && p.agent.as_deref() == Some(h.agent.as_str())
                 && Some(&p.account) != account.as_ref()
         })
-        .map(|p| (p.name, p.homes, p.reason));
+        .map(|p| (p.name, p.reason));
     Ok(Some(Here {
         home: h.label,
         account_name: account.as_deref().map(|a| account_name(a, &labels)),
@@ -138,10 +138,10 @@ fn session_start_text(h: &Here, input: &Value) -> Option<String> {
     if said.is_empty() {
         return None;
     }
-    if let Some((name, homes, reason)) = &h.next {
+    if let Some((name, reason)) = &h.next {
         let sid = input["session_id"].as_str().unwrap_or("<session>");
         let sid = &sid[..sid.len().min(8)];
-        let to = homes.first().map(String::as_str).unwrap_or(name);
+        let to = crate::sh_quote(name);
         said.push(format!(
             "If work must move, the account with room is {name} ({reason}). The user decides; the command is `fleet continue {sid} --as {to} --fresh` (a new session with a brief).",
         ));
@@ -161,9 +161,9 @@ fn stop_failure_text(h: Option<&Here>, input: &Value) -> Option<String> {
         ),
         None => "Fleet: a session hit a usage limit.".to_string(),
     };
-    if let Some((name, homes, _)) = h.and_then(|h| h.next.as_ref()) {
+    if let Some((name, _)) = h.and_then(|h| h.next.as_ref()) {
         let sid = input["session_id"].as_str().unwrap_or("<session>");
-        let to = homes.first().map(String::as_str).unwrap_or(name);
+        let to = crate::sh_quote(name);
         msg.push_str(&format!(
             " Room on {name}: fleet continue {} --as {to} --fresh",
             &sid[..sid.len().min(8)]
@@ -214,11 +214,7 @@ mod tests {
             home: "ess".into(),
             account_name: Some("work".into()),
             windows,
-            next: Some((
-                "spare".into(),
-                vec!["mojess".into()],
-                "week 54% used".into(),
-            )),
+            next: Some(("spare".into(), "week 54% used".into())),
         }
     }
 
@@ -241,7 +237,7 @@ mod tests {
             "{t}"
         );
         assert!(
-            t.contains("fleet continue abcdef12 --as mojess --fresh"),
+            t.contains("fleet continue abcdef12 --as spare --fresh"),
             "{t}"
         );
         assert!(t.contains("The user decides"));
@@ -270,6 +266,6 @@ mod tests {
             &json!({"error": "rate_limit", "session_id": "12345678abc"}),
         )
         .unwrap();
-        assert_eq!(t, "Fleet: ess (work) hit a usage limit. Room on spare: fleet continue 12345678 --as mojess --fresh");
+        assert_eq!(t, "Fleet: ess (work) hit a usage limit. Room on spare: fleet continue 12345678 --as spare --fresh");
     }
 }

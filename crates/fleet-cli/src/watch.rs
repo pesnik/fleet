@@ -37,7 +37,7 @@ fn status_name(s: &SessionStatus) -> &'static str {
 }
 
 pub fn snapshot(store: &Store) -> Result<Snapshot> {
-    let labels = store.labels()?;
+    let labels = store.names()?;
     let homes: BTreeMap<String, String> = store
         .home_records(None)?
         .into_iter()

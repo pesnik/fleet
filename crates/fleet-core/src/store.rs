@@ -135,7 +135,12 @@ pub struct HomeRecord {
     pub id: String,
     pub agent: String,
     pub path: PathBuf,
+    /// The folder's own name (`.claude-work`), so it never reads as an account.
     pub label: String,
+    /// A shorter name that commands also accept (`work`), unless an account
+    /// has it.
+    #[serde(default)]
+    pub alias: String,
     pub layout: String,
     pub status: HomeStatus,
 }
@@ -386,7 +391,36 @@ pub fn vendor_of(account: &str) -> &str {
     account.split(':').next().unwrap_or("")
 }
 
-/// Label, else `vendor:<first 8 of id>` (plus `/<first 4 of org>`).
+/// What a folder is called wherever Fleet shows it: its real name.
+pub fn folder_name(path: &std::path::Path) -> String {
+    path.file_name()
+        .map_or_else(|| path.display(), |n| std::path::Path::new(n).display())
+        .to_string()
+}
+
+/// What a name given to a command stands for.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Target {
+    Home(HomeRecord),
+    Account(AccountKey),
+}
+
+fn one_home(reference: &str, mut hits: Vec<HomeRecord>) -> Result<HomeRecord> {
+    match hits.len() {
+        1 => Ok(hits.remove(0)),
+        0 => bail!("no home matches '{reference}' (see: fleet homes)"),
+        _ => bail!(
+            "'{reference}' is ambiguous: {}",
+            hits.iter()
+                .map(|h| h.path.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+}
+
+/// The name in `labels` (see [`Store::names`]), else
+/// `vendor:<first 8 of id>` (plus `/<first 4 of org>`).
 pub fn account_name(account: &str, labels: &BTreeMap<String, String>) -> String {
     if let Some(l) = labels.get(account) {
         return l.clone();
@@ -647,7 +681,8 @@ impl Store {
             id: r.get(0)?,
             agent: r.get(1)?,
             path: PathBuf::from(r.get::<_, String>(2)?),
-            label: r.get(3)?,
+            label: folder_name(std::path::Path::new(&r.get::<_, String>(2)?)),
+            alias: r.get(3)?,
             layout: r.get(4)?,
             status: HomeStatus::parse(&r.get::<_, String>(5)?),
         })
@@ -674,38 +709,74 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// A home by id, path, or label. Ambiguity is an error listing candidates.
-    pub fn resolve_home(&self, reference: &str) -> Result<HomeRecord> {
-        let all = self.home_records(None)?;
-        let canon = std::fs::canonicalize(reference)
-            .ok()
-            .map(|p| p.to_string_lossy().into_owned());
-        let exact: Vec<&HomeRecord> = all
-            .iter()
-            .filter(|h| {
-                h.id == reference
-                    || h.path.to_string_lossy() == reference
-                    || canon.as_deref() == Some(&h.path.to_string_lossy())
-            })
-            .collect();
-        let hits = if exact.is_empty() {
-            all.iter()
-                .filter(|h| h.label.eq_ignore_ascii_case(reference))
-                .collect()
-        } else {
-            exact
-        };
-        match hits.as_slice() {
-            [one] => Ok((*one).clone()),
-            [] => bail!("no home matches '{reference}' (see: fleet homes)"),
-            many => bail!(
-                "'{reference}' is ambiguous: {}",
-                many.iter()
-                    .map(|h| format!("{} ({})", h.label, h.path.display()))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
+    /// What `reference` means in a command that takes an account or a home:
+    /// an exact path or home id, then an account by name, then a home by its
+    /// folder name or alias, then the start of an account id. A name therefore
+    /// always means the account Fleet shows under it, even when a folder that
+    /// is signed in to another account is called the same.
+    pub fn resolve_target(&self, reference: &str) -> Result<Target> {
+        let r = reference.trim();
+        if r.is_empty() {
+            bail!("empty account reference");
         }
+        if let Some(h) = self.home_exact(r)? {
+            return Ok(Target::Home(h));
+        }
+        if let Some(a) = self.account_named(r)? {
+            return Ok(Target::Account(a));
+        }
+        let homes = self.homes_named(r)?;
+        if !homes.is_empty() {
+            return Ok(Target::Home(one_home(r, homes)?));
+        }
+        self.resolve_account(r).map(Target::Account)
+    }
+
+    fn home_exact(&self, reference: &str) -> Result<Option<HomeRecord>> {
+        let canon = std::fs::canonicalize(reference).ok();
+        Ok(self.home_records(None)?.into_iter().find(|h| {
+            h.id == reference
+                || h.path == std::path::Path::new(reference)
+                || canon.as_ref() == Some(&h.path)
+        }))
+    }
+
+    /// Homes by folder name, else by alias.
+    fn homes_named(&self, name: &str) -> Result<Vec<HomeRecord>> {
+        let all = self.home_records(None)?;
+        let by = |f: fn(&HomeRecord) -> &str| -> Vec<HomeRecord> {
+            all.iter()
+                .filter(|h| f(h).eq_ignore_ascii_case(name))
+                .cloned()
+                .collect()
+        };
+        let hits = by(|h| &h.label);
+        Ok(if hits.is_empty() {
+            by(|h| &h.alias)
+        } else {
+            hits
+        })
+    }
+
+    /// The account Fleet shows as `name`, or whose key it is.
+    fn account_named(&self, name: &str) -> Result<Option<AccountKey>> {
+        let names = self.names()?;
+        let known = |k: &&AccountKey| k.as_str() == name;
+        Ok(names
+            .iter()
+            .find(|(_, n)| n.eq_ignore_ascii_case(name))
+            .map(|(k, _)| k)
+            .or(names.keys().find(known))
+            .cloned())
+    }
+
+    /// A home by id, path, folder name or alias. Ambiguity is an error listing
+    /// candidates.
+    pub fn resolve_home(&self, reference: &str) -> Result<HomeRecord> {
+        if let Some(h) = self.home_exact(reference)? {
+            return Ok(h);
+        }
+        one_home(reference, self.homes_named(reference)?)
     }
 
     // ------------------------------------------------------------ logins
@@ -771,7 +842,7 @@ impl Store {
 
     /// The home's latest login interval.
     pub fn current_login(&self, home_id: &str) -> Result<Option<LoginInterval>> {
-        let labels = self.labels()?;
+        let labels = self.names()?;
         Ok(self
             .conn
             .query_row(
@@ -787,7 +858,7 @@ impl Store {
 
     /// The home's login timeline, oldest first.
     pub fn login_history(&self, home_id: &str) -> Result<Vec<LoginInterval>> {
-        let labels = self.labels()?;
+        let labels = self.names()?;
         let mut stmt = self.conn.prepare(&format!(
             "SELECT {} FROM logins WHERE home_id=?1 ORDER BY first_seen, id",
             Self::INTERVAL_COLS
@@ -816,6 +887,47 @@ impl Store {
         let mut stmt = self.conn.prepare("SELECT account, label FROM labels")?;
         let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// What every account is called: the person's label, else its organization
+    /// and the start of its id ("Acme · 1f3c"). Commands accept these names.
+    pub fn names(&self) -> Result<BTreeMap<AccountKey, String>> {
+        let labels = self.labels()?;
+        let mut stmt = self.conn.prepare(
+            "SELECT account, org_name FROM logins
+             WHERE account IS NOT NULL AND org_name IS NOT NULL ORDER BY last_seen",
+        )?;
+        let orgs: BTreeMap<String, String> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut names = BTreeMap::new();
+        for k in self.known_accounts()? {
+            let mut parts = k.splitn(3, ':');
+            let vendor = parts.next().unwrap_or("");
+            // Ids like `user-AbCd…` start with what they are, not whose.
+            let id = parts.next().unwrap_or("");
+            let id = id.strip_prefix("user-").unwrap_or(id);
+            let id: String = id.chars().take(4).collect();
+            let group = match orgs.get(&k).map(|o| o.trim()) {
+                // A personal organization is named after its owner's email.
+                Some(o) if o.contains('@') => "Personal",
+                Some(o) if !o.is_empty() => o,
+                _ => vendor,
+            };
+            names.insert(k.clone(), format!("{group} · {id}"));
+        }
+        names.extend(labels.clone());
+        // A default that isn't the only one of its name says more of its key.
+        let mut count: BTreeMap<String, usize> = BTreeMap::new();
+        for n in names.values() {
+            *count.entry(n.to_lowercase()).or_default() += 1;
+        }
+        for (k, n) in names.iter_mut() {
+            if count[&n.to_lowercase()] > 1 && !labels.contains_key(k) {
+                *n = account_name(k, &BTreeMap::new());
+            }
+        }
+        Ok(names)
     }
 
     /// How `fleet pick` may use each account: "ok" (default), "ask" or "never".
@@ -892,18 +1004,18 @@ impl Store {
         Ok(out)
     }
 
-    /// An account from a label, an account-key prefix, or a home label (that
-    /// home's current account). An exact label wins; otherwise key prefixes and
-    /// home labels are pooled and ambiguity is an error listing the candidates.
+    /// An account from the name Fleet shows for it, an account-key prefix, or a
+    /// home (that home's current account). A name wins; otherwise key prefixes
+    /// and homes are pooled and ambiguity is an error listing the candidates.
     pub fn resolve_account(&self, reference: &str) -> Result<AccountKey> {
-        let labels = self.labels()?;
         let r = reference.trim();
         if r.is_empty() {
             bail!("empty account reference");
         }
-        if let Some((k, _)) = labels.iter().find(|(_, l)| l.eq_ignore_ascii_case(r)) {
-            return Ok(k.clone());
+        if let Some(k) = self.account_named(r)? {
+            return Ok(k);
         }
+        let labels = self.names()?;
         let mut hits: BTreeSet<AccountKey> = self
             .known_accounts()?
             .into_iter()
@@ -913,11 +1025,9 @@ impl Store {
                         .is_some_and(|(_, rest)| rest.starts_with(r))
             })
             .collect();
-        for h in self.home_records(None)? {
-            if h.label.eq_ignore_ascii_case(r) {
-                if let Some(a) = self.current_login(&h.id)?.and_then(|l| l.account) {
-                    hits.insert(a);
-                }
+        for h in self.homes_named(r)? {
+            if let Some(a) = self.current_login(&h.id)?.and_then(|l| l.account) {
+                hits.insert(a);
             }
         }
         match hits.len() {
@@ -1128,7 +1238,7 @@ impl Store {
     // ------------------------------------------------------------ projections
 
     fn all_intervals(&self) -> Result<Vec<LoginInterval>> {
-        let labels = self.labels()?;
+        let labels = self.names()?;
         let mut stmt = self.conn.prepare(&format!(
             "SELECT {} FROM logins ORDER BY first_seen, id",
             Self::INTERVAL_COLS
@@ -1151,6 +1261,7 @@ impl Store {
     /// reported as 0 % with `reset_passed`.
     pub fn accounts(&self, now: DateTime<Utc>) -> Result<Vec<AccountView>> {
         let labels = self.labels()?;
+        let names = self.names()?;
         let homes: BTreeMap<String, HomeRecord> = self
             .home_records(None)?
             .into_iter()
@@ -1164,7 +1275,7 @@ impl Store {
         let blank = |k: &AccountKey| AccountView {
             account: k.clone(),
             label: labels.get(k).cloned(),
-            name: account_name(k, &labels),
+            name: account_name(k, &names),
             vendor: vendor_of(k).to_string(),
             agent: None,
             plan: None,
@@ -1260,7 +1371,7 @@ impl Store {
     /// Every home with its current login, the accounts seen there and how
     /// many times its login changed.
     pub fn homes(&self) -> Result<Vec<HomeView>> {
-        let labels = self.labels()?;
+        let labels = self.names()?;
         let intervals = self.all_intervals()?;
         let mut counts: BTreeMap<(String, String), u64> = BTreeMap::new();
         {
@@ -1323,7 +1434,7 @@ impl Store {
     /// Sessions of followed homes from each home's newest snapshot, with the
     /// account of the session's latest stamped request, else the home's login.
     pub fn sessions(&self, alive_only: bool, waiting_only: bool) -> Result<Vec<SessionView>> {
-        let labels = self.labels()?;
+        let labels = self.names()?;
         let followed: BTreeSet<String> = self
             .home_records(Some(HomeStatus::Followed))?
             .into_iter()
@@ -1412,7 +1523,7 @@ impl Store {
         since: Option<DateTime<Utc>>,
         limit: usize,
     ) -> Result<Vec<Conversation>> {
-        let labels = self.labels()?;
+        let labels = self.names()?;
         let homes: BTreeMap<String, String> = self
             .home_records(None)?
             .into_iter()
@@ -1517,7 +1628,7 @@ impl Store {
             sum("attribution='unknown'"),
             sum("attribution='elsewhere'"),
         );
-        let labels = self.labels()?;
+        let labels = self.names()?;
         let homes: BTreeMap<String, String> = self
             .home_records(None)?
             .into_iter()
@@ -2181,5 +2292,49 @@ mod tests {
         // A current database is left alone.
         Store::open(&p).unwrap();
         assert!(p.exists());
+    }
+
+    #[test]
+    fn a_name_means_the_account_shown_under_it() {
+        let s = Store::open_in_memory().unwrap();
+        let now = t(NOW);
+        // Two folders, each since signed in to the other's account.
+        for (id, short) in [("h1", "work"), ("h2", "play")] {
+            let mut h = home(id, short, true);
+            h.path = PathBuf::from(format!("/h/.claude-{short}"));
+            s.upsert_home(&h, now).unwrap();
+        }
+        let (a, b) = ("v:aaaa1111:o1", "v:bbbb2222:o1");
+        for (h, acct) in [("h1", b), ("h2", a)] {
+            let mut o = obs(h, Some(acct), "2026-03-01T01:00:00Z");
+            o.org_name = Some("Acme".into());
+            s.observe_login(&o, now).unwrap();
+        }
+        s.set_label(a, "work").unwrap();
+        let home = |r: &str| match s.resolve_target(r).unwrap() {
+            Target::Home(h) => h.id,
+            other => panic!("{r}: {other:?}"),
+        };
+        // The name is the account's; the folder keeps its real name and path.
+        assert_eq!(s.resolve_target("work").unwrap(), Target::Account(a.into()));
+        assert_eq!(home(".claude-work"), "h1");
+        assert_eq!(home("/h/.claude-work"), "h1");
+        assert_eq!(home("play"), "h2"); // no account is called that
+                                        // Every name shown is accepted, and means what it was shown for.
+        let shown = s.accounts(now).unwrap();
+        let names: Vec<&str> = shown.iter().map(|v| v.name.as_str()).collect();
+        assert_eq!(names, ["Acme · bbbb", "work"]);
+        for v in &shown {
+            let want = Target::Account(v.account.clone());
+            assert_eq!(s.resolve_target(&v.name).unwrap(), want);
+            assert_eq!(s.resolve_target(&v.account).unwrap(), want);
+            assert_eq!(s.resolve_account(&v.name).unwrap(), v.account);
+        }
+        assert_eq!(shown[1].homes_now[0].label, ".claude-play");
+        assert_eq!(shown[0].label, None); // a default is not the person's label
+                                          // A label someone chose stays, even if it is another account's default.
+        s.set_label(a, "Acme · bbbb").unwrap();
+        let names = s.names().unwrap();
+        assert_eq!((&*names[a], &*names[b]), ("Acme · bbbb", "v:bbbb2222/o1"));
     }
 }

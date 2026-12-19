@@ -17,7 +17,7 @@ Add `--json` to any read command; parse that instead of the text output.
 | Need | Command |
 |---|---|
 | Accounts, limits, where each is signed in | `fleet status --json` (`--refresh` re-reads limits that are old or unknown) |
-| Which account to use next, and why | `fleet pick --agent claude --json`: the first entry with `"verdict": "use"`; its `homes` are what `--as` takes |
+| Which account to use next, and why | `fleet pick --agent claude --json`: the first entry with `"verdict": "use"`; pass its `account` to `--as` or `fleet run` |
 | Sessions running, waiting on a person, or stopped by a limit | `fleet sessions --json` (`--waiting`, `--limited`) |
 | Recent conversations with titles, to find an id | `fleet sessions --recent --json` |
 | Token usage | `fleet usage --since 7d --by account\|project\|model\|day --json` |
@@ -31,8 +31,12 @@ without asking.
 ## Move work to another account
 
 ```
-fleet continue <session-id> --as <home-or-account> --fresh --plan
+fleet continue <session-id> --as <account> --fresh --plan
 ```
+
+A name always means the account shown under it. To name a folder instead, use
+its real name or path (`.claude-work`); the account signed in there can change.
+
 
 - `--fresh` starts a new conversation with a short brief (request, branch,
   recent commits, last messages, path to the old transcript) instead of
@@ -42,7 +46,7 @@ fleet continue <session-id> --as <home-or-account> --fresh --plan
 - `--plan` prepares and prints `argv`, `env`, `cwd` and a `shell` line without
   running anything. Start that in a new terminal or pane. Without `--plan`,
   `fleet continue` runs the agent in the current terminal and asks first.
-- `fleet run <home-or-account> --plan -- <agent args>` does the same for a new session.
+- `fleet run <account> --plan -- <agent args>` does the same for a new session.
 
 ## Rules
 
@@ -50,7 +54,8 @@ fleet continue <session-id> --as <home-or-account> --fresh --plan
   unless the person asked for it or already agreed. Show them the `pick` reason.
 - Moving work to an account in a different organization lets that
   organization's admins see the conversation. `continue` says so in its notes;
-  tell the person before going ahead.
+  tell the person before going ahead. They also say when the account is at its
+  limit and which one has room.
 - Never pass `--yes` on the person's behalf unless they said to go ahead.
 - A session whose `status` is `limited` waits for its reset (`limit_resets_at`); it
   does not need to be moved if the person can wait.
