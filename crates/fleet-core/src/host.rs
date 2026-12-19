@@ -240,6 +240,8 @@ pub fn is_forbidden(path: &Path) -> bool {
     name == ".credentials.json"
         || name.ends_with(".key")
         || name == "auth.json"
+        || name == "mcp_credentials.json"
+        || name == "unified-install-secret"
         || name.starts_with(".env")
         || s.contains("/Library/Keychains")
         || s.contains("/.config/anthropic/credentials")

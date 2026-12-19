@@ -270,16 +270,22 @@ enum HomesCmd {
 
 /// The registry, with the homes the user added made readable (manifest).
 pub fn registry(store: &Store, extra: &[PathBuf]) -> Registry {
-    let mut dirs: Vec<PathBuf> = store
-        .home_records(Some(HomeStatus::Followed))
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|h| h.layout == "user")
-        .map(|h| h.path)
-        .collect();
-    dirs.extend(extra.iter().cloned());
+    let added = |agent: &str| -> Vec<PathBuf> {
+        store
+            .home_records(Some(HomeStatus::Followed))
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|h| h.layout == "user" && h.agent == agent)
+            .map(|h| h.path)
+            .collect()
+    };
+    let mut claude = added(fleet_claude::ID);
+    claude.extend(extra.iter().cloned());
     let mut r = Registry::new();
-    r.register(Arc::new(fleet_claude::ClaudeCode::with_extra_dirs(dirs)));
+    r.register(Arc::new(fleet_claude::ClaudeCode::with_extra_dirs(claude)));
+    r.register(Arc::new(fleet_grok::GrokBuild::with_extra_dirs(added(
+        fleet_grok::ID,
+    ))));
     r
 }
 
@@ -315,6 +321,10 @@ pub fn run_sync_fresh(store: &Store, max_age: i64) -> Result<SyncReport> {
 pub struct StatusData {
     pub accounts: Vec<AccountView>,
     pub not_signed_in: Vec<HomeRef>,
+    /// Followed homes whose login Fleet can't read (an agent whose adapter
+    /// doesn't know the account yet), as opposed to signed out.
+    #[serde(default)]
+    pub login_unknown: Vec<HomeRef>,
     /// Homes found but not followed.
     pub proposed_homes: usize,
     /// Homes where running sessions use a different account than the home's
@@ -367,18 +377,27 @@ fn mixed_homes(store: &Store, homes: &[HomeView]) -> Result<Vec<MixedHome>> {
 
 pub fn status_data(store: &Store) -> Result<StatusData> {
     let homes = store.homes()?;
-    let signed_out = |h: &&HomeView| !matches!(&h.current, Some(c) if c.account.is_some());
+    let signed_out = |h: &&HomeView| matches!(&h.current, Some(c) if c.account.is_none());
+    let unknown = |h: &&HomeView| h.current.is_none();
+    let followed = |h: &&HomeView| h.home.status == HomeStatus::Followed;
+    let r = |h: &HomeView| HomeRef {
+        id: h.home.id.clone(),
+        label: h.home.label.clone(),
+    };
     Ok(StatusData {
         mixed_homes: mixed_homes(store, &homes)?,
         accounts: store.accounts(Utc::now())?,
         not_signed_in: homes
             .iter()
-            .filter(|h| h.home.status == HomeStatus::Followed)
+            .filter(followed)
             .filter(signed_out)
-            .map(|h| HomeRef {
-                id: h.home.id.clone(),
-                label: h.home.label.clone(),
-            })
+            .map(r)
+            .collect(),
+        login_unknown: homes
+            .iter()
+            .filter(followed)
+            .filter(unknown)
+            .map(r)
             .collect(),
         proposed_homes: homes
             .iter()

@@ -774,6 +774,7 @@ dependencies = [
  "dirs 5.0.1",
  "fleet-claude",
  "fleet-core",
+ "fleet-grok",
  "getrandom 0.2.17",
  "serde",
  "serde_json",
@@ -808,6 +809,18 @@ dependencies = [
  "serde_json",
  "tempfile",
  "wait-timeout",
+]
+
+[[package]]
+name = "fleet-grok"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "dirs 5.0.1",
+ "fleet-core",
+ "libc",
+ "serde_json",
 ]
 
 [[package]]

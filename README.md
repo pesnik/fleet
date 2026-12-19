@@ -4,7 +4,7 @@
 
 A local-first, open-source hub for coding-agent usage. It shows each of your **accounts'** usage limits, the sessions running on your machine and the tokens they use, and exposes them through a CLI, a localhost API and an MCP server, so status bars, dashboards and agents can ask "which account has room left?".
 
-Claude Code is the first supported agent. The kernel is agent-agnostic, and other agents plug in as adapters. Design and research: [docs/RESEARCH.md](docs/RESEARCH.md). Look and feel: [docs/design.md](docs/design.md).
+Supported agents: **Claude Code** (everything below) and **Grok Build** (its homes, running sessions and token usage; the signed-in account and plan limit come later, see `crates/fleet-grok`). The kernel is agent-agnostic, and other agents plug in as adapters. Design and research: [docs/RESEARCH.md](docs/RESEARCH.md). Look and feel: [docs/design.md](docs/design.md).
 
 > Not affiliated with or endorsed by Anthropic. Fleet never reads, stores or forwards login credentials, never proxies model traffic, and never switches accounts on its own.
 
@@ -105,6 +105,7 @@ sync ──► append-only event log + login timelines (SQLite) ──► projec
 
 - `crates/fleet-core`: domain model, adapter trait, Host, store, sync. Knows nothing about any specific agent.
 - `crates/fleet-claude`: the Claude Code adapter.
+- `crates/fleet-grok`: the Grok Build adapter. It reads files only (`~/.grok`, or `GROK_HOME`; more homes with `FLEET_GROK_DIRS`) and runs nothing: Grok's `whoami` and `usage` commands, run without a terminal, were taken as a prompt.
 - `crates/fleet-cli`: the `fleet` binary.
 - `crates/fleet-tray`: the menu bar app.
 - `plugins/fleet`: the Claude Code plugin (skill and hooks); `.claude-plugin/marketplace.json` makes this repository its marketplace.

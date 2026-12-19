@@ -316,6 +316,7 @@ function vAccounts(){
     h+=`</div>`;
   }
   if(st.not_signed_in?.length)h+=`<div class="small mut" style="padding:2px 4px">Not signed in: ${esc(st.not_signed_in.map(x=>x.label).join(', '))}</div>`;
+  if(st.login_unknown?.length)h+=`<div class="small mut" style="padding:2px 4px">${esc(st.login_unknown.map(x=>x.label).join(', '))}: Fleet shows sessions and usage, but can't read which account is signed in yet.</div>`;
   for(const e of st.errors||[])h+=`<div class="err">⚠ ${esc(e)}</div>`;
   return h;
 }

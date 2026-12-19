@@ -149,6 +149,14 @@ pub fn status(data: &StatusData, show_email: bool, now: DateTime<Utc>) -> String
     if !data.not_signed_in.is_empty() {
         writeln!(o, "Not signed in: {}", labels_of(&data.not_signed_in)).ok();
     }
+    if !data.login_unknown.is_empty() {
+        writeln!(
+            o,
+            "Account not readable yet: {} (sessions and usage are shown)",
+            labels_of(&data.login_unknown)
+        )
+        .ok();
+    }
     if data.proposed_homes > 0 {
         writeln!(
             o,
@@ -557,6 +565,10 @@ mod tests {
                 id: "x".into(),
                 label: "old".into(),
             }],
+            login_unknown: vec![HomeRef {
+                id: "g".into(),
+                label: "grok".into(),
+            }],
             proposed_homes: 2,
             mixed_homes: vec![crate::MixedHome {
                 home: HomeRef {
@@ -577,6 +589,7 @@ mod tests {
         assert!(!plain.contains("example.com"), "{plain}");
         assert!(plain.contains("signed in at: default"));
         assert!(plain.contains("Not signed in: old"));
+        assert!(plain.contains("Account not readable yet: grok"));
         assert!(plain.contains("2 homes found but not followed: run fleet homes"));
         assert!(status(&data, true, Utc::now()).contains("a.b@example.com"));
     }
