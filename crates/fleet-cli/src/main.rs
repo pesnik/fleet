@@ -5,6 +5,7 @@ mod mcp;
 mod render;
 mod serve;
 mod setup;
+mod stuck;
 mod watch;
 
 use anyhow::{bail, Context, Result};
@@ -209,6 +210,18 @@ enum Cmd {
         /// Check once and exit (reports current notable state).
         #[arg(long)]
         once: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// What needs you: work that waits for an answer, stopped at a limit, or can
+    /// go on again, with the best step for each.
+    Stuck {
+        /// Keep running, and print again whenever something changes.
+        #[arg(long)]
+        follow: bool,
+        /// Don't show this suggestion again unless its facts change.
+        #[arg(long, value_name = "ID", conflicts_with = "follow")]
+        dismiss: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -1163,6 +1176,8 @@ fn continue_as(o: &ContinueOpts) -> Result<u8> {
             return Ok(1);
         }
     }
+    // Its suggestions are done with; a failure here shouldn't stop the work.
+    let _ = stuck::settle(&store, &loc.session_id);
     Ok(exit_code(run_spec(&launch)?))
 }
 
@@ -1375,6 +1390,17 @@ fn run(cmd: Cmd) -> Result<u8> {
             once,
             json,
         } => watch::run(interval, json, once),
+        Cmd::Stuck {
+            follow,
+            dismiss,
+            json,
+        } => match dismiss {
+            Some(id) => {
+                Store::open_default()?.dismiss(&id, Utc::now())?;
+                Ok(0)
+            }
+            None => stuck::run(json, follow),
+        },
         Cmd::Pick { agent, json } => {
             let st = Store::open_default()?;
             run_sync(&st, LimitMode::Cached, false)?;

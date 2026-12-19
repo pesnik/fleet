@@ -11,6 +11,13 @@ The tokens live in one place, the `:root` block at the top of
 [`crates/fleet-tray/src/ui.html`](../crates/fleet-tray/src/ui.html). This page
 explains them; when the two disagree, the code wins and this page is wrong.
 
+## The pet
+
+The F come alive (`crates/fleet-tray/src/pet.html`): its middle arm is the meter,
+full when an account has room. It keeps the shape of an F in every mood. It uses
+the panel's tokens, and its movements end by themselves. Its size follows the
+screen, its text doesn't (`ARCHITECTURE.md` §10). The logo itself never changes.
+
 ## Principles
 
 1. **Native first.** Use the platform's material, font and controls. The one

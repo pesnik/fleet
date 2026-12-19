@@ -18,11 +18,15 @@ dirs.workspace = true
 tray-icon = "0.28"
 tao = "0.38"
 wry = "0.58"
+raw-window-handle = "0.6"
 
 # The platform's own material behind the panel: Liquid Glass on macOS 26+,
 # vibrancy before that, Mica or Acrylic on Windows 11. Linux paints its own.
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 window-vibrancy = "0.8"
 
+# The pet's panel.
 [target.'cfg(target_os = "macos")'.dependencies]
-raw-window-handle = "0.6"
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-app-kit = "0.3"

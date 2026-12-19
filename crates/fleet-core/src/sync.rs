@@ -12,7 +12,8 @@ use crate::store::{HomeStatus, Store};
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 /// Cursor namespace for Fleet's own bookkeeping (not tied to one agent).
@@ -256,6 +257,60 @@ fn sync_home(
     match result {
         Ok(Ok(n)) => report.new_events += n,
         Ok(Err(e)) | Err(e) => report.errors.push(format!("{id}: activity: {e:#}")),
+    }
+}
+
+/// Follows running sessions between full passes, cheaply: only folders whose
+/// session files changed are read again.
+#[derive(Default)]
+pub struct SessionWatch {
+    marks: BTreeMap<String, u64>,
+    /// Changed last time. Read once more: an agent may write why it stopped
+    /// just after saying that it did.
+    again: BTreeSet<String>,
+}
+
+impl SessionWatch {
+    /// Re-read what changed since the last call. True if anything was read.
+    pub fn poll(
+        &mut self,
+        registry: &Registry,
+        host: &Host,
+        store: &Store,
+        now: DateTime<Utc>,
+    ) -> Result<bool> {
+        let first = self.marks.is_empty();
+        let mut read = false;
+        let again = std::mem::take(&mut self.again);
+        for rec in store.home_records(Some(HomeStatus::Followed))? {
+            let Some(adapter) = registry.get(&rec.agent) else {
+                continue;
+            };
+            let home = rec.to_home();
+            let Some(dir) = adapter.sessions_dir(&home) else {
+                continue;
+            };
+            let m = adapter.manifest();
+            let mut files = host.read_dir(m, &dir).unwrap_or_default();
+            files.sort();
+            let mut h = std::hash::DefaultHasher::new();
+            for f in files {
+                let at = host.metadata(m, &f).and_then(|d| Ok(d.modified()?)).ok();
+                (f, at).hash(&mut h);
+            }
+            let mark = h.finish();
+            let changed = self.marks.insert(rec.id.clone(), mark) != Some(mark);
+            if first || !(changed || again.contains(&rec.id)) {
+                continue;
+            }
+            if changed {
+                self.again.insert(rec.id.clone());
+            }
+            let list = adapter.sessions(host, &home)?;
+            store.record_sessions(&rec.agent, &rec.id, &list, now)?;
+            read = true;
+        }
+        Ok(read)
     }
 }
 

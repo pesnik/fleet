@@ -288,7 +288,9 @@ so 20 sessions don't become 20 pets.
 
 ### What it says
 
-One bubble at a time, with the reason and at most three choices:
+One bubble at a time, with the reason and at most three choices. It opens when
+there is something new, folds after 15 seconds, and leaves a number on the pet
+until the matter is settled:
 
 > **The upload fix stopped.** client is full for 2 days. personal has room, in another
 > organization.
@@ -320,11 +322,24 @@ changes, as `design.md` says; the pet is separate.
 Characters are a folder with a drawing per mood and a short description, so
 people can make and share their own. They contain no code.
 
+### How big it is
+
+Fitted to the screen it's on: 7.5% of the usable height, about a large Dock icon,
+between 56 and 96 points. That is 64 on a 13-inch laptop, 72 on a 16-inch one and
+96 on a 27-inch display. Moving it to another screen refits it. Only the
+character scales; the bubble's text keeps the system's reading size, because text
+should not shrink on a small laptop. Settings offers a step smaller or larger.
+
 ### How it's built
 
 A second small, transparent window of the menu bar app, reading the same
 suggestions as the panel. It draws only when something changes. It needs the loop
 (§6) first: a pet that reacts a minute late looks broken.
+
+**Built so far** (branch `work-first`): the window, the moods, suggestions with
+their steps, the size, and quiet for an hour. "Done" is a short happy moment, not
+yet a list of results. Focus modes, the morning greeting, offered rules and
+shared characters are not built.
 
 **Worth keeping if**, after two weeks, people who turned it on still have it on,
 and stopped work starts again sooner than before. Otherwise it goes.

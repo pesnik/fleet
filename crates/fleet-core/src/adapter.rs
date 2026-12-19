@@ -101,10 +101,25 @@ pub trait AgentAdapter: Send + Sync {
         LoginModel::OnDisk
     }
 
+    /// Whether Fleet may suggest another of the person's accounts with this
+    /// provider when one is at its limit. Only where the provider's terms were
+    /// read and don't rule it out (`docs/ARCHITECTURE.md` §5), and where the
+    /// adapter can write a brief. It is always the person's click.
+    fn may_move_at_limit(&self) -> bool {
+        false
+    }
+
     fn limits(&self, host: &Host, home: &Home, mode: LimitMode)
         -> anyhow::Result<Vec<LimitWindow>>;
 
     fn sessions(&self, host: &Host, home: &Home) -> anyhow::Result<Vec<Session>>;
+
+    /// The folder whose files change whenever `sessions` would, if there is
+    /// one. Fleet looks at their dates every couple of seconds instead of
+    /// reading everything; without it, changes show at the next full pass.
+    fn sessions_dir(&self, _home: &Home) -> Option<PathBuf> {
+        None
+    }
 
     /// New requests since `cursor`, with owner stamps applied where the agent
     /// recorded them (`attribution: Stamped`). Others stay `Unknown` for the

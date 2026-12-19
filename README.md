@@ -55,6 +55,7 @@ fleet homes login opencode           # OpenCode's own provider sign-in (many pro
 fleet usage --agent opencode --by provider
 
 fleet run work -- --model sonnet     # start claude signed in as "work"
+fleet stuck                          # what needs you: waiting, stopped at a limit, or free to go on; with the best step
 fleet pick                           # which account to use next, and why (never switches by itself)
 fleet accounts policy personal ask   # pick may suggest it only with "ask first" (or: never, ok)
 fleet continue <session> --as personal   # resume a conversation under another account or in another home (asks first)

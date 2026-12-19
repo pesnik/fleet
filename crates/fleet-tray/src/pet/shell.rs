@@ -1,0 +1,177 @@
+//! The pet's window. On macOS a panel: the only kind that can be clicked
+//! without taking the keyboard from the app the person is typing in, and tao
+//! has none. Positions are from the top left of the main screen.
+
+use raw_window_handle::{HandleError, HasWindowHandle, WindowHandle};
+use tao::event_loop::EventLoopWindowTarget;
+use tray_icon::menu::Menu;
+
+use crate::UserEvent;
+
+#[cfg(target_os = "macos")]
+pub struct Shell(objc2::rc::Retained<objc2_app_kit::NSPanel>);
+
+#[cfg(target_os = "macos")]
+impl Shell {
+    pub fn new(_: &EventLoopWindowTarget<UserEvent>, size: (f64, f64)) -> Option<Self> {
+        use objc2::{MainThreadMarker, MainThreadOnly};
+        use objc2_app_kit::{
+            NSAppearance, NSAppearanceCustomization, NSBackingStoreType, NSColor,
+            NSFloatingWindowLevel, NSPanel, NSWindowCollectionBehavior, NSWindowStyleMask,
+        };
+        use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+        let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
+            NSPanel::alloc(MainThreadMarker::new()?),
+            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(size.0, size.1)),
+            NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel,
+            NSBackingStoreType::Buffered,
+            false,
+        );
+        // SAFETY: we own it; AppKit must not free it a second time on close.
+        unsafe { panel.setReleasedWhenClosed(false) };
+        panel.setOpaque(false);
+        panel.setBackgroundColor(Some(&NSColor::clearColor()));
+        panel.setHasShadow(false);
+        panel.setHidesOnDeactivate(false);
+        panel.setLevel(NSFloatingWindowLevel);
+        // On every desktop, but not over full-screen apps.
+        panel.setCollectionBehavior(
+            NSWindowCollectionBehavior::CanJoinAllSpaces
+                | NSWindowCollectionBehavior::Stationary
+                | NSWindowCollectionBehavior::IgnoresCycle,
+        );
+        let look = match std::env::var("FLEET_TRAY_THEME").as_deref() {
+            Ok("light") => Some("NSAppearanceNameAqua"),
+            Ok("dark") => Some("NSAppearanceNameDarkAqua"),
+            _ => None,
+        };
+        if let Some(n) = look {
+            let look = NSAppearance::appearanceNamed(&NSString::from_str(n));
+            panel.setAppearance(look.as_deref());
+        }
+        Some(Shell(panel))
+    }
+
+    fn view(&self) -> Option<std::ptr::NonNull<std::ffi::c_void>> {
+        let v = self.0.contentView()?;
+        Some(std::ptr::NonNull::from(&*v).cast())
+    }
+
+    pub fn show(&self) {
+        self.0.orderFrontRegardless();
+    }
+
+    /// AppKit counts from the bottom of the main screen.
+    pub fn set_frame(&self, at: (f64, f64), size: (f64, f64)) {
+        use objc2_foundation::{NSPoint, NSRect, NSSize};
+        let Some(mtm) = objc2::MainThreadMarker::new() else {
+            return;
+        };
+        let main = objc2_app_kit::NSScreen::screens(mtm).firstObject();
+        let height = main.map_or(0.0, |s| s.frame().size.height);
+        let origin = NSPoint::new(at.0, height - at.1 - size.1);
+        let frame = NSRect::new(origin, NSSize::new(size.0, size.1));
+        self.0.setFrame_display(frame, true);
+    }
+
+    pub fn menu(&self, menu: &Menu) {
+        use tray_icon::menu::ContextMenu;
+        if let Some(v) = self.view() {
+            // SAFETY: the view belongs to our panel, which outlives the menu.
+            unsafe { menu.show_context_menu_for_nsview(v.as_ptr(), None) };
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for Shell {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl HasWindowHandle for Shell {
+    fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+        let view = self.view().ok_or(HandleError::Unavailable)?;
+        let raw = raw_window_handle::AppKitWindowHandle::new(view);
+        // SAFETY: the view lives as long as the panel, which is borrowed here.
+        Ok(unsafe { WindowHandle::borrow_raw(raw.into()) })
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub struct Shell(tao::window::Window);
+
+#[cfg(not(target_os = "macos"))]
+impl Shell {
+    pub fn new(target: &EventLoopWindowTarget<UserEvent>, size: (f64, f64)) -> Option<Self> {
+        let w = tao::window::WindowBuilder::new()
+            .with_title("Fleet pet")
+            .with_inner_size(tao::dpi::LogicalSize::new(size.0, size.1))
+            .with_decorations(false)
+            .with_resizable(false)
+            .with_transparent(true)
+            .with_always_on_top(true)
+            .with_visible_on_all_workspaces(true)
+            .with_focusable(false)
+            .with_focused(false)
+            .with_visible(false);
+        Some(Shell(w.build(target).ok()?))
+    }
+
+    pub fn show(&self) {
+        self.0.set_visible(true);
+    }
+
+    pub fn set_frame(&self, at: (f64, f64), size: (f64, f64)) {
+        self.0
+            .set_inner_size(tao::dpi::LogicalSize::new(size.0, size.1));
+        self.0
+            .set_outer_position(tao::dpi::LogicalPosition::new(at.0, at.1));
+    }
+
+    pub fn menu(&self, _: &Menu) {}
+}
+
+#[cfg(not(target_os = "macos"))]
+impl HasWindowHandle for Shell {
+    fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+        self.0.window_handle()
+    }
+}
+
+/// The free area of every screen, without menu bar and Dock: x, y, width and
+/// height in points from the top left. The main screen comes first.
+#[cfg(target_os = "macos")]
+pub fn screens(_: &EventLoopWindowTarget<UserEvent>) -> Vec<super::Rect> {
+    let Some(mtm) = objc2::MainThreadMarker::new() else {
+        return vec![];
+    };
+    let all = objc2_app_kit::NSScreen::screens(mtm);
+    let height = all.firstObject().map_or(0.0, |s| s.frame().size.height);
+    all.iter()
+        .map(|s| {
+            let f = s.visibleFrame();
+            let top = height - f.origin.y - f.size.height;
+            (f.origin.x, top, f.size.width, f.size.height)
+        })
+        .collect()
+}
+
+/// As above, with room for a taskbar: tao doesn't say where it is.
+#[cfg(not(target_os = "macos"))]
+pub fn screens(target: &EventLoopWindowTarget<UserEvent>) -> Vec<super::Rect> {
+    const BAR: f64 = 48.0;
+    let main = target.primary_monitor();
+    let rest = target.available_monitors();
+    let rest = rest.filter(|m| Some(m) != main.as_ref());
+    let all = main.clone().into_iter().chain(rest);
+    all.map(|m| {
+        let s = m.scale_factor();
+        let p = m.position().to_logical::<f64>(s);
+        let z = m.size().to_logical::<f64>(s);
+        (p.x, p.y, z.width, z.height - BAR)
+    })
+    .collect()
+}

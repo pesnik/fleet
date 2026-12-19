@@ -89,9 +89,9 @@ pub(crate) fn list(m: &AdapterManifest, host: &Host, home: &Home) -> Result<Vec<
         if let Some((resets, kind)) = limit_stop(m, host, &path) {
             if resets > chrono::Utc::now() {
                 s.status = SessionStatus::Limited;
-                s.limit_resets_at = Some(resets);
-                s.limit_kind = kind;
             }
+            s.limit_resets_at = Some(resets);
+            s.limit_kind = kind;
         }
     }
     Ok(out)

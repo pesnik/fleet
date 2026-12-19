@@ -15,6 +15,8 @@ pub const MENUBAR: &[&str] = &["none", "low", "best"];
 pub const LOW: f64 = 80.0;
 /// Minutes between background limit checks; 0 is never.
 pub const REFRESH: &[u64] = &[5, 15, 30, 0];
+/// The pet's size: fitted to the screen, or a step smaller or larger.
+pub const PET_SIZE: &[&str] = &["small", "auto", "large"];
 /// The accent colour: Fleet's own violet, or the system's.
 pub const ACCENT: &[&str] = &["fleet", "system"];
 
@@ -24,6 +26,10 @@ pub struct Settings {
     pub refresh_min: u64,
     pub notify: bool,
     pub accent: String,
+    /// The pet on the desktop, and where the person put it.
+    pub pet: bool,
+    pub pet_size: String,
+    pub pet_at: Option<(f64, f64)>,
 }
 
 impl Default for Settings {
@@ -33,6 +39,9 @@ impl Default for Settings {
             refresh_min: 5,
             notify: true,
             accent: "fleet".into(),
+            pet: false,
+            pet_size: "auto".into(),
+            pet_at: None,
         }
     }
 }
@@ -81,6 +90,9 @@ impl Settings {
             "refresh_min": self.refresh_min,
             "notify": self.notify,
             "accent": self.accent,
+            "pet": self.pet,
+            "pet_size": self.pet_size,
+            "pet_at": self.pet_at,
         })
     }
 
@@ -100,6 +112,20 @@ impl Settings {
             "accent" => {
                 let s = v.as_str().filter(|s| ACCENT.contains(s)).ok_or_else(bad)?;
                 self.accent = s.into();
+            }
+            "pet" => self.pet = v.as_bool().ok_or_else(bad)?,
+            "pet_size" => {
+                let s = v
+                    .as_str()
+                    .filter(|s| PET_SIZE.contains(s))
+                    .ok_or_else(bad)?;
+                self.pet_size = s.into();
+            }
+            "pet_at" => {
+                self.pet_at = match (v[0].as_f64(), v[1].as_f64()) {
+                    (Some(x), Some(y)) => Some((x, y)),
+                    _ => None,
+                }
             }
             _ => return Err(format!("unknown setting {key}")),
         }

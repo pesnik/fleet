@@ -29,6 +29,8 @@
   --ok:#34c759;--warn:#ff9500;--bad:#ff3b30;--on-warn:rgb(0 0 0/.85);--bad-text:#b00010;
   --shadow:0 1px 2px rgb(0 0 0/.08),0 0 0 .5px rgb(0 0 0/.06);
   --ease:cubic-bezier(.2,.8,.2,1);
+  /* The pet's eyes, and its drop of sweat. */
+  --ink:#1d1838;--drop:#5ac8fa;
 }
 @media (prefers-color-scheme:dark){:root{
   --surface:#1e1e20;--surface-glass:rgb(30 30 32/.88);
@@ -188,7 +190,7 @@ const S={tab:'accounts',pick:null,hist:{},confirm:null,status:null,sessions:null
 let seq=0;const pend={};
 function call(cmd,args={}){return new Promise(res=>{const id=++seq;pend[id]=res;window.ipc.postMessage(JSON.stringify({id,cmd,args}))})}
 window.fleet={recv(id,r){const f=pend[id];delete pend[id];f&&f(r)},
-  push(kind,r){if(kind==='status'&&r.ok){S.status=r.data;S.statusAt=Date.now();load('pick');render()}},
+  push(kind,r){if(kind==='stuck'&&r.ok){S.stuck=r.data;render()}if(kind==='status'&&r.ok){S.status=r.data;S.statusAt=Date.now();load('pick');load('stuck');render()}},
   shown(){$('#main').scrollTop=0;loadAll();load('probe')},
   tab(t){if(t==='settings')return openSettings();if(t==='recent'){S.tab='sessions';S.sview='recent';load('recent')}else S.tab=t;if(t==='usage')load('usage');render()}};
 function openSettings(){
@@ -256,6 +258,7 @@ async function load(kind,force){
   else if(kind==='sessions')r=await call('sessions');
   else if(kind==='recent')r=await call('recent');
   else if(kind==='pick')r=await call('pick');
+  else if(kind==='stuck')r=await call('stuck');
   else if(kind==='homes')r=await call('homes');
   else if(kind==='settings')r=await call('settings');
   else if(kind==='setupplan')r=await call('setupplan');
@@ -279,7 +282,7 @@ async function loadProviders(){
     if(r.ok){S.prov[g]=r.data;render()}
   }
 }
-function loadAll(){load('status');load('pick');load('sessions');load('homes');if(S.tab==='sessions'&&S.sview==='recent')load('recent');if(S.tab==='usage')load('usage')}
+function loadAll(){load('status');load('pick');load('stuck');load('sessions');load('homes');if(S.tab==='sessions'&&S.sview==='recent')load('recent');if(S.tab==='usage')load('usage')}
 
 function tabs(){
   const waiting=(S.sessions||[]).filter(s=>s.status==='waiting'||s.status==='limited').length;
@@ -347,9 +350,16 @@ async function addGo(){
   if(r.ok)S.add=null;else S.err.probe=r.error;render();
 }
 
+const HEAD={needs_you:'Needs you',stopped:'Stopped',running_low:'Running low',can_go_on:'Can go on'};
+function stuckCard(s){
+  const b=s.choices.map((c,i)=>`<button class="${i?'':'pri'}" data-act="step" data-id="${esc(s.id)}" data-step="${c.step}">${esc(c.label)}</button>`).join('');
+  return `<div class="card"><div class="row"><span class="dot ${s.situation==='stopped'?'limited':s.situation==='can_go_on'?'busy':'waiting'}" style="margin:0 2px"></span><div class="name" style="flex:1" title="${esc(s.title)}">${esc(s.title)}</div><span class="chip">${HEAD[s.situation]||''}</span></div>`+
+    `<div class="small mut" style="margin:5px 0 8px">${esc(s.why)}</div><div class="row">${b||`<button data-act="step" data-id="${esc(s.id)}" data-step="wait">OK</button>`}</div></div>`;
+}
 function vAccounts(){
   const st=S.status;if(!st)return S.err.status?`<div class="err">${esc(S.err.status)}</div>`:`<div class="empty"><span class="spin"></span></div>`;
   let h=agentFilter();
+  for(const s of S.stuck?.suggestions||[])if(shows(s.agent))h+=stuckCard(s);
   const prop=S.homes?S.homes.filter(x=>x.status==='proposed'&&shows(x.agent)).length:st.proposed_homes;
   if(prop>0)h+=`<div class="banner"><div style="flex:1"><b>${prop} more folders found</b><div class="small mut">Fleet only reads folders you confirm. Follow them to see every account.</div></div><button class="pri" data-act="adoptall">Follow all</button></div>`;
   if(S.err.probe)h+=`<div class="err">${esc(S.err.probe)}</div>`;
@@ -534,8 +544,11 @@ function vSettings(){
   `</div><h3>Menu bar</h3><div class="group">`+
     row('Show a number','Usage of your account with the most room, so you know when to switch',pop('menubar',s.menubar,[['none','Never'],['low','When running low'],['best','Always']]))+
     row('Check limits','In the background, with each agent’s own usage command. No model calls.',pop('refresh_min',s.refresh_min,[[5,'Every 5 min'],[15,'Every 15 min'],[30,'Every 30 min'],[0,'Never']]))+
+  `</div><h3>Pet</h3><div class="group">`+
+    row('Show the pet','Sits on your desktop and tells you when work stops or needs you. It replaces notifications.',sw('pet',s.pet))+
+    (s.pet?row('Size','Automatic fits it to the screen it’s on',`<div class="seg">${[['small','Small'],['auto','Automatic'],['large','Large']].map(([v,l])=>`<button data-setv="pet_size:${v}" class="${s.pet_size===v?'on':''}">${l}</button>`).join('')}</div>`):'')+
   `</div><h3>Notifications</h3><div class="group">`+
-    row('Limit alerts','When an account reaches 80% or 100% of a limit',sw('notify',s.notify))+
+    row('Limit alerts','When an account reaches 80% or 100% of a limit',sw('notify',s.notify&&!s.pet,s.pet))+
   `</div><h3>Claude Code</h3><div class="group">`+
     row('Fleet plugin',`A skill and two quiet hooks, so agents can ask which account has room. ${plug}`,`<button class="small" data-act="setup" title="Opens fleet setup in Terminal; it shows each change and asks first">${plan&&!plan.plugin.length?'Review…':'Set up…'}</button>`)+
   `</div><h3>Data</h3><div class="group">`+
@@ -578,6 +591,7 @@ document.addEventListener('click',async e=>{
   if(act==='closeset')closeSettings();
   else if(act==='quit')call('quit');
   else if(act==='setup'||act==='datadir'||act==='repo'){const r=await call(act);if(!r.ok){S.err.settings=r.error;render()}}
+  else if(act==='step'){b.disabled=true;const r=await call('step',{id:b.dataset.id,step:b.dataset.step});S.err.probe=r.ok?null:r.error;load('stuck');render()}
   else if(act==='label'){S.edit=b.dataset.a;render()}
   else if(act==='savelabel')saveLabel(b.dataset.a);
   else if(act==='run'){const r=await call('run',{account:b.dataset.a});if(!r.ok){S.err.status=r.error;render()}}

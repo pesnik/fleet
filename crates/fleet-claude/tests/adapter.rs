@@ -350,7 +350,7 @@ fn sessions_mapping() {
     let live = s.iter().find(|x| x.session_id == "sess-a").unwrap();
     assert!(live.alive);
     assert_eq!(
-        (live.status.clone(), live.name.as_deref()),
+        (live.status, live.name.as_deref()),
         (SessionStatus::Working, Some("demo"))
     );
     assert_eq!(live.home_id, home.id);

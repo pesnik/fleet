@@ -6,6 +6,7 @@ pub mod host;
 pub mod model;
 pub mod pick;
 pub mod store;
+pub mod stuck;
 pub mod sync;
 
 pub use adapter::{

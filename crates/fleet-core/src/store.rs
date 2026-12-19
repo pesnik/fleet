@@ -57,7 +57,8 @@ CREATE TABLE IF NOT EXISTS requests(
     effort TEXT,
     PRIMARY KEY(agent, request_id)
 );
-CREATE INDEX IF NOT EXISTS requests_account ON requests(account);
+DROP INDEX IF EXISTS requests_account;
+CREATE INDEX IF NOT EXISTS requests_account_home ON requests(account, home_id, ts);
 CREATE INDEX IF NOT EXISTS requests_ts ON requests(ts);
 CREATE INDEX IF NOT EXISTS requests_home_ts ON requests(home_id, ts);
 CREATE INDEX IF NOT EXISTS requests_session ON requests(agent, session_id);
@@ -89,6 +90,10 @@ CREATE TABLE IF NOT EXISTS labels(
 CREATE TABLE IF NOT EXISTS account_policies(
     account TEXT PRIMARY KEY,
     policy TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS dismissed(
+    suggestion TEXT PRIMARY KEY,
+    at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS cursors(
     agent TEXT NOT NULL,
@@ -928,6 +933,21 @@ impl Store {
             }
         }
         Ok(names)
+    }
+
+    /// Don't show this suggestion again unless its facts change (its id does).
+    pub fn dismiss(&self, suggestion: &str, now: DateTime<Utc>) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO dismissed(suggestion, at) VALUES (?1, ?2)",
+            params![suggestion, now.to_rfc3339()],
+        )?;
+        Ok(())
+    }
+
+    pub fn dismissed(&self) -> Result<BTreeSet<String>> {
+        let mut stmt = self.conn.prepare("SELECT suggestion FROM dismissed")?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// How `fleet pick` may use each account: "ok" (default), "ask" or "never".

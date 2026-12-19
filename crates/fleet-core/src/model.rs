@@ -137,7 +137,7 @@ pub struct LimitWindow {
     pub observed_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionStatus {
     Working,
@@ -163,10 +163,11 @@ pub struct Session {
     pub version: Option<String>,
     pub started_at: Option<DateTime<Utc>>,
     pub status_updated_at: Option<DateTime<Utc>>,
-    /// When `status` is `Limited`: when the limit that stopped it resets.
+    /// When the limit that stopped it resets. In the past while `status` is
+    /// `Idle`: it has reset, and nobody has gone on with it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit_resets_at: Option<DateTime<Utc>>,
-    /// When `status` is `Limited`: the agent's name for that limit (e.g. "seven_day").
+    /// With `limit_resets_at`: the agent's name for that limit (e.g. "seven_day").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit_kind: Option<String>,
 }

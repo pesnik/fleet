@@ -280,6 +280,14 @@ impl AgentAdapter for ClaudeCode {
         login::observe(&self.manifest, host, home, mode)
     }
 
+    fn sessions_dir(&self, home: &Home) -> Option<PathBuf> {
+        Some(home.path.join("sessions"))
+    }
+
+    fn may_move_at_limit(&self) -> bool {
+        true
+    }
+
     fn limits(&self, host: &Host, home: &Home, mode: LimitMode) -> Result<Vec<LimitWindow>> {
         // A probe that can't read live limits is an error, never a silent fall
         // back to the cache: the caller keeps the old reading with its age.

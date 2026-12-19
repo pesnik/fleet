@@ -15,13 +15,16 @@ use tao::dpi::{LogicalSize, PhysicalPosition};
 use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::window::{Window, WindowBuilder};
-use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use wry::{WebView, WebViewBuilder};
 
+mod pet;
 mod settings;
 
 const REFRESH: Duration = Duration::from_secs(60);
+/// Request id of the pet's own requests.
+const PET: u64 = u64::MAX;
 const WIDTH: f64 = 400.0;
 const HEIGHT: f64 = 600.0;
 const HTML: &str = include_str!("ui.html");
@@ -33,6 +36,9 @@ enum UserEvent {
     /// A finished request: (request id, reply). Id 0 is the background poll.
     Reply(u64, Value),
     Tick,
+    /// What `fleet stuck --follow` says now.
+    Overview(Value),
+    PetIpc(String),
 }
 
 fn fleet_bin() -> PathBuf {
@@ -69,6 +75,7 @@ fn command_for(cmd: &str, args: &Value) -> Result<Vec<String>, String> {
         "sessions" => v(&["sessions", "--json"]),
         "recent" => v(&["sessions", "--recent", "--json", "--limit", "40"]),
         "pick" => v(&["pick", "--json"]),
+        "stuck" => v(&["stuck", "--json"]),
         "policy" => vec![
             "accounts".into(),
             "policy".into(),
@@ -176,6 +183,39 @@ fn open_in_terminal(args: &[&str]) -> Value {
         Ok(s) if s.success() => json!({"ok": true}),
         Ok(_) => json!({"ok": false, "error": "could not open a terminal"}),
         Err(e) => json!({"ok": false, "error": e.to_string()}),
+    }
+}
+
+/// Do what a suggestion offers. The step is looked up in what Fleet itself
+/// suggested, so a page can only choose among those.
+fn take_step(overview: &Value, id: &str, step: &str) -> Value {
+    let all = overview["suggestions"].as_array();
+    let Some(s) = all.and_then(|a| a.iter().find(|s| s["id"] == id)) else {
+        return json!({"ok": false, "error": "That has changed since."});
+    };
+    match step {
+        "move" => {
+            let choices = s["choices"].as_array().cloned().unwrap_or_default();
+            let cmd: Vec<&str> = choices
+                .iter()
+                .find(|c| c["step"] == step)
+                .and_then(|c| c["command"].as_array())
+                .map(|c| c.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default();
+            match cmd.as_slice() {
+                ["fleet", "continue", ..] => open_in_terminal(&cmd[1..]),
+                _ => json!({"ok": false, "error": "unexpected command"}),
+            }
+        }
+        "show" => match s["pid"].as_u64().and_then(|p| u32::try_from(p).ok()) {
+            Some(pid) => match pet::bring_forward(pid) {
+                Ok(()) => json!({"ok": true}),
+                Err(e) => json!({"ok": false, "error": e}),
+            },
+            None => json!({"ok": false, "error": "It isn't running any more."}),
+        },
+        "wait" => run_fleet(&["stuck".into(), "--dismiss".into(), id.into()]),
+        _ => json!({"ok": false, "error": "unknown step"}),
     }
 }
 
@@ -487,14 +527,32 @@ fn main() {
     let open = MenuItem::new("Open Fleet", true, None);
     let prefs = MenuItem::new("Settings…", true, None);
     let quit = MenuItem::new("Quit Fleet", true, None);
-    let _ = menu.append_items(&[&open, &prefs, &PredefinedMenuItem::separator(), &quit]);
+    let show_pet = CheckMenuItem::new("Show Pet", true, false, None);
+    let quiet = CheckMenuItem::new("Quiet for an Hour", false, false, None);
+    let _ = menu.append_items(&[
+        &open,
+        &prefs,
+        &PredefinedMenuItem::separator(),
+        &show_pet,
+        &quiet,
+        &PredefinedMenuItem::separator(),
+        &quit,
+    ]);
     let mut prefs_now = settings::Settings::load();
     let mut last_status: Option<Value> = None;
     let mut seen = settings::Alerted::default();
     let mut tray: Option<TrayIcon> = None;
     let mut last_rect: Option<tray_icon::Rect> = None;
 
-    event_loop.run(move |event, _, flow| {
+    // The pet. `FLEET_PET_DEMO=<file>` shows an overview from a file (tests).
+    let demo = std::env::var("FLEET_PET_DEMO")
+        .ok()
+        .and_then(|f| serde_json::from_str::<Value>(&std::fs::read_to_string(f).ok()?).ok());
+    let mut the_pet: Option<pet::Pet> = None;
+    let mut overview = Value::Null;
+    let mut quiet_until: Option<std::time::Instant> = None;
+
+    event_loop.run(move |event, target, flow| {
         *flow = ControlFlow::Wait;
         match event {
             Event::NewEvents(StartCause::Init) => {
@@ -508,6 +566,11 @@ fn main() {
                     .ok();
                 let every = prefs_now.refresh_min;
                 spawn(&proxy, 0, move || background_status(every));
+                if prefs_now.pet || demo.is_some() {
+                    the_pet = pet::Pet::new(target, &proxy, prefs_now.pet_at, &prefs_now.pet_size, demo.clone());
+                }
+                show_pet.set_checked(the_pet.is_some());
+                quiet.set_enabled(the_pet.is_some());
                 // Test mode opens the panel at start (for screenshots and testing).
                 if std::env::var_os("FLEET_TRAY_OPEN").is_some() {
                     let r = tray
@@ -540,7 +603,17 @@ fn main() {
             Event::UserEvent(UserEvent::Menu(e)) => {
                 if e.id == quit.id() {
                     tray.take();
+                    the_pet.take();
                     *flow = ControlFlow::Exit;
+                } else if e.id == show_pet.id() {
+                    let _ = proxy.send_event(UserEvent::Ipc(
+                        json!({"id": PET, "cmd": "set", "args": {"key": "pet", "value": the_pet.is_none()}})
+                            .to_string(),
+                    ));
+                } else if e.id == quiet.id() {
+                    quiet_until = quiet.is_checked().then(|| {
+                        std::time::Instant::now() + Duration::from_secs(3600)
+                    });
                 } else if e.id == open.id() || e.id == prefs.id() {
                     if let Some(r) = last_rect.or_else(|| tray.as_ref().and_then(|t| t.rect())) {
                         show_at(&window, &webview, r);
@@ -551,6 +624,54 @@ fn main() {
                     }
                 }
             }
+            Event::UserEvent(UserEvent::Overview(v)) => {
+                if quiet_until.is_some_and(|t| std::time::Instant::now() >= t) {
+                    quiet_until = None;
+                    quiet.set_checked(false);
+                }
+                if let Some(p) = &mut the_pet {
+                    p.check_screens(target);
+                    p.show(&v, quiet_until.is_some());
+                }
+                let r = json!({"ok": true, "data": v});
+                let _ =
+                    webview.evaluate_script(&format!("window.fleet && fleet.push('stuck', {r})"));
+                overview = v;
+            }
+            Event::UserEvent(UserEvent::PetIpc(body)) => {
+                let Some(p) = &mut the_pet else { return };
+                let m: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+                let n = |k: &str| m[k].as_f64().unwrap_or(0.0);
+                match m["cmd"].as_str().unwrap_or("") {
+                    "ready" if !overview.is_null() => p.show(&overview, quiet_until.is_some()),
+                    "size" => p.resize(n("h")),
+                    "grab" => p.grab(target),
+                    "drag" => p.drag(n("dx"), n("dy")),
+                    "drop" => {
+                        p.drop_here();
+                        prefs_now.pet_at = Some(p.at());
+                        let _ = prefs_now.save();
+                    }
+                    "menu" => p.menu(&menu),
+                    "panel" => {
+                        if let Some(r) = last_rect.or_else(|| tray.as_ref().and_then(|t| t.rect()))
+                        {
+                            show_at(&window, &webview, r);
+                            let _ =
+                                webview.evaluate_script("window.fleet && fleet.tab('accounts')");
+                        }
+                    }
+                    "step" => {
+                        let (o, id, step) = (
+                            overview.clone(),
+                            m["id"].as_str().unwrap_or("").to_string(),
+                            m["step"].as_str().unwrap_or("").to_string(),
+                        );
+                        spawn(&proxy, PET, move || take_step(&o, &id, &step));
+                    }
+                    _ => {}
+                }
+            }
             Event::UserEvent(UserEvent::Ipc(body)) => {
                 let msg: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
                 let id = msg["id"].as_u64().unwrap_or(0);
@@ -559,6 +680,7 @@ fn main() {
                 match cmd.as_str() {
                     "quit" => {
                         tray.take();
+                        the_pet.take();
                         *flow = ControlFlow::Exit;
                     }
                     "hide" => window.set_visible(false),
@@ -574,6 +696,20 @@ fn main() {
                         match r {
                             Ok(()) => {
                                 prefs_now = next;
+                                if key == "pet" || key == "pet_size" {
+                                    the_pet = None; // one at a time
+                                    if prefs_now.pet {
+                                        the_pet = pet::Pet::new(
+                                            target,
+                                            &proxy,
+                                            prefs_now.pet_at,
+                                            &prefs_now.pet_size,
+                                            demo.clone(),
+                                        );
+                                    }
+                                    show_pet.set_checked(the_pet.is_some());
+                                    quiet.set_enabled(the_pet.is_some());
+                                }
                                 if let (Some(t), Some(st)) = (&tray, &last_status) {
                                     t.set_title(settings::title(st, &prefs_now.menubar));
                                 }
@@ -583,6 +719,16 @@ fn main() {
                             Err(e) => spawn(&proxy, id, move || json!({"ok": false, "error": e})),
                         }
                     }
+                    "step" => match (arg(&args, "id"), arg(&args, "step")) {
+                        (Some(sid), Some(step)) => {
+                            let o = overview.clone();
+                            if step != "wait" {
+                                window.set_visible(false);
+                            }
+                            spawn(&proxy, id, move || take_step(&o, &sid, &step));
+                        }
+                        _ => spawn(&proxy, id, || json!({"ok": false, "error": "missing step"})),
+                    },
                     "autostart" => {
                         let on = if args["on"].as_bool() == Some(true) {
                             "on"
@@ -669,7 +815,19 @@ fn main() {
                     },
                 }
             }
+            Event::UserEvent(UserEvent::Reply(PET, reply)) => {
+                if let (Some(p), false) = (&the_pet, reply["ok"] == true) {
+                    let e = reply["error"].as_str().unwrap_or("Something went wrong.");
+                    p.say("That didn't work", e);
+                }
+            }
             Event::UserEvent(UserEvent::Reply(id, reply)) => {
+                if reply["ok"] == true
+ && reply["data"]["suggestions"].is_array()
+ && demo.is_none()
+ {
+                    overview = reply["data"].clone();
+                }
                 // Any status reply also refreshes the menu bar title and
                 // may raise an alert.
                 if reply["ok"].as_bool() == Some(true) && reply["data"]["accounts"].is_array() {
@@ -678,7 +836,7 @@ fn main() {
                         t.set_title(settings::title(&st, &prefs_now.menubar));
                     }
                     let alerts = settings::alerts(&mut seen, &st);
-                    if prefs_now.notify && !alerts.is_empty() {
+                    if prefs_now.notify && the_pet.is_none() && !alerts.is_empty() {
                         std::thread::spawn(move || alerts.iter().for_each(|a| settings::notify(a)));
                     }
                     last_status = Some(st);
@@ -692,8 +850,9 @@ fn main() {
             }
             Event::WindowEvent {
                 event: WindowEvent::Focused(false),
+                window_id,
                 ..
-            } if test_tab.is_none() => window.set_visible(false),
+            } if test_tab.is_none() && window_id == window.id() => window.set_visible(false),
             _ => {}
         }
     });
