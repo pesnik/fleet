@@ -52,7 +52,7 @@ const $=s=>document.querySelector(s),clamp=(v,a,b)=>Math.max(a,Math.min(b,v)),no
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const send=(cmd,a={})=>window.ipc.postMessage(JSON.stringify({cmd,...a}));
 // A fault in the page goes to the app's log, not into silence.
-onerror=(m,s,l,c,e)=>send('fault',{m:String(e?.stack||m).slice(0,600)});
+onerror=(m,s,l,c,e)=>send('fault',{m:(m+' at '+l+':'+c+' '+(e?.stack||'')).slice(0,600)});
 const petEl=$('#pet'),hit=$('#hit'),bubble=$('#bubble'),more=$('#more'),over1=$('#over');
 
 /* Where things are. The app moves the window so that a square of side f, with the
@@ -60,7 +60,7 @@ const petEl=$('#pet'),hit=$('#hit'),bubble=$('#bubble'),more=$('#more'),over1=$(
    square stays at (ox, oy). The animal itself lives in `pet/alive.js`. */
 let f=0,ox=0,oy=0,CW=0,CH=0,at=null,left=false,below=false,scr={x:0,y:0,w:0,h:0},win={x:0,y:0},o=null,cap=false,showCrew=true,ready=false;
 const p={x:0,y:0},MID=.47,FEET=.93,TALL=1.6,RISE=.45; // of f: middle, feet, the picture's height, and its middle above the feet. The picture ends .35 below the feet, inside the window
-const it=Alive({canvas:petEl,kind:KIND,cap:()=>cap,talking:()=>open||listening,emote,moved,origin:()=>at?[win.x+at.x,win.y+at.y]:[p.x+f*MID,p.y+f*(FEET-RISE)]});
+const it=Alive({canvas:petEl,kind:KIND,trace:s=>send('fault',{m:'TRACE '+s}),cap:()=>cap,talking:()=>open||listening,emote,moved,origin:()=>at?[win.x+at.x,win.y+at.y]:[p.x+f*MID,p.y+f*(FEET-RISE)]});
 
 let sent='',sentAt=0,far=0;
 /* It moved. Its window stays where it is; the picture goes to it in the same

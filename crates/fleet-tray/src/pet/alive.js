@@ -102,11 +102,11 @@ function*play(){ // a ball of yarn, with weight of its own
     while(now<t+.35&&ball){const u=(now-t)/.35;w.reach[i]=[mix(b.x[9],ball.x,Math.min(1,u*1.6)),b.at.y+.25+.35*Math.sin(u*PI),.1];if(!hit&&u>.5){hit=true;const s=ball.x>b.at.x?1:-1;if(Math.abs(ball.x-b.at.x)<1.5){ball.vx=s*some(2,6);ball.vy=some(1,6)}}yield}w.reach[i]=null;yield*wait(some(.2,.7))}
   if(ball)ball.until=now+1.5;feel.play=.05;feel.rest+=.1;note('you played with a ball of yarn');aim=null;yield*sit(2)}
 function*type(s=some(10,20)){ // at a laptop on the floor, paws on the keys
-  const away=kits.length?flank<0:right(),edge=away?b.walls[1]-b.at.x:b.at.x-b.walls[0];side(edge>1.7?away:!away,.62); // not in front of the kittens
+  const away=kits.length?flank<0:right(),edge=away?b.walls[1]-b.at.x:b.at.x-b.walls[0];side(edge>1.7?away:!away,.42); // not in front of the kittens
   yield*wait(.5);hold('sit',{ear:[.15,0],pupil:.7,tail:null});yield*wait(.7);const d=b.yaw,c=Math.cos(d),n=Math.sin(d);laptop={x:b.at.x+c*1.02,y:b.at.y,z:b.at.z+n*1.02,yaw:d,k:0};const t=now+s;
-  aim=[laptop.x+c*.3,b.at.y+.35,laptop.z+n*.3];let look=now+some(3,6);
-  while(now<t){if(now>look){look=now+some(4,8);aim=person();slow=1;w.reach[0]=w.reach[1]=null;yield*wait(1.3);aim=[laptop.x+c*.3,b.at.y+.35,laptop.z+n*.3]}
-    for(const i of[0,1]){const z=(i?1:-1)*.13,u=typing()?(keys%2===i?0:.11):Math.max(0,Math.sin(now*(i?19:17)+i*2))*.07, // with the person's own keys, when they type
+  aim=[laptop.x+c*.3,b.at.y+.35,laptop.z+n*.3];let look=now+some(3,6),ph=0,amp=.04,lt=now;
+  while(now<t){const q=typing();ph+=(now-lt)*(q?13:9);amp+=((q?.06:.04)-amp)*.1;lt=now;if(now>look){look=now+some(4,8);aim=person();slow=1;w.reach[0]=w.reach[1]=null;yield*wait(1.3);aim=[laptop.x+c*.3,b.at.y+.35,laptop.z+n*.3]}
+    for(const i of[0,1]){const z=(i?1:-1)*.13,u=Math.max(0,Math.sin(ph+i*PI))*amp, // paws in turn, an even rhythm: a little quicker while they type, never a jump per key
         f=.66+.03*Math.sin(now*3+i);w.reach[i]=[b.at.x+c*f-n*z,b.at.y+.08+u,b.at.z+n*f+c*z]}w.nod=.03*Math.sin(now*5);yield}
   w.reach=[null,null,null,null];aim=null;laptop.until=now+.4;yield*wait(.4)}
 function*climb(){ // up to a window, or down from it
@@ -237,8 +237,14 @@ function think(dt){need(dt);
   if(m.near&&b.speed>.5&&!['bat','hunt','fall','zoom','climb','leap','joy'].includes(name))start('sit',4);
   if(!deed||deed.next().done){deed=null;if(then){const n=then;then=null;start(...n)}else next()}
   w.gaze=aim||watchIt}
+/* The edge it stands on is a line, and the camera looks down on it a little: what
+   stands further forward draws lower. The edge is put at the front of what is on it,
+   its paws or a laptop before it, so nothing hangs over the edge, or below the screen. */
+let fr=null;
+function edgeZ(){let z=b.at.z+.14;if(laptop&&!(laptop.until<now))z=Math.max(z,laptop.z+.34*Math.abs(Math.sin(laptop.yaw))+.46*Math.abs(Math.cos(laptop.yaw)));if(ball)z=Math.max(z,ball.z+.12);
+  fr=fr==null||b.mode!=='ground'?z:fr+(z-fr)*.06;return fr}
 function render(){
-  const c=b.com(),o=host.origin(),g=base??b.at.y,oy=g+(Y(o[1])-g-b.at.z*Math.sin(.20))/Math.cos(.20);// o: the world point in the middle of the canvas, in points. The camera looks down a little: the line it stands on, at its own depth, is put exactly on the edge
+  const c=b.com(),o=host.origin(),g=base??b.at.y,oy=g+(Y(o[1])-g-edgeZ()*Math.sin(.20))/Math.cos(.20);// o: the world point in the middle of the canvas, in points. The camera looks down a little: the line it stands on, at its own depth, is put exactly on the edge
   loose+=((b.pin?.25:b.limp>0?1:0)-loose)*.2;
   fur.draw(b,{x:X(o[0]),y:oy,scale:S*(devicePixelRatio||1),ground:b.ground(c[0],c[1]),ears:face.ears,look:face.look,pupil:face.pupil,lids:face.lids,smile:face.smile,mouth:face.mouth,puff:face.puff,loose,cap:host.cap?.(),capAt:hat,things,kits:litter(),layers:16,wind:[clamp(-(b.vx??0)*.03-Math.cos(b.yaw)*b.speed*.05,-.8,.8),clamp(-(b.vy||0)*.02*(b.mode==='air'),-.6,.6),0]});}
 
