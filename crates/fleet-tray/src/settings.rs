@@ -17,6 +17,8 @@ pub const LOW: f64 = 80.0;
 pub const REFRESH: &[u64] = &[5, 15, 30, 0];
 /// The pet's size: fitted to the screen, or a step smaller or larger.
 pub const PET_SIZE: &[&str] = &["small", "auto", "large"];
+/// Which character it is.
+pub const PET_KIND: &[&str] = &["cat", "otter", "duck"];
 /// The accent colour: Fleet's own violet, or the system's.
 pub const ACCENT: &[&str] = &["fleet", "system"];
 
@@ -28,6 +30,10 @@ pub struct Settings {
     pub accent: String,
     /// The pet on the desktop, and where the person put it.
     pub pet: bool,
+    pub pet_kind: String,
+    /// A small one beside it for every session; free to walk the whole screen.
+    pub pet_crew: bool,
+    pub pet_roam: bool,
     pub pet_size: String,
     pub pet_at: Option<(f64, f64)>,
 }
@@ -40,6 +46,9 @@ impl Default for Settings {
             notify: true,
             accent: "fleet".into(),
             pet: false,
+            pet_kind: "cat".into(),
+            pet_crew: true,
+            pet_roam: true,
             pet_size: "auto".into(),
             pet_at: None,
         }
@@ -91,6 +100,9 @@ impl Settings {
             "notify": self.notify,
             "accent": self.accent,
             "pet": self.pet,
+            "pet_kind": self.pet_kind,
+            "pet_crew": self.pet_crew,
+            "pet_roam": self.pet_roam,
             "pet_size": self.pet_size,
             "pet_at": self.pet_at,
         })
@@ -114,6 +126,15 @@ impl Settings {
                 self.accent = s.into();
             }
             "pet" => self.pet = v.as_bool().ok_or_else(bad)?,
+            "pet_crew" => self.pet_crew = v.as_bool().ok_or_else(bad)?,
+            "pet_roam" => self.pet_roam = v.as_bool().ok_or_else(bad)?,
+            "pet_kind" => {
+                let s = v
+                    .as_str()
+                    .filter(|s| PET_KIND.contains(s))
+                    .ok_or_else(bad)?;
+                self.pet_kind = s.into();
+            }
             "pet_size" => {
                 let s = v
                     .as_str()

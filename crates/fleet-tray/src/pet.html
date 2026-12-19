@@ -4,15 +4,17 @@
 /*TOKENS*/
 *{box-sizing:border-box}
 html,body{margin:0;height:100%;background:none;overflow:hidden}
-body{font:12.5px/1.35 var(--font);color:var(--label);-webkit-font-smoothing:antialiased;
-  -webkit-user-select:none;user-select:none;cursor:default;display:flex;flex-direction:column;justify-content:flex-end;align-items:flex-end}
-body.below{flex-direction:column-reverse;justify-content:flex-start}
-body.left{align-items:flex-start}
+body{font:12.5px/1.35 var(--font);color:var(--label);-webkit-font-smoothing:antialiased;-webkit-user-select:none;user-select:none;cursor:default}
+body>*{position:absolute}
+canvas{left:0;top:0;pointer-events:none}
+#crew{left:0;top:0;transition:opacity .2s}#crew.away{opacity:0}
+#crew canvas{position:absolute;left:0;top:0}
+#hit{left:0;top:0;cursor:grab;touch-action:none}#hit.held{cursor:grabbing}
 
 /* The bubble is a card: opaque, so it reads over any wallpaper. */
-#bubble{width:272px;margin:8px;padding:11px 12px;background:var(--card);border-radius:var(--r-card);
+#bubble{width:272px;padding:11px 12px;background:var(--card);border-radius:var(--r-card);z-index:2;
   box-shadow:0 4px 8px rgb(0 0 0/.18),0 0 0 .5px rgb(0 0 0/.12);animation:in .18s var(--ease)}
-#bubble[hidden]{display:none}
+#bubble[hidden],#more[hidden],#count[hidden]{display:none}
 #bubble b{display:block;font-weight:600;padding-right:18px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #bubble p{margin:2px 0 9px;color:var(--label-2);font-size:12px}
 .row{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
@@ -22,125 +24,230 @@ button:hover{background:var(--fill-2)}
 button.pri{background:var(--accent-fill);color:var(--on-accent)}
 button.more{background:none;color:var(--label-2);margin-left:auto;padding:4px 2px}
 button.more:hover{color:var(--label)}
-#fold{position:absolute;margin:0;padding:0;width:20px;height:20px;background:none;color:var(--label-2);font-size:15px}
-#bubble{position:relative}#fold{right:7px;top:7px}
+#fold{position:absolute;right:7px;top:7px;padding:0;width:20px;height:20px;background:none;color:var(--label-2);font-size:15px}
 #fold:hover{background:var(--fill)}
-
-/* The character is sized to the screen (pet.rs); text and dots keep theirs. */
-#pet{position:relative;width:var(--size,72px);flex:none}
-#pet svg{width:var(--size,72px);height:var(--size,72px);display:block;overflow:visible;filter:drop-shadow(0 2px 3px rgb(0 0 0/.28))}
-#count{position:absolute;right:2px;top:2px;min-width:17px;padding:0 5px;border-radius:var(--r-cap);background:var(--warn);color:var(--on-warn);font:600 11px/17px var(--font-num);text-align:center}
-#count:empty{display:none}
-#dots{height:14px;display:flex;justify-content:center;align-items:center;gap:4px}
-#dots i{width:6px;height:6px;border-radius:50%;box-shadow:0 0 0 1px var(--card)}
-#dots .w{background:var(--ok)}#dots .q{background:var(--warn)}#dots .s{background:var(--bad)}
-#dots span{font:600 10px/12px var(--font-num);background:var(--card);border-radius:var(--r-cap);padding:0 4px}
-
-/* The character: Fleet's F, come alive. Head, body, and a meter for an arm. */
-.skin{stroke:var(--accent-fill);fill:none;stroke-linecap:round}
-.track{stroke:color-mix(in srgb,var(--accent-fill) 38%,var(--on-accent))}
-.eye{fill:var(--on-accent)}.pupil{fill:var(--ink)}
-.line{stroke:var(--on-accent);stroke-width:3.4;stroke-linecap:round;stroke-linejoin:round;fill:none}
-.sign{fill:var(--card);stroke:var(--accent-fill);stroke-width:2}
-.sign+text{font:700 15px var(--font-num);fill:var(--label);text-anchor:middle}
-#arm{transform-origin:36px 56px;transition:transform .3s var(--ease)}
-#look{transition:transform .25s var(--ease)}
-#body{transform-origin:40px 92px}
-.prop,.closed,.happy{display:none}
-.needs_you .ask,.stopped .halt,.running_low .drop,.resting .zz{display:block}
-.resting .open,.done .open{display:none}
-.resting .closed,.done .happy{display:block}
-.needs_you #arm,.done #arm{transform:rotate(-8deg)}.running_low #arm{transform:rotate(20deg)}.resting #arm{transform:rotate(24deg)}
-.needs_you #look{transform:translate(-2px,2px)}.working #look{transform:translate(2px,3px)}
-.running_low #look,.stopped #look{transform:translate(0,2px)}
-.lid{display:none;fill:var(--accent-fill)}.running_low .lid{display:block}
-.drop{fill:var(--drop)}.zz{font:800 17px var(--font-num);fill:var(--card);stroke:var(--ink);stroke-width:.7}
-.resting{opacity:.82}
+#more{position:absolute;left:0;top:0}
+#count,#more{min-width:17px;padding:0 5px;border-radius:var(--r-cap);font:600 11px/17px var(--font-num);text-align:center;pointer-events:none}
+#count{background:var(--warn);color:var(--on-warn)}#more{background:var(--accent-fill);color:var(--on-accent)}
 @keyframes in{from{opacity:0;transform:translateY(5px) scale(.97)}}
-@keyframes wave{50%{transform:rotate(9deg)}}
-@keyframes tap{50%{transform:rotate(8deg)}}
-@keyframes hop{30%{transform:translateY(-7px) scaleY(1.04)}60%{transform:none}75%{transform:scaleY(.95)}}
-/* Movement ends by itself: something that never stops is a distraction, and
-   costs power. A change of mood starts it again. */
-.needs_you #arm{animation:wave .7s var(--ease) 4}
-.working #arm{animation:tap 1.1s var(--ease) 5}
-.needs_you #body,.done #body{animation:hop .6s var(--ease) 2}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style></head>
 <body>
-<div id="bubble" hidden></div>
-<div id="pet" role="button" aria-label="Fleet">
-  <svg viewBox="0 0 96 96"><g id="body">
-    <g id="arm"><path class="skin track" d="M36 56H70" stroke-width="13"/><path class="skin" id="fill" d="M36 56H70" stroke-width="13"/>
-      <g class="prop ask"><circle class="sign" cx="79" cy="56" r="12"/><text x="79" y="61.5">?</text></g>
-      <g class="prop halt"><rect class="sign" x="67" y="44" width="24" height="24" rx="8"/><path d="M76 51v10M82 51v10" stroke="var(--bad)" stroke-width="3.4" stroke-linecap="round"/></g></g>
-    <g class="skin"><path d="M33 33V80" stroke-width="22"/><path d="M27 88h4M39 88h4" stroke-width="9"/></g>
-    <path class="skin" d="M37 30H68" stroke-width="30"/>
-    <g id="look" class="open"><ellipse class="eye" cx="46" cy="27" rx="7" ry="8"/><ellipse class="eye" cx="65" cy="27" rx="7" ry="8"/><circle class="pupil" cx="47.5" cy="28" r="3.8"/><circle class="pupil" cx="66.5" cy="28" r="3.8"/></g>
-    <path class="lid" d="M37 18h36v9H37z"/>
-    <path class="line closed" d="M40 29q6 4 12 0M59 29q6 4 12 0"/>
-    <path class="line happy" d="M40 30q6-8 12 0M59 30q6-8 12 0"/>
-    <path class="prop drop" d="M84 12q7 9 0 12q-7-3 0-12z"/>
-    <g class="prop zz"><text x="72" y="19">z</text><text x="83" y="10" style="font-size:12px">z</text></g>
-  </g></svg>
-  <span id="count"></span>
-  <div id="dots"></div>
-</div>
+<div id="crew"><span id="more" hidden></span></div><canvas id="pet"></canvas>
+<div id="hit" role="button" aria-label="Fleet"></div>
+<span id="count" hidden></span><div id="bubble" role="status" hidden></div>
 <script>
-const $=s=>document.querySelector(s);
+// The drawings: sheets of frames, 8 across (design/pet/motion.py makes them).
+const N=/*CLIPS*/,KIND='/*KIND*/',FPS=24;
+const LOOPS=new Set(['gaze','type','groove','juggle','held','purr','sleep','right','left','leapright','leapleft']);
+const CALM=matchMedia('(prefers-reduced-motion: reduce)').matches;
+const FOLD=15,NAP=75,AWAY=120; // seconds: bubble folds, nap when nothing runs, nobody is here
+const $=s=>document.querySelector(s),clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const send=(cmd,a={})=>window.ipc.postMessage(JSON.stringify({cmd,...a}));
-const FOLD=15000;
-let o=null,open=false,top1=null,note=null,timer=0,happy=0,over=false;
+const petEl=$('#pet'),hit=$('#hit'),crewEl=$('#crew'),bubble=$('#bubble');
 
-const mood=()=>happy?'done':o?.suggestions[0]&&o.suggestions[0].situation!=='can_go_on'?o.suggestions[0].situation:o?.working?'working':o?.suggestions[0]?'needs_you':'resting';
+/* Where things are. The app moves the window so that the pet's frame (a square
+   of side f) is at p on the screen; inside the window it stays at (ox, oy). */
+let f=0,ox=0,oy=0,left=false,below=false,scr={x:0,y:0,w:0,h:0};
+const p={x:0,y:0,vx:0,vy:0,rot:0,rv:0,mode:'rest'},mouse={x:-1e5,y:-1e5,moved:0};
+const floor=()=>scr.y+scr.h-f*.93;
+const near=()=>now-mouse.moved<4&&Math.hypot(mouse.x-p.x-f*.47,mouse.y-p.y-f*.5)<f*.8;
+
+/* What it is doing. */
+let now=0,clip='gaze',t0=0,queue=[],o=null,asleep=false,goal=null,pace=1,tucked=0,purrTo=0,pop=-9,touched=0;
+let showCrew=true,roam=true;
+let gx=0,gy=0,blink=2,pokes=[],rub=0,shakes=0,grab=null;
+const base=()=>tucked?'gaze':asleep?'sleep':goal!=null?(goal>p.x?'right':'left'):task||'gaze';
+function play(c){if(c!==clip){if(LOOPS.has(c)&&LOOPS.has(clip)&&p.mode==='rest')pop=now;clip=c;t0=now}else if(!LOOPS.has(c))t0=now}
+function perform(...c){queue=c;if(p.mode==='rest')then();wake()}
+function then(){const c=queue.shift();typeof c==='function'?c():play(c??base())}
+// Something happened, or you did something: that comes first.
+function act(...c){if(asleep){asleep=false;c.unshift('wake')}touched=now;goal=null;perform(...c)}
+
+/* A life of its own. While agents work it works in spells, each time at
+   something else, with breaks: it washes, stretches, chases its tail, walks,
+   runs, leaps. With nothing to do there are only breaks, and naps. Free to roam,
+   it has the whole bottom of the screen; otherwise it does all of this on the
+   spot, and never leaves where you put it. It does nothing while you are with it, or when nobody is here to see. */
+let task=null,lastTask='',lastBreak='',onBreak=false,due=6,napTo=0,stay=45,seen=-1e3;
+const pick=(all,not)=>{const l=all.filter(a=>a!==not);return l[Math.random()*l.length|0]},some=(a,b)=>a+Math.random()*(b-a);
+function live(){
+  if(near()){if(now-seen>90&&!asleep&&!open&&!CALM&&LOOPS.has(clip)&&!queue.length)act('hello');seen=now;due=Math.max(due,now+3);return}
+  if(CALM||open||tucked||queue.length||goal!=null||clip==='purr'||!LOOPS.has(clip)||now<due||now-mouse.moved>AWAY)return;
+  if(asleep){if(now>napTo){asleep=false;due=now+5;perform('wake','stretch')}return}
+  const up=p.y<floor()-4;
+  if(up&&roam&&now>stay){due=now+5;return leap(p.x+some(-1,1)*f)} // down from where you put it
+  onBreak=!onBreak;
+  if(!onBreak&&o?.working){task=lastTask=pick(['type','groove','juggle'],lastTask);due=now+some(10,20);return}
+  task=null;
+  if(!o?.working&&now-touched>NAP&&Math.random()<.4){asleep=true;napTo=now+some(40,100);return play('doze')}
+  due=now+some(3,6);
+  const b=lastBreak=pick(up||!roam?['wash','stretch','look','chase']:['wash','stretch','look','chase','walk','walk far','run','leap'],lastBreak);
+  if(['wash','stretch','look','chase'].includes(b))return perform(b);
+  const a=scr.x-f*.15,z=scr.x+scr.w-f*.85,to=b==='leap'?p.x+pick([-1,1])*some(1.2,2.6)*f:some(a,z);
+  if(b==='leap')return leap(to);
+  goal=clamp(b==='walk'?clamp(to,p.x-f*3,p.x+f*3):to,a,z);pace=b==='run'?2.4:1;due+=Math.abs(goal-p.x)/(f*.6*pace);wake()}
+function leap(to){to=clamp(to,scr.x-f*.15,scr.x+scr.w-f*.85);
+  perform('crouch',()=>{const vy=-some(700,950),h=floor()-p.y,t=(-vy+Math.sqrt(vy*vy+5200*h))/2600;Object.assign(p,{mode:'air',own:true,vy,vx:(to-p.x)/t});play(to<p.x?'leapleft':'leapright')})}
+
+/* Drawing. A clip is a row of pictures with 8 frames each, one after another in
+   its file; only the few on stage are decoded. A whole clip decoded is 29 MB. */
+const clips=new Map,strips=new Map;
+async function load(c){const b=await(await fetch(`${KIND}/${c}.webp`)).arrayBuffer(),v=new DataView(b),rows=[];
+  for(let at=0;at+8<b.byteLength;){const n=8+v.getUint32(at+4,true);rows.push(new Blob([new Uint8Array(b,at,n)],{type:'image/webp'}));at+=n+n%2}return rows}
+function rows(c){let r=clips.get(c);if(!r){clips.set(c,r=[]);load(c).then(l=>r.push(...l)).catch(()=>setTimeout(()=>clips.delete(c),1000))}return r}
+function strip(c,r){const k=c+r;let i=strips.get(k);if(i)strips.delete(k);else{i={};createImageBitmap(rows(c)[r]).then(b=>{if(i.gone)b.close();else i.bits=b}).catch(()=>0)}strips.set(k,i);
+  // Six on stage need two each, this one and the next.
+  if(strips.size>16){const[k,v]=strips.entries().next().value;v.gone=true;v.bits?.close();strips.delete(k)}return i.bits}
+// False while nothing of the clip is there yet. A strip that is late keeps the last frame.
+function draw(cv,c,n){const all=rows(c).length;if(!all)return false;const r=n>>3,key=c+n,i=strip(c,r);if(all>1&&c!=='gaze')strip(c,(r+1)%all);
+  if(!i)return cv.clip===c;if(cv.key===key)return true;cv.key=key;cv.clip=c;
+  const s=i.height,x=cv.getContext('2d');x.imageSmoothingQuality='high';x.clearRect(0,0,cv.width,cv.height);x.drawImage(i,n%8*s,0,s,s,0,0,cv.width,cv.height);return true}
+const fit=(cv,s)=>{const d=devicePixelRatio||1;cv.width=cv.height=Math.round(s*d);cv.style.width=cv.style.height=s+'px';cv.key=''};
+
+/* One small one per session, at most five, then a number. They follow it. */
+let crew=[];const more=$('#more');
+function muster(){
+  const d=showCrew?[...Array(o?.waiting||0).fill('pup-asks'),...Array(o?.stopped||0).fill('pup-stopped'),...Array(o?.working||0).fill('pup-working')]:[],s=f*.30;
+  while(crew.length>Math.min(5,d.length))crew.pop().el.remove();
+  while(crew.length<Math.min(5,d.length)){const el=document.createElement('canvas');crewEl.append(el);crew.push({el,n:crew.length*17,x:null})}
+  crew.forEach((c,i)=>{c.clip=d[i];if(c.s!==s){fit(c.el,s);c.s=s}});
+  more.hidden=d.length<=5;more.textContent='+'+(d.length-5);follow(1)}
+const spot=i=>p.x+f*.47+(left?1:-1)*f*(.48+i*.225);
+const trails=()=>crew.some((c,i)=>Math.abs(c.x-spot(i))>.6||Math.abs(c.y-p.y)>.6);
+function follow(dt){
+  // They sit on the side with room; crossing the middle, they change sides.
+  const mid=p.x+f*.47-scr.x-scr.w/2;if(!open&&Math.abs(mid)>f*.5)left=mid<0;
+  crew.forEach((c,i)=>{const to=spot(i),k=Math.min(1,dt*(6-i*.7));if(c.x==null||p.mode==='held'||Math.abs(to-c.x)>f*3.2){c.x=to;c.y=p.y}
+    const d=(to-c.x)*k;c.x+=d;c.y+=(p.y-c.y)*Math.min(1,dt*14);c.y=clamp(c.y,p.y-f*.12,p.y+f*.10);
+    const hop=Math.abs(d)>.3&&!CALM?Math.abs(Math.sin(now*11+i))*f*.05:0;
+    c.el.style.transform=`translate(${ox+c.x-p.x-c.s/2}px,${oy+c.y-p.y+f*.94-c.s*.92-hop}px)`});
+  const l=crew[4];if(!more.hidden&&l){const r=left?1:-1;more.style.transform=`translate(${ox+l.x-p.x+r*f*.23-13}px,${oy+f*.79}px)`}}
+
+/* The loop: 60 steps a second in the air or in your hand, 30 while it walks, 24
+   while it reacts or you are with it, 12 on its own, and one when nobody is here
+   to see it. */
+let timer=0,raf=0;
+const travels=()=>p.mode!=='rest'||goal!=null||trails()||Math.abs(p.rot-lean())>.004||slide()!==p.x;
+// Tucked behind an edge it leans in to peek, comes closer when you do, and
+// comes out when it has something to say.
+const lean=()=>tucked&&!open?-tucked*.30:0;
+const nook=()=>{const k=open?.18:near()?.34:.50;return tucked<0?scr.x-f*k:scr.x+scr.w-f*(open?.82:near()?.62:.46)};
+const slide=()=>{if(!tucked)return p.x;const to=nook();return Math.abs(to-p.x)<.5?p.x:to};
+function wake(){clearTimeout(timer);cancelAnimationFrame(raf);raf=requestAnimationFrame(step)}
+function next(){clearTimeout(timer);if(p.mode!=='rest')raf=requestAnimationFrame(step);else if(travels())timer=setTimeout(()=>step(performance.now()),33);else{const idle=now-mouse.moved>AWAY&&now-touched>30&&LOOPS.has(clip);timer=setTimeout(()=>step(performance.now()),CALM||idle?1000:LOOPS.has(clip)&&!near()&&now-pop>.5?2000/FPS:1000/FPS)}}
+let sent='';
+function move(){const k=p.x.toFixed(1)+','+p.y.toFixed(1);if(k!==sent){sent=k;send('move',{x:p.x,y:p.y})}}
+function step(ms){
+  const t=ms/1000,dt=clamp(t-now,0,.045);now=t;
+  if(p.mode==='held'){const tx=grab.sx-f*.47,ty=grab.sy-f*.24;p.x+=(tx-p.x)*Math.min(1,dt*26);p.y+=(ty-p.y)*Math.min(1,dt*26);p.rv+=((clamp(p.vx/1300,-.8,.8)-p.rot)*90-p.rv*9)*dt;p.rot+=p.rv*dt;p.vx*=.93;p.vy*=.93;move()}
+  else if(p.mode==='air'){p.vy+=2600*dt;p.x+=p.vx*dt;p.y+=p.vy*dt;p.rot+=(p.vx/2600-p.rot)*dt*6;
+    const a=scr.x-f*.18,b=scr.x+scr.w-f*.82;if(p.y<scr.y-f*.1){p.y=scr.y-f*.1;p.vy=Math.abs(p.vy)*.3}if(p.x<a||p.x>b){p.x=clamp(p.x,a,b);p.vx*=-.45}
+    if(p.y>=floor()){p.y=floor();p.own?touchdown():rest(p.vy)}move()}
+  else{p.rot+=(lean()-p.rot)*Math.min(1,dt*9);if(Math.abs(p.rot-lean())<.004)p.rot=lean();
+    if(tucked){p.x+=(slide()-p.x)*Math.min(1,dt*8);move()}
+    if(near())goal=null;
+    if(goal!=null&&LOOPS.has(clip)){const d=goal-p.x;if(Math.abs(d)<2)goal=null;else{p.x+=Math.sign(d)*Math.min(Math.abs(d),f*.6*pace*dt);move()}}
+    live()}
+  if(LOOPS.has(clip)){if(p.mode==='rest'&&!(clip==='purr'&&now<purrTo))play(base())}
+  else if(now-t0>=N[clip]/FPS)then();
+  let n=Math.floor((now-t0)*FPS*(goal!=null?pace:1))%N[clip],sy=1;
+  if(p.mode!=='held')follow(dt);
+  if(clip==='gaze'){const on=now-mouse.moved<8,wx=on?clamp((mouse.x-p.x-f*.47)/(f*2.2),-1,1):0,wy=on?clamp((mouse.y-p.y-f*.45)/(f*1.8),-1,1):0,k=Math.min(1,dt*9);
+    gx+=(wx-gx)*k;gy+=(wy-gy)*k;if(now>blink+.13)blink=now+1.8+Math.random()*3.5;n=Math.round((gy+1)*2)*11+Math.round((gx+1)*5)+(now>blink?55:0);if(!CALM)sy=1+.012*Math.sin(now*2.4)}
+  else if(CALM)n=N[clip]>>1;
+  if(!draw(petEl,clip,n))t0=now; // still loading: the last frame stays
+  const e=now-pop;if(e<.4&&!CALM)sy*=1-.16*Math.exp(-9*e)*Math.cos(26*e);
+  petEl.style.transformOrigin=p.mode==='rest'?'47% 92%':'47% 22%';petEl.style.transform=`rotate(${p.rot}rad) scale(${2-sy},${sy})`;
+  if(p.mode!=='held')for(const c of crew)draw(c.el,c.clip,CALM?0:(Math.floor(now*FPS/2)*2+c.n)%N[c.clip]);
+  next();
+}
+
+/* Touch. */
+hit.onpointerdown=e=>{if(e.button)return;hit.setPointerCapture(e.pointerId);send('grab');
+  grab={x:e.screenX,y:e.screenY,cx:p.x+e.clientX-ox,cy:p.y+e.clientY-oy,moved:false,at:performance.now(),lx:e.screenX,ly:e.screenY}};
+hit.onpointermove=e=>{const t=performance.now();
+  if(grab){grab.sx=grab.cx+e.screenX-grab.x;grab.sy=grab.cy+e.screenY-grab.y;
+    if(!grab.moved){if(Math.hypot(e.screenX-grab.x,e.screenY-grab.y)<4)return;grab.moved=true;Object.assign(p,{mode:'held',own:false,vx:0,vy:0,rv:0});asleep=false;tucked=0;goal=null;queue=[];shakes=0;show(false);hit.classList.add('held');crewEl.classList.add('away');play('held');wake()}
+    const d=Math.max(8,t-grab.at)/1000,vx=(e.screenX-grab.lx)/d;if(Math.sign(vx)!==Math.sign(p.vx)&&Math.abs(vx)>500)shakes++;
+    p.vx=p.vx*.5+vx*.5;p.vy=p.vy*.5+(e.screenY-grab.ly)/d*.5;Object.assign(grab,{lx:e.screenX,ly:e.screenY,at:t})}
+  else{rub+=Math.abs(e.movementX)+Math.abs(e.movementY);
+    if(asleep){if(rub>f*.5)act('wake')}
+    else if(clip==='purr')purrTo=now+.9;
+    else if(rub>f*2.4&&(LOOPS.has(clip)||clip==='hello')&&!queue.length){goal=null;purrTo=now+2.2;play('purr');wake()}}};
+hit.onpointerup=()=>{if(!grab)return;const g=grab;grab=null;rub=0;
+  if(!g.moved){send('release');touched=now;pokes=pokes.filter(t=>now-t<2.5);pokes.push(now);if(pokes.length>3){pokes=[];act('huff');show(false)}else{act('poke');show(!open)}return}
+  hit.classList.remove('held');if(performance.now()-g.at>90)p.vx=p.vy=0;
+  const v=Math.hypot(p.vx,p.vy);
+  // Let go gently, it stays where you put it. Thrown, it flies and lands.
+  if(v>650&&!CALM){p.vx=clamp(p.vx,-1700,1700);p.vy=clamp(p.vy,-1600,1200);p.mode='air'}else rest(0)};
+hit.onpointercancel=()=>{const m=grab?.moved;grab=null;hit.classList.remove('held');if(m)rest(0);else send('release')};
+hit.onpointerleave=()=>rub=0;
+function rest(v){p.mode='rest';p.vx=p.vy=0;touched=now;stay=now+180;due=now+5;crewEl.classList.remove('away');
+  const mid=p.x+f*.47;tucked=mid<scr.x+f*.12?-1:mid>scr.x+scr.w-f*.12?1:0;
+  queue=shakes>5||v>1500?['dizzy']:[];shakes=0;play(v||!tucked?'land':'gaze');move();send('drop',{tuck:!!tucked});wake()}
+// Down from a leap of its own: that isn't a place you chose.
+function touchdown(){p.mode='rest';p.own=false;p.vx=p.vy=0;play('land');move();send('settle')}
+
+/* The bubble: one suggestion at a time, with its steps. */
+let open=false,top1=null,note=null,fold=0,over=false;
 function summary(){
   if(!o)return ['Looking around…',''];
   const n=[o.working&&`${o.working} working`,o.stopped&&`${o.stopped} stopped at a limit`,o.waiting&&`${o.waiting} waiting for you`].filter(Boolean);
   return [n.length?n.join(', '):'Nothing is running',o.room==null?'No account has room right now.':`Your freest account has about ${o.room}% left.`];
 }
-function draw(){
-  const m=mood();if($('#pet').className!==m)$('#pet').className=m;
-  const len=10+24*(o?.room??0)/100,f=$('#fill');f.setAttribute('d',`M36 56H${36+len}`);f.style.display=o?.room?'':'none';
-  const s=o?.suggestions||[],n=s.length;
-  $('#count').textContent=n&&!open?n:'';
-  const d=[...Array(o?.waiting||0).fill('q'),...Array(o?.stopped||0).fill('s'),...Array(o?.working||0).fill('w')];
-  $('#dots').innerHTML=d.slice(0,5).map(c=>`<i class="${c}"></i>`).join('')+(d.length>5?`<span>+${d.length-5}</span>`:'');
-  const b=$('#bubble');b.hidden=!open;
+function card(){
+  const s=o?.suggestions||[],n=s.length,c=$('#count');c.hidden=!n||open;c.textContent=n;c.style.left=ox+f*(left?.19:.64)+'px';c.style.top=oy+f*.14+'px';
+  bubble.hidden=!open;
   if(open){
     const t=s[0];let h='<button id="fold" aria-label="Fold">–</button>';
     if(note)h+=`<b>${esc(note[0])}</b><p>${esc(note[1])}</p>`;
     else if(t)h+=`<b title="${esc(t.title)}">${esc(t.title)}</b><p>${esc(t.why)}</p><div class="row">${t.choices.map((c,i)=>`<button class="${i?'':'pri'}" data-step="${c.step}">${esc(c.label)}</button>`).join('')||'<button data-step="wait">OK</button>'}${n>1?`<button class="more" data-panel>${n-1} more</button>`:''}</div>`;
     else{const [a,c]=summary();h+=`<b>${esc(a)}</b><p>${esc(c)}</p><div class="row"><button data-panel>Open Fleet</button></div>`}
-    if(b.innerHTML!==h)b.innerHTML=h;
+    if(bubble.innerHTML!==h)bubble.innerHTML=h;
+    // Wherever the pet is, all of the bubble has to be on the screen.
+    const x0=(tucked?nook():p.x)-ox;
+    bubble.style.left=clamp(left?ox+f*.12:ox+f*.88-272,scr.x+8-x0,scr.x+scr.w-280-x0)+'px';bubble.style.top=(below?oy+f:oy+f*.10-bubble.offsetHeight)+'px';
   }
-  send('size',{h:open?b.offsetHeight+16:0});
+  hot();
 }
-function later(){clearTimeout(timer);timer=setTimeout(()=>{if(over)return later();open=false;note=null;draw()},FOLD)}
-function show(v){open=v;if(!v)note=null;draw();if(v)later();else clearTimeout(timer)}
-window.pet={
-  update(v,quiet){
-    const was=o;o=v;
-    // Something finished, and nothing went wrong: a short happy moment.
-    if(was&&v.working<was.working&&v.waiting<=was.waiting&&v.stopped<=was.stopped){clearTimeout(happy);happy=setTimeout(()=>{happy=0;draw()},8000)}
-    const id=v.suggestions[0]?.id??null,fresh=id&&id!==top1;top1=id;
-    if(fresh&&!quiet)show(true);else{if(open&&!id&&!note&&was?.suggestions.length)open=false;draw()}
-  },
-  place(below,left,size){document.body.style.setProperty('--size',size+'px');document.body.className=(below?'below ':'')+(left?'left':'')},
-  say(a,b){note=[a,b];show(true)},
-};
-// A press that moves is a drag; one that doesn't is a click.
-const p=$('#pet');let at=null,moved=false;
-p.onpointerdown=e=>{if(e.button)return;at=[e.screenX,e.screenY];moved=false;p.setPointerCapture(e.pointerId);send('grab')};
-p.onpointermove=e=>{if(!at)return;const dx=e.screenX-at[0],dy=e.screenY-at[1];if(moved||Math.hypot(dx,dy)>3){moved=true;send('drag',{dx,dy})}};
-p.onpointerup=()=>{if(!at)return;at=null;if(moved)send('drop');else show(!open)};
-document.onmouseenter=()=>over=true;document.onmouseleave=()=>over=false;
-document.oncontextmenu=e=>{e.preventDefault();send('menu')};
-$('#bubble').onclick=e=>{
+function later(){clearTimeout(fold);fold=setTimeout(()=>{if(over)return later();show(false)},FOLD*1000)}
+function show(v){open=v;if(!v)note=null;card();if(v)later();else clearTimeout(fold);if(tucked)wake()}
+bubble.onmouseenter=()=>over=true;bubble.onmouseleave=()=>over=false;
+bubble.onclick=e=>{
   const b=e.target.closest('button');if(!b)return;
   if(b.id==='fold')return show(false);
   if('panel' in b.dataset){send('panel');return show(false)}
   send('step',{id:o.suggestions[0].id,step:b.dataset.step});show(false);
 };
-draw();send('ready');
+// Only these places take the mouse; clicks elsewhere go to what is behind.
+function hot(){const r=[[ox+f*.20,oy+f*.12,f*.54,f*.80]];if(open)r.push([bubble.offsetLeft,bubble.offsetTop,272,bubble.offsetHeight]);send('hot',{r})}
+
+const ACT={needs_you:['ask','ask'],stopped:['flop'],running_low:['look'],can_go_on:['hop']};
+window.pet={
+  update(v,quiet){
+    const was=o;o=v;muster();
+    const id=v.suggestions[0]?.id??null,fresh=id&&id!==top1;top1=id;
+    if(fresh&&!quiet){act(...(ACT[v.suggestions[0].situation]||['look']));show(true)}
+    else{
+      // Something finished, and nothing went wrong.
+      if(was&&!quiet&&v.working<was.working&&v.waiting<=was.waiting&&v.stopped<=was.stopped)act('hop');
+      else if(v.working&&asleep)act('wake');
+      if(!v.working)task=null;else if(!was?.working){task=lastTask='type';onBreak=false;due=now+some(8,14)}
+      if(open&&!id&&!note&&was?.suggestions.length)open=false;card();
+    }
+  },
+  place(v){const first=!f;Object.assign(scr,v.screen);below=v.below;ox=v.ox;oy=v.oy;if(f!==v.f){f=v.f;fit(petEl,f);hit.style.width=f*.54+'px';hit.style.height=f*.80+'px'}
+    if(p.mode==='rest'){p.x=v.x;p.y=v.y;sent=''}if(first)left=v.x+f*.47<scr.x+scr.w/2;
+   
+    petEl.style.left=ox+'px';petEl.style.top=oy+'px';hit.style.left=ox+f*.20+'px';hit.style.top=oy+f*.12+'px';muster();card();wake()},
+  prefs(v){showCrew=v.crew;roam=v.roam;if(!roam){goal=null;queue=queue.filter(c=>typeof c!=='function')}muster();wake()},
+  bounds(v){Object.assign(scr,v)},
+  cursor(x,y){const gone=now-mouse.moved>AWAY;Object.assign(mouse,{x,y,moved:performance.now()/1000});if(gone||tucked)wake()},
+  say(a,b){note=[a,b];show(true)},
+};
+(function ask(){send('cursor');setTimeout(ask,now-mouse.moved>AWAY?400:80)})();
+document.oncontextmenu=e=>{e.preventDefault();send('menu')};
+send('ready');
 </script></body></html>

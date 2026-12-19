@@ -290,15 +290,17 @@ One mood for everything, the most urgent first:
 
 | Mood | When | What it does |
 |---|---|---|
-| **Needs you** | A question or permission is waiting | Looks at you; bubble names the work |
-| **Stopped** | Work hit a limit, or went quiet | Holds up the suggestion |
-| **Running low** | Running work probably won't fit | Looks tired; suggests a hand-over point |
-| **Working** | Agents are busy and fine | Busy, small movements |
-| **Done** | Something finished that you haven't seen | Holds the result until you look |
-| **Resting** | Nothing running | Sleeps, hardly moves |
+| **Needs you** | A question or permission is waiting | Raises a paw, with a question mark; the bubble names the work |
+| **Stopped** | Work hit a limit, or went quiet | Flops over; the bubble has the way out |
+| **Running low** | Running work probably won't fit | Looks around; suggests a hand-over point |
+| **Working** | Agents are busy and fine | Spells of typing, music or juggling, with breaks |
+| **Done** | Something finished | Hops, with stars |
+| **Resting** | Nothing running | Only breaks, and naps |
 
-Under it, one small dot per running piece of work (at most five, then a number),
-so 20 sessions don't become 20 pets.
+Beside it sits one small copy of it per running piece of work (at most five, then
+a number), in a ring that is green when it works, orange when it waits for you
+and red when it stopped. So 20 sessions don't become 20 pets. They follow it, and
+can be hidden.
 
 ### What it says
 
@@ -318,8 +320,20 @@ change. Repeated dismissals offer a rule: "Stop suggesting personal for this pro
 
 ### How it behaves
 
-- Click the pet: the panel. Click a button: the action, with its preview. Drag it
-  anywhere; it remembers where.
+- It has a life of its own: it walks, runs and leaps, washes, stretches and chases
+  its tail, never the same thing twice in a row. Free to roam, it uses the bottom
+  of the screen, where it is least in the way; otherwise it stays exactly where it
+  is and does the rest on the spot. It stands still while you are near it or its bubble is open, and does
+  nothing when nobody has touched the mouse for two minutes. The charm is the
+  point, but it never hides news: what happens to your work comes first.
+- Click the pet: what it has to say, or a summary. Click a button: the action,
+  with its preview.
+- It answers touch: stroke it and it purrs, poke it too often and it turns its
+  back, pick it up and it dangles, throw it and it lands (dizzy, if thrown hard).
+  Put down gently, it stays where you put it, and remembers where. At the edge of
+  the screen it tucks in and peeks, and comes out when it has something to say.
+- Only the pet and its bubble take the mouse. Clicks around them go to what is
+  behind.
 - It never takes the keyboard, makes a sound, or covers a full-screen app. It
   follows Focus modes and Reduce Motion, and has "Quiet for an hour".
 - While the pet is on, Fleet's notifications are off: one voice, not two.
@@ -328,30 +342,39 @@ change. Repeated dismissals offer a rule: "Stop suggesting personal for this pro
 
 ### What it looks like
 
-Its own character, not another company's mascot: Fleet's mark come alive. The
-three rounded bars of the F become its body, and the middle bar, the meter, is
-its energy: full when there is room, low when there isn't. The logo itself never
-changes, as `design.md` says; the pet is separate.
+Its own character, not another company's mascot: a small furry animal in a
+captain's cap with Fleet's F. There are three, a cat (the first choice), an otter
+and a duckling, and they all do the same things. `design/pet/README.md` has the
+evidence for how it looks and moves. The logo itself never changes.
 
-Characters are a folder with a drawing per mood and a short description, so
-people can make and share their own. They contain no code.
+Characters are a folder of drawings, one file of frames per movement
+(`crates/fleet-tray/pets`), and contain no code, so people can make and share
+their own later.
 
 ### How big it is
 
-Fitted to the screen it's on: 7.5% of the usable height, about a large Dock icon,
-between 56 and 96 points. That is 64 on a 13-inch laptop, 72 on a 16-inch one and
-96 on a 27-inch display. Moving it to another screen refits it. Only the
+Fitted to the screen it's on: 10% of the usable height, between 72 and 120
+points, so that its face and what it holds can be read. That is 88 on a 13-inch
+laptop, 104 on a 16-inch one and 120 on a 27-inch display. Moving it to another screen refits it. Only the
 character scales; the bubble's text keeps the system's reading size, because text
 should not shrink on a small laptop. Settings offers a step smaller or larger.
 
 ### How it's built
 
 A second small, transparent window of the menu bar app, reading the same
-suggestions as the panel. It draws only when something changes. It needs the loop
+suggestions as the panel. The page moves the character; the app moves the window
+and says where the mouse is. Movement is drawn in advance (`design/pet`) and
+played back: 12 steps a second on its own, 24 while it reacts, 30 while it walks,
+60 in the air, one when nobody has touched the mouse for two minutes. It needs the loop
 (§6) first: a pet that reacts a minute late looks broken.
 
-**Built so far:** the window, the moods, suggestions with
-their steps, the size, and quiet for an hour. "Done" is a short happy moment, not
+What it costs, measured on an M3 Pro at the large size with sessions beside it
+(December 2026): 7 to 8% of one processor core, and about 320 MB for the whole
+menu bar app. The system's web view alone takes 126 MB as soon as anything in it
+moves. Getting lower means drawing without a web view.
+
+**Built so far:** the window, the moods, its own life, touch, suggestions with their steps, the
+three characters, the size, and quiet for an hour. "Done" is a short happy moment, not
 yet a list of results. Focus modes, the morning greeting, offered rules and
 shared characters are not built.
 
@@ -461,8 +484,8 @@ pushed before step 1 starts.
 2. **The stricter rules in §5**, above all not suggesting another OpenAI account
    at a limit, and never moving automatically between accounts of one provider.
 3. **Dropping the HTTP API.**
-4. **The pet's character** (§10): the mark come alive, or something else?
 
+Decided: the pet is a furry animal, not the mark come alive (19 December 2026).
 Decided: the name stays **Fleet** (19 December 2026).
 
 ## 17. Not known yet

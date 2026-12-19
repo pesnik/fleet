@@ -537,12 +537,16 @@ fn main() {
     let prefs = MenuItem::new("Settings…", true, None);
     let quit = MenuItem::new("Quit Fleet", true, None);
     let show_pet = CheckMenuItem::new("Show Pet", true, false, None);
+    let crew = CheckMenuItem::new("Show Sessions", false, true, None);
+    let roam = CheckMenuItem::new("Free to Roam", false, true, None);
     let quiet = CheckMenuItem::new("Quiet for an Hour", false, false, None);
     let _ = menu.append_items(&[
         &open,
         &prefs,
         &PredefinedMenuItem::separator(),
         &show_pet,
+        &crew,
+        &roam,
         &quiet,
         &PredefinedMenuItem::separator(),
         &quit,
@@ -576,10 +580,15 @@ fn main() {
                 let every = prefs_now.refresh_min;
                 spawn(&proxy, 0, move || background_status(every));
                 if prefs_now.pet || demo.is_some() {
-                    the_pet = pet::Pet::new(target, &proxy, prefs_now.pet_at, &prefs_now.pet_size, demo.clone());
+                    the_pet = pet::Pet::new(target, &proxy, &prefs_now, demo.clone());
                 }
-                show_pet.set_checked(the_pet.is_some());
-                quiet.set_enabled(the_pet.is_some());
+                let on = the_pet.is_some();
+                show_pet.set_checked(on);
+                [&crew, &roam, &quiet]
+                    .iter()
+                    .for_each(|i| i.set_enabled(on));
+                crew.set_checked(prefs_now.pet_crew);
+                roam.set_checked(prefs_now.pet_roam);
                 // Test mode opens the panel at start (for screenshots and testing).
                 if std::env::var_os("FLEET_TRAY_OPEN").is_some() {
                     let r = tray
@@ -614,15 +623,20 @@ fn main() {
                     tray.take();
                     the_pet.take();
                     *flow = ControlFlow::Exit;
-                } else if e.id == show_pet.id() {
-                    let _ = proxy.send_event(UserEvent::Ipc(
-                        json!({"id": PET, "cmd": "set", "args": {"key": "pet", "value": the_pet.is_none()}})
-                            .to_string(),
-                    ));
+                } else if let Some((key, on)) = [
+                    (&show_pet, "pet", the_pet.is_none()),
+                    (&crew, "pet_crew", !prefs_now.pet_crew),
+                    (&roam, "pet_roam", !prefs_now.pet_roam),
+                ]
+                .iter()
+                .find_map(|(item, key, on)| (e.id == item.id()).then_some((key, on)))
+                {
+                    let set = json!({"id": PET, "cmd": "set", "args": {"key": key, "value": on}});
+                    let _ = proxy.send_event(UserEvent::Ipc(set.to_string()));
                 } else if e.id == quiet.id() {
-                    quiet_until = quiet.is_checked().then(|| {
-                        std::time::Instant::now() + Duration::from_secs(3600)
-                    });
+                    quiet_until = quiet
+                        .is_checked()
+                        .then(|| std::time::Instant::now() + Duration::from_secs(3600));
                 } else if e.id == open.id() || e.id == prefs.id() {
                     if let Some(r) = last_rect.or_else(|| tray.as_ref().and_then(|t| t.rect())) {
                         show_at(&window, &webview, r);
@@ -652,12 +666,21 @@ fn main() {
                 let m: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
                 let n = |k: &str| m[k].as_f64().unwrap_or(0.0);
                 match m["cmd"].as_str().unwrap_or("") {
-                    "ready" if !overview.is_null() => p.show(&overview, quiet_until.is_some()),
-                    "size" => p.resize(n("h")),
+                    "ready" => {
+                        p.ready();
+                        p.prefer(&prefs_now);
+                        if !overview.is_null() {
+                            p.show(&overview, quiet_until.is_some());
+                        }
+                    }
+                    "cursor" => p.look_for_mouse(target),
+                    "hot" => p.take_mouse_at(&m["r"]),
                     "grab" => p.grab(target),
-                    "drag" => p.drag(n("dx"), n("dy")),
+                    "release" => p.release(),
+                    "settle" => p.settle(false),
+                    "move" => p.go(n("x"), n("y")),
                     "drop" => {
-                        p.drop_here();
+                        p.settle(m["tuck"] == true);
                         prefs_now.pet_at = Some(p.at());
                         let _ = prefs_now.save();
                     }
@@ -705,19 +728,27 @@ fn main() {
                         match r {
                             Ok(()) => {
                                 prefs_now = next;
-                                if key == "pet" || key == "pet_size" {
+                                if ["pet", "pet_kind", "pet_size"].contains(&key.as_str()) {
                                     the_pet = None; // one at a time
                                     if prefs_now.pet {
-                                        the_pet = pet::Pet::new(
-                                            target,
-                                            &proxy,
-                                            prefs_now.pet_at,
-                                            &prefs_now.pet_size,
-                                            demo.clone(),
-                                        );
+                                        the_pet =
+                                            pet::Pet::new(target, &proxy, &prefs_now, demo.clone());
                                     }
-                                    show_pet.set_checked(the_pet.is_some());
-                                    quiet.set_enabled(the_pet.is_some());
+                                    let on = the_pet.is_some();
+                                    show_pet.set_checked(on);
+                                    [&crew, &roam, &quiet]
+                                        .iter()
+                                        .for_each(|i| i.set_enabled(on));
+                                }
+                                crew.set_checked(prefs_now.pet_crew);
+                                roam.set_checked(prefs_now.pet_roam);
+                                if let Some(p) = &the_pet {
+                                    p.prefer(&prefs_now);
+                                    if key == "pet_roam" && !prefs_now.pet_roam {
+                                        // From now on, here is its place.
+                                        prefs_now.pet_at = Some(p.at());
+                                        let _ = prefs_now.save();
+                                    }
                                 }
                                 if let (Some(t), Some(st)) = (&tray, &last_status) {
                                     t.set_title(settings::title(st, &prefs_now.menubar));
@@ -831,10 +862,8 @@ fn main() {
                 }
             }
             Event::UserEvent(UserEvent::Reply(id, reply)) => {
-                if reply["ok"] == true
- && reply["data"]["suggestions"].is_array()
- && demo.is_none()
- {
+                if reply["ok"] == true && reply["data"]["suggestions"].is_array() && demo.is_none()
+                {
                     overview = reply["data"].clone();
                 }
                 // Any status reply also refreshes the menu bar title and

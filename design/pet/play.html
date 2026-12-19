@@ -1,0 +1,73 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>Fleet pet: play</title><meta name="viewport" content="width=device-width">
+<style>
+:root{color-scheme:light dark;font:14px/1.4 -apple-system,system-ui,sans-serif}*{box-sizing:border-box}
+body{margin:0;height:100vh;overflow:hidden;background:linear-gradient(165deg,#a9bcff,#dccdf6 48%,#ffdcc7);user-select:none;-webkit-user-select:none}
+@media(prefers-color-scheme:dark){body{background:linear-gradient(165deg,#1a2042,#35274d 52%,#553239)}}
+#stage{position:absolute;inset:0 0 58px;overflow:hidden}
+canvas{position:absolute;left:0;top:0;pointer-events:none;will-change:transform}#hit{position:absolute;left:0;top:0;border-radius:45%;cursor:grab;touch-action:none;background:none;border:0}#hit.on{cursor:grabbing}
+#say{position:absolute;left:0;top:0;max-width:260px;padding:9px 14px;border-radius:16px;background:color-mix(in srgb,Canvas 90%,transparent);box-shadow:0 8px 26px #0003;opacity:0;transition:opacity .2s;pointer-events:none}#say.on{opacity:1}
+#more{position:absolute;left:0;top:0;padding:3px 9px;border-radius:99px;font-weight:700;color:#fff;background:linear-gradient(#8b7dff,#5344e0);box-shadow:inset 0 1.5px 1px #ffffff90,inset 0 -2px 3px #0003,0 2px 5px #0004}
+#tip{position:absolute;top:18px;width:100%;text-align:center;opacity:.7}
+nav{position:absolute;bottom:0;width:100%;height:58px;display:flex;gap:7px;align-items:center;justify-content:center;background:color-mix(in srgb,Canvas 70%,transparent)}
+nav button{font:inherit;font-size:13px;white-space:nowrap;padding:6px 11px;border-radius:99px;border:1px solid #8883;background:Canvas;color:CanvasText;cursor:pointer}nav [aria-pressed=true]{background:#5b4be8;color:#fff}nav i{width:4px}
+</style>
+<div id="stage"><div id="tip">Drag it, throw it, poke it, stroke it. Its eyes follow your cursor.</div><div id="say" role="status"></div><span id="more" hidden></span><canvas id="pet"></canvas><button id="hit" aria-label="The pet"></button></div><nav></nav>
+<script src="clips.js"></script>
+<script>
+const $=q=>document.querySelector(q),N=CLIPS,FPS=24,dpr=devicePixelRatio||1,Q=new URLSearchParams(location.search),still=matchMedia('(prefers-reduced-motion: reduce)').matches;
+const stage=$('#stage'),cv=$('#pet'),hit=$('#hit'),img={},LOOP=new Set(['gaze','type','groove','juggle','held','purr','sleep','right','left']);
+const art=(k,c)=>img[k+c]??=load(k,c,[]);
+// A clip's file is a row of pictures with 8 frames each, one after another.
+function load(k,c,l){fetch(`../../crates/fleet-tray/pets/${k}/${c}.webp`).then(r=>r.arrayBuffer()).then(b=>{const v=new DataView(b);for(let a=0;a+8<b.byteLength;){const n=8+v.getUint32(a+4,true);l.push(Object.assign(new Image,{src:URL.createObjectURL(new Blob([new Uint8Array(b,a,n)],{type:'image/webp'}))}));a+=n+n%2}});return l}
+let kind=Q.get('kind')||'cat',size=+Q.get('size')||230,W=0,H=0,now=0;
+const p={x:0,y:0,vx:0,vy:0,rot:0,mode:'floor'},mouse={x:0,y:0,seen:0};
+let clip='gaze',t0=0,queue=[],working=1,asking=0,stopped=0,more=0,asleep=false,goal=null,busy=0,gx=0,gy=0,blink=2,life=4,quiet=0,pokes=[],rub=0,shake=0,tucked=0,crew=[],sayT;
+const draw=(c,k,n,f)=>{const i=art(k,n)[f>>3];if(!i?.naturalWidth)return;const s=i.naturalWidth/8,x=c.getContext('2d');x.imageSmoothingQuality='high';x.clearRect(0,0,c.width,c.height);x.drawImage(i,f%8*s,0,s,s,0,0,c.width,c.height)};
+const fit=(c,s)=>{c.width=c.height=Math.round(s*dpr);c.style.width=c.style.height=s+'px'};
+const floor=()=>H-size*.93;
+function resize(){W=stage.clientWidth;H=stage.clientHeight;fit(cv,size);hit.style.width=size*.52+'px';hit.style.height=size*.74+'px';crew.forEach(c=>fit(c.el,size*.30));if(p.mode==='floor')p.y=floor()}
+const base=()=>asleep?'sleep':goal!=null?(goal>p.x?'right':'left'):working>2?'juggle':working===2?'groove':working?'type':'gaze';
+function play(n){if(clip!==n||!LOOP.has(n))t0=now;clip=n}
+function act(...c){if(asleep){asleep=false;c.unshift('wake')}quiet=now;goal=null;queue=c;if(p.mode==='floor')play(queue.shift())}
+const say=s=>{clearTimeout(sayT);const e=$('#say');if(s)e.textContent=s;e.classList.toggle('on',!!s);if(s)sayT=setTimeout(()=>e.classList.remove('on'),4800)};
+function sessions(w,a=0,s=0,m=0){working=w+m;asking=a;stopped=s;more=m;crew.forEach(c=>c.el.remove());crew=[...Array(a).fill('pup-asks'),...Array(s).fill('pup-stopped'),...Array(w).fill('pup-working')].map((n,i)=>{const el=document.createElement('canvas');stage.insertBefore(el,cv);fit(el,size*.30);return{el,n,x:p.x+size*.3,o:i*17}});$('#more').hidden=!m;$('#more').textContent='+'+m}
+// touch
+const local=e=>{const r=stage.getBoundingClientRect();return[e.clientX-r.left,e.clientY-r.top]};
+let grab=null;
+hit.onpointerdown=e=>{hit.setPointerCapture(e.pointerId);const[x,y]=local(e);grab={x,y,dx:x-p.x,dy:y-p.y,moved:false,px:x,py:y,pt:performance.now()};auto=false;quiet=now};
+hit.onpointermove=e=>{const[x,y]=local(e);if(grab){if(!grab.moved&&Math.hypot(x-grab.x,y-grab.y)<6)return;if(!grab.moved){grab.moved=true;grab.dx=size*.5;grab.dy=size*.22;p.mode='held';p.vx=p.vy=0;asleep=false;tucked=0;queue=[];shake=0;say('');hit.classList.add('on');play('held')}
+  const t=performance.now(),dt=Math.max(8,t-grab.pt)/1000,vx=(x-grab.px)/dt;if(Math.sign(vx)!==Math.sign(p.vx)&&Math.abs(vx)>500)shake++;p.vx=p.vx*.5+vx*.5;p.vy=p.vy*.5+(y-grab.py)/dt*.5;Object.assign(grab,{px:x,py:y,pt:t,tx:x,ty:y})}
+ else{rub+=Math.abs(e.movementX)+Math.abs(e.movementY);if(asleep&&rub>60)act('wake');if(rub>size*2.2&&clip!=='purr'&&!queue.length&&LOOP.has(clip)){goal=null;busy=now+2.4;play('purr')}else if(clip==='purr')busy=now+.9}};
+hit.onpointerup=()=>{if(!grab)return;const m=grab.moved;hit.classList.remove('on');if(m){if(performance.now()-grab.pt>90)p.vx=p.vy=0;p.vx=Math.max(-1600,Math.min(1600,p.vx));p.vy=Math.max(-1500,Math.min(1200,p.vy));p.mode='air'}
+ else{pokes=pokes.filter(t=>now-t<2.5);pokes.push(now);tucked=0;if(pokes.length>3){pokes=[];act('huff');say('Hey. I’m working here.')}else act('poke')}grab=null;rub=0};
+hit.onpointerleave=()=>rub=0;stage.onpointermove=e=>{[mouse.x,mouse.y]=local(e);mouse.seen=now};
+function land(v){p.mode='floor';p.y=floor();p.vx=p.vy=0;quiet=now;
+ if(p.x<-size*.12||p.x>W-size*.88){tucked=p.x<W/2?-1:1;return play('gaze')}
+ queue=shake>5||v>1500?['land','dizzy']:['land'];if(shake>5)say('Whoa.');shake=0;play(queue.shift())}
+function frame(ms){const t=ms/1000,dt=Math.min(.04,t-now);now=t;
+ if(p.mode==='held'&&grab){const tx=grab.tx-grab.dx,ty=grab.ty-grab.dy;p.x+=(tx-p.x)*Math.min(1,dt*22);p.y+=(ty-p.y)*Math.min(1,dt*22);const a=Math.max(-.9,Math.min(.9,p.vx/1300));p.rv=(p.rv||0)+((a-p.rot)*90-(p.rv||0)*9)*dt;p.rot+=p.rv*dt;p.vx*=.93}
+ else if(p.mode==='air'){p.vy+=2600*dt;p.x+=p.vx*dt;p.y+=p.vy*dt;p.rot+=(p.vx/2600-p.rot)*dt*6;if(p.y<-size*.2){p.y=-size*.2;p.vy=Math.abs(p.vy)*.3}if(p.x<-size*.34||p.x>W-size*.66){p.x=Math.max(-size*.34,Math.min(W-size*.66,p.x));p.vx*=-.45}if(p.y>=floor())land(p.vy)}
+ else{p.y=floor();p.rot+=((tucked?-tucked*.30:0)-p.rot)*Math.min(1,dt*9);if(tucked){const near=Math.hypot(mouse.x-(p.x+size/2),mouse.y-(p.y+size/2))<size*.8;const to=(tucked<0?-size*(near?.36:.52):W-size*(near?.64:.48));p.x+=(to-p.x)*Math.min(1,dt*7)}
+  if(now-mouse.seen<3&&Math.hypot(mouse.x-(p.x+size*.47),mouse.y-(p.y+size*.5))<size*.9){goal=null;life=Math.max(life,now+2.5)} // a hand is near: stay
+  if(goal!=null&&LOOP.has(clip)){const d=goal-p.x;if(Math.abs(d)<4)goal=null;else p.x+=Math.sign(d)*Math.min(Math.abs(d),size*.62*dt)}
+  if(!tucked&&goal==null&&!queue.length&&LOOP.has(clip)&&now>life){life=now+5+Math.random()*6;if(!working&&!asleep){const r=Math.random();if(now-quiet>(+Q.get('sleep')||26)){asleep=true;queue=['doze'];play(queue.shift())}else if(r<.5)goal=Math.max(0,Math.min(W-size,p.x+(Math.random()<.5?-1:1)*size*(.6+Math.random()*1.4)));else if(r<.75)play('look')}}}
+ let f=Math.floor((now-t0)*FPS);
+ if(LOOP.has(clip)){if(p.mode==='floor'&&!(clip==='purr'&&now<busy))play(tucked?'gaze':base())}
+ else if(f>=N[clip]){const n=queue.shift();if(n)play(n);else play(tucked?'gaze':base());f=0}
+ f=Math.floor((now-t0)*FPS)%N[clip];let sy=1;
+ if(clip==='gaze'){const on=now-mouse.seen<6,dx=mouse.x-(p.x+size*.47),dy=mouse.y-(p.y+size*.45),wx=on?Math.max(-1,Math.min(1,dx/(size*1.6))):Math.sin(now*.6)*.5,wy=on?Math.max(-1,Math.min(1,dy/(size*1.3))):Math.sin(now*.43)*.3;gx+=(wx-gx)*Math.min(1,dt*9);gy+=(wy-gy)*Math.min(1,dt*9);if(now>blink+.13)blink=now+1.6+Math.random()*3;f=Math.round((gy+1)*2)*11+Math.round((gx+1)*5)+(now>blink?55:0);sy=1+.012*Math.sin(now*2.4)}
+ if(still&&clip!=='gaze')f=N[clip]>>1;draw(cv,kind,clip,f);
+ const hang=p.mode==='held'||p.mode==='air';cv.style.transformOrigin=hang?'47% 22%':'47% 92%';cv.style.transform=`translate(${p.x}px,${p.y}px) rotate(${p.rot}rad) scale(${2-sy},${sy})`;hit.style.transform=`translate(${p.x+size*.21}px,${p.y+size*.16}px)`;
+ const side=p.x+size/2>W/2?-1:1,pw=size*.30;crew.forEach((c,i)=>{const to=p.x+size*.47+side*(size*.50+i*pw*.74)-pw/2;c.x+=(to-c.x)*Math.min(1,dt*(4.5-Math.min(3,i*.5)));c.el.style.transform=`translate(${c.x}px,${H-pw*.92}px)`;draw(c.el,kind,c.n,still?0:(Math.floor(now*FPS*(1+.05*i))+c.o)%N[c.n])});
+ if(more&&crew.length){const c=crew.at(-1);$('#more').style.transform=`translate(${side>0?c.x+pw*.95:c.x-42}px,${H-pw*.62}px)`}
+ const s=$('#say');s.style.transform=`translate(${Math.max(10,Math.min(W-s.offsetWidth-10,p.x+size*.47-s.offsetWidth/2))}px,${Math.max(8,p.y-s.offsetHeight-2)}px)`;
+ requestAnimationFrame(frame)}
+// the six moments Fleet knows about
+const S={'1 working':()=>{sessions(1);act('look');say('')},'2 working':()=>{sessions(2);act('poke');say('')},Busy:()=>{sessions(4,0,0,3);act('hop');say('')},'Needs you':()=>{sessions(1,1);act('ask','ask');say('“Write tests” has a question for you.')},'Limit reached':()=>{sessions(1,0,1);act('flop');say('“Fix login” ran out of its weekly limit. Another account has room.')},Done:()=>{sessions(0);act('hop');say('“Update docs” is done.')},Resting:()=>{sessions(0);say('');act('doze');asleep=true}};
+let auto=!Q.has('at'),step=0;const nav=$('nav'),btn=(t,f)=>{const b=document.createElement('button');b.textContent=t;b.onclick=f;nav.append(b);return b};
+for(const[n,k]of[['Cat','cat'],['Otter','otter'],['Duckling','duck']]){const b=btn(n,()=>{kind=k;nav.querySelectorAll('[aria-pressed]').forEach(x=>x.setAttribute('aria-pressed',x===b))});b.setAttribute('aria-pressed',k===kind)}
+nav.append(document.createElement('i'));for(const[n,f]of Object.entries(S))btn(n,()=>{auto=false;tucked=0;f()});nav.append(document.createElement('i'));
+const big=btn('Real size',()=>{size=size>120?92:230;big.textContent=size>120?'Real size':'Close up';resize();sessions(crew.filter(c=>c.n==='pup-working').length,asking,stopped,more)});
+addEventListener('resize',resize);for(const k of['cat','otter','duck'])for(const c in N)art(k,c);
+resize();p.x=W*.42;p.y=floor();const first=Q.get('at');S[first||'1 working']();setInterval(()=>{if(auto)Object.values(S)[++step%7]()},6500);requestAnimationFrame(frame);
+</script></html>

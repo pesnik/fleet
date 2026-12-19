@@ -74,6 +74,10 @@ impl Shell {
         self.0.setFrame_display(frame, true);
     }
 
+    pub fn let_clicks_through(&self, yes: bool) {
+        self.0.setIgnoresMouseEvents(yes);
+    }
+
     pub fn menu(&self, menu: &Menu) {
         use tray_icon::menu::ContextMenu;
         if let Some(v) = self.view() {
@@ -131,6 +135,10 @@ impl Shell {
             .set_outer_position(tao::dpi::LogicalPosition::new(at.0, at.1));
     }
 
+    pub fn let_clicks_through(&self, yes: bool) {
+        let _ = self.0.set_ignore_cursor_events(yes);
+    }
+
     pub fn menu(&self, _: &Menu) {}
 }
 
@@ -139,6 +147,25 @@ impl HasWindowHandle for Shell {
     fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
         self.0.window_handle()
     }
+}
+
+/// Where the mouse is, in points from the top left of the main screen.
+#[cfg(target_os = "macos")]
+pub fn cursor(_: &EventLoopWindowTarget<UserEvent>) -> Option<(f64, f64)> {
+    let mtm = objc2::MainThreadMarker::new()?;
+    let main = objc2_app_kit::NSScreen::screens(mtm).firstObject()?;
+    let at = objc2_app_kit::NSEvent::mouseLocation();
+    Some((at.x, main.frame().size.height - at.y))
+}
+
+/// `None` where the system doesn't say, as on Wayland.
+#[cfg(not(target_os = "macos"))]
+pub fn cursor(target: &EventLoopWindowTarget<UserEvent>) -> Option<(f64, f64)> {
+    let at = target.cursor_position().ok()?;
+    let on = target.monitor_from_point(at.x, at.y);
+    let scale = on.or_else(|| target.primary_monitor())?.scale_factor();
+    let at = at.to_logical::<f64>(scale);
+    Some((at.x, at.y))
 }
 
 /// The free area of every screen, without menu bar and Dock: x, y, width and

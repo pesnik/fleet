@@ -29,8 +29,6 @@
   --ok:#34c759;--warn:#ff9500;--bad:#ff3b30;--on-warn:rgb(0 0 0/.85);--bad-text:#b00010;
   --shadow:0 1px 2px rgb(0 0 0/.08),0 0 0 .5px rgb(0 0 0/.06);
   --ease:cubic-bezier(.2,.8,.2,1);
-  /* The pet's eyes, and its drop of sweat. */
-  --ink:#1d1838;--drop:#5ac8fa;
 }
 @media (prefers-color-scheme:dark){:root{
   --surface:#1e1e20;--surface-glass:rgb(30 30 32/.88);
@@ -548,7 +546,9 @@ function vSettings(){
     row('Show a number','Usage of your account with the most room, so you know when to switch',pop('menubar',s.menubar,[['none','Never'],['low','When running low'],['best','Always']]))+
     row('Check limits','In the background, with each agent’s own usage command. No model calls.',pop('refresh_min',s.refresh_min,[[5,'Every 5 min'],[15,'Every 15 min'],[30,'Every 30 min'],[0,'Never']]))+
   `</div><h3>Pet</h3><div class="group">`+
-    row('Show the pet','Sits on your desktop and tells you when work stops or needs you. It replaces notifications.',sw('pet',s.pet))+
+    row('Show the pet','Acts out what your agents are doing, and tells you when work stops or needs you. It replaces notifications.',sw('pet',s.pet))+
+    (s.pet?row('Character','All three do the same things',`<div class="seg">${[['cat','Cat'],['otter','Otter'],['duck','Duckling']].map(([v,l])=>`<button data-setv="pet_kind:${v}" class="${s.pet_kind===v?'on':''}">${l}</button>`).join('')}</div>`):'')+
+    (s.pet?row('Show sessions','A small one beside it for each piece of running work',sw('pet_crew',s.pet_crew))+row('Free to roam','Walks and leaps along the bottom of the screen. Off, it stays where you put it.',sw('pet_roam',s.pet_roam)):'')+
     (s.pet?row('Size','Automatic fits it to the screen it’s on',`<div class="seg">${[['small','Small'],['auto','Automatic'],['large','Large']].map(([v,l])=>`<button data-setv="pet_size:${v}" class="${s.pet_size===v?'on':''}">${l}</button>`).join('')}</div>`):'')+
   `</div><h3>Notifications</h3><div class="group">`+
     row('Limit alerts','When an account reaches 80% or 100% of a limit',sw('notify',s.notify&&!s.pet,s.pet))+
