@@ -1,5 +1,6 @@
 //! `fleet`: command-line tool, local API server and MCP server.
 
+mod completions;
 mod hooks;
 mod mcp;
 mod render;
@@ -10,7 +11,8 @@ mod watch;
 
 use anyhow::{bail, Context, Result};
 use chrono::Utc;
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand, ValueHint};
+use clap_complete::engine::ArgValueCompleter;
 use fleet_core::store::{
     account_name, parse_since, AccountView, GroupBy, HomeRecord, HomeRef, HomeStatus, HomeView,
     Store,
@@ -79,6 +81,8 @@ enum Cmd {
     },
     /// Start the agent as an account (in a home signed in to it), or in a given home.
     Run {
+        /// An account, or a folder: its name or path.
+        #[arg(add = ArgValueCompleter::new(completions::targets))]
         account: String,
         /// Print the command as JSON (argv, env, cwd, shell) instead of running it.
         #[arg(long)]
@@ -90,7 +94,7 @@ enum Cmd {
     /// Which account to use next, and why (a recommendation; Fleet never switches by itself).
     Pick {
         /// Only this agent's accounts: claude, codex, grok. (They can't stand in for each other.)
-        #[arg(long)]
+        #[arg(long, add = ArgValueCompleter::new(completions::agents))]
         agent: Option<String>,
         #[arg(long)]
         json: bool,
@@ -98,10 +102,11 @@ enum Cmd {
     /// Continue a conversation in a home signed in to another account.
     Continue {
         /// Start of the session id.
+        #[arg(add = ArgValueCompleter::new(completions::sessions))]
         session: String,
         /// Account to continue as (a name always means the account), or a folder: its
         /// name or path.
-        #[arg(long = "as")]
+        #[arg(long = "as", add = ArgValueCompleter::new(completions::targets))]
         account: String,
         /// Start a new conversation with a short brief (request, repo state, where it
         /// stopped, the old transcript's path) instead of re-sending the whole history.
@@ -144,7 +149,7 @@ enum Cmd {
         #[arg(long, conflicts_with_all = ["all", "waiting", "limited"])]
         recent: bool,
         /// With --recent: how far back.
-        #[arg(long, default_value = "7d", requires = "recent")]
+        #[arg(long, default_value = "7d", requires = "recent", add = ArgValueCompleter::new(completions::since))]
         since: String,
         /// With --recent: how many.
         #[arg(long, default_value_t = 30, requires = "recent")]
@@ -154,13 +159,15 @@ enum Cmd {
     },
     /// Token usage.
     Usage {
-        #[arg(long, default_value = "7d")]
+        /// How far back: 90m, 12h, 7d, 2w.
+        #[arg(long, default_value = "7d", add = ArgValueCompleter::new(completions::since))]
         since: String,
-        /// account | home | project | model | day | session | provider | agent
-        #[arg(long, default_value = "account")]
+        #[arg(long, default_value = "account", value_parser = [
+            "account", "home", "project", "model", "day", "session", "provider", "agent",
+        ])]
         by: String,
         /// Only this agent's usage: claude, codex, grok, opencode.
-        #[arg(long)]
+        #[arg(long, add = ArgValueCompleter::new(completions::agents))]
         agent: Option<String>,
         #[arg(long)]
         json: bool,
@@ -194,6 +201,18 @@ enum Cmd {
         action: Option<String>,
         #[arg(long)]
         json: bool,
+    },
+    /// Turn on tab completion for your shell (asks first), or print its script.
+    Completions {
+        /// Print the script for this shell and stop.
+        #[arg(value_parser = ["bash", "elvish", "fish", "powershell", "zsh"])]
+        shell: Option<String>,
+        /// Turn it off again.
+        #[arg(long, conflicts_with = "shell")]
+        remove: bool,
+        /// Don't ask.
+        #[arg(long, short)]
+        yes: bool,
     },
     /// Entry points for agent hooks (used by the Claude Code plugin): session-start, stop-failure.
     #[command(hide = true)]
@@ -244,9 +263,14 @@ enum Cmd {
 #[derive(Subcommand)]
 enum AccountsCmd {
     /// Name an account (by label, key prefix, or the label of a home it is in).
-    Label { account: String, label: String },
+    Label {
+        #[arg(add = ArgValueCompleter::new(completions::accounts))]
+        account: String,
+        label: String,
+    },
     /// How `fleet pick` may use an account: ok (default), ask (ask before using) or never.
     Policy {
+        #[arg(add = ArgValueCompleter::new(completions::accounts))]
         account: String,
         #[arg(value_parser = ["ok", "ask", "never"])]
         policy: String,
@@ -259,10 +283,10 @@ enum AccountCmd {
     Add {
         label: String,
         /// Which agent: claude, codex, grok.
-        #[arg(long, default_value = "claude")]
+        #[arg(long, default_value = "claude", add = ArgValueCompleter::new(completions::agents))]
         agent: String,
         /// Use this directory instead of Fleet's homes folder.
-        #[arg(long)]
+        #[arg(long, value_hint = ValueHint::DirPath)]
         home: Option<PathBuf>,
     },
 }
@@ -271,23 +295,32 @@ enum AccountCmd {
 enum HomesCmd {
     /// Follow proposed homes.
     Adopt {
+        #[arg(add = ArgValueCompleter::new(completions::new_homes))]
         homes: Vec<String>,
         #[arg(long)]
         all: bool,
     },
     /// Stop proposing (and reading) homes.
-    Ignore { homes: Vec<String> },
+    Ignore {
+        #[arg(add = ArgValueCompleter::new(completions::any_home))]
+        homes: Vec<String>,
+    },
     /// Follow a directory the user names.
     Add {
+        #[arg(value_hint = ValueHint::DirPath)]
         path: PathBuf,
         /// Which agent keeps its state there: claude, codex, grok, opencode.
-        #[arg(long, default_value = "claude")]
+        #[arg(long, default_value = "claude", add = ArgValueCompleter::new(completions::agents))]
         agent: String,
     },
     /// Sign in (or switch account) in a home, through the agent's own login.
-    Login { home: String },
+    Login {
+        #[arg(add = ArgValueCompleter::new(completions::any_home))]
+        home: String,
+    },
     /// Who a home has been signed in as over time.
     History {
+        #[arg(add = ArgValueCompleter::new(completions::any_home))]
         home: String,
         #[arg(long)]
         json: bool,
@@ -1383,6 +1416,7 @@ fn run(cmd: Cmd) -> Result<u8> {
                 no_plugin,
             }),
         },
+        Cmd::Completions { shell, remove, yes } => completions::run(shell.as_deref(), remove, yes),
         Cmd::Autostart { action, json } => setup::autostart(action.as_deref(), json),
         Cmd::Hook { event } => Ok(hooks::run(&event)),
         Cmd::Watch {
@@ -1578,6 +1612,7 @@ fn run(cmd: Cmd) -> Result<u8> {
 }
 
 fn main() -> ExitCode {
+    completions::answer_shell(Cli::command);
     match run(Cli::parse().cmd) {
         Ok(code) => ExitCode::from(code),
         Err(e) => {

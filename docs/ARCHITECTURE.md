@@ -336,7 +336,7 @@ A second small, transparent window of the menu bar app, reading the same
 suggestions as the panel. It draws only when something changes. It needs the loop
 (§6) first: a pet that reacts a minute late looks broken.
 
-**Built so far** (branch `work-first`): the window, the moods, suggestions with
+**Built so far:** the window, the moods, suggestions with
 their steps, the size, and quiet for an hour. "Done" is a short happy moment, not
 yet a list of results. Focus modes, the morning greeting, offered rules and
 shared characters are not built.

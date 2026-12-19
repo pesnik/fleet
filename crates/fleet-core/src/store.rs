@@ -32,6 +32,8 @@ CREATE TABLE IF NOT EXISTS events(
 );
 CREATE UNIQUE INDEX IF NOT EXISTS events_dedupe ON events(kind, dedupe_key) WHERE dedupe_key IS NOT NULL;
 CREATE INDEX IF NOT EXISTS events_kind_home ON events(kind, home_id, id);
+CREATE INDEX IF NOT EXISTS events_limit_account
+    ON events(json_extract(data,'$.data.account')) WHERE kind='limit';
 CREATE TABLE IF NOT EXISTS requests(
     agent TEXT NOT NULL,
     request_id TEXT NOT NULL,
@@ -410,6 +412,17 @@ pub enum Target {
     Account(AccountKey),
 }
 
+/// " Did you mean X?" when one of `known` is close to what was typed.
+fn did_you_mean<'a>(typed: &str, known: impl IntoIterator<Item = &'a String>) -> String {
+    let typed = typed.to_lowercase();
+    known
+        .into_iter()
+        .map(|k| (strsim::jaro_winkler(&typed, &k.to_lowercase()), k))
+        .filter(|(near, _)| *near >= 0.8)
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .map_or(String::new(), |(_, k)| format!(". Did you mean {k}?"))
+}
+
 fn one_home(reference: &str, mut hits: Vec<HomeRecord>) -> Result<HomeRecord> {
     match hits.len() {
         1 => Ok(hits.remove(0)),
@@ -781,7 +794,13 @@ impl Store {
         if let Some(h) = self.home_exact(reference)? {
             return Ok(h);
         }
-        one_home(reference, self.homes_named(reference)?)
+        let hits = self.homes_named(reference)?;
+        if hits.is_empty() {
+            let all = self.home_records(None)?;
+            let hint = did_you_mean(reference, all.iter().map(|h| &h.label));
+            bail!("no home matches '{reference}'{hint} (see: fleet homes)");
+        }
+        one_home(reference, hits)
     }
 
     // ------------------------------------------------------------ logins
@@ -1024,6 +1043,29 @@ impl Store {
         Ok(out)
     }
 
+    /// The sessions used last, newest first: (agent, session id, home id). Reads
+    /// only as far back as it has to, so it is quick enough for a key press.
+    pub fn latest_sessions(&self, limit: usize) -> Result<Vec<(String, String, String)>> {
+        const LOOK_BACK: usize = 50_000;
+        let mut stmt = self.conn.prepare(
+            "SELECT agent, session_id, home_id FROM requests
+             WHERE is_subagent=0 AND session_id IS NOT NULL ORDER BY ts DESC",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
+        let mut out: Vec<(String, String, String)> = Vec::new();
+        for row in rows.take(LOOK_BACK) {
+            let (agent, id, home) = row?;
+            if seen.insert((String::clone(&agent), String::clone(&id))) {
+                out.push((agent, id, home));
+            }
+            if out.len() == limit {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
     /// An account from the name Fleet shows for it, an account-key prefix, or a
     /// home (that home's current account). A name wins; otherwise key prefixes
     /// and homes are pooled and ambiguity is an error listing the candidates.
@@ -1052,7 +1094,12 @@ impl Store {
         }
         match hits.len() {
             1 => Ok(hits.into_iter().next().unwrap_or_default()),
-            0 => bail!("no account matches '{reference}' (see: fleet accounts)"),
+            0 => {
+                let folders = self.home_records(None)?;
+                let known = labels.values().chain(folders.iter().map(|h| &h.label));
+                let hint = did_you_mean(r, known);
+                bail!("no account matches '{reference}'{hint} (see: fleet accounts)")
+            }
             _ => bail!(
                 "'{reference}' is ambiguous: {}",
                 hits.iter()
@@ -1561,9 +1608,13 @@ impl Store {
             )
         };
         let sql = format!(
-            "SELECT agent, session_id, MIN(ts), MAX(ts), COUNT(*), COALESCE(SUM(output_tokens),0), {}, {}, {}, {}, {}
-             FROM requests r WHERE is_subagent=0 AND (?1 IS NULL OR ts >= ?1)
-             GROUP BY agent, session_id ORDER BY MAX(ts) DESC LIMIT ?2",
+            // Find the newest first: the details are looked up for those only.
+            "SELECT agent, session_id, t0, t1, n, tokens, {}, {}, {}, {}, {}
+             FROM (SELECT agent, session_id, MIN(ts) t0, MAX(ts) t1, COUNT(*) n,
+                          COALESCE(SUM(output_tokens),0) tokens
+                   FROM requests WHERE is_subagent=0 AND (?1 IS NULL OR ts >= ?1)
+                   GROUP BY agent, session_id ORDER BY t1 DESC LIMIT ?2) r
+             ORDER BY t1 DESC",
             latest("home_id", ""),
             latest("project", "AND r2.project IS NOT NULL"),
             latest("git_branch", "AND r2.git_branch IS NOT NULL"),

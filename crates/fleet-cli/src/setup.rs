@@ -5,6 +5,7 @@
 //! - adds the Fleet plugin (a skill and two quiet hooks) to Claude Code in each
 //!   followed Claude home, from a copy Fleet writes next to its database, so
 //!   it works offline and always matches this binary;
+//! - turns on tab completion in the person's shell (asks);
 //! - with --tray, starts the menu bar app at login.
 //!
 //! It never edits AGENTS.md or CLAUDE.md in anyone's repository:
@@ -33,6 +34,9 @@ struct Done {
     plugin_homes: Vec<PathBuf>,
     marketplace_dir: Option<PathBuf>,
     autostart: Option<PathBuf>,
+    /// The shell file completion was added to.
+    #[serde(default)]
+    completions: Option<PathBuf>,
 }
 
 fn data_dir() -> PathBuf {
@@ -326,6 +330,8 @@ pub fn run(o: &Opts) -> Result<u8> {
         None
     };
 
+    let completions = crate::completions::target().filter(|t| !t.is_on());
+
     if o.plan {
         crate::print_json(&json!({
             "follow_homes": follow.iter().map(|h| json!({"home": h.label, "path": h.path})).collect::<Vec<_>>(),
@@ -335,6 +341,7 @@ pub fn run(o: &Opts) -> Result<u8> {
             })).collect::<Vec<_>>(),
             "plugin_source": dir,
             "autostart": autostart.as_ref().map(|(p, _)| p),
+            "completions": completions.as_ref().map(|t| &t.file),
             "notes": plugin_notes,
         }));
         return Ok(0);
@@ -423,7 +430,20 @@ pub fn run(o: &Opts) -> Result<u8> {
         }
     }
 
-    // 3. Menu bar app at login.
+    // 3. Tab completion.
+    if let Some(t) = &completions {
+        t.show();
+        if o.yes || confirm("Add it?")? {
+            t.turn_on()?;
+            done.completions = Some(t.file.clone());
+            save_done(&done)?;
+            println!("  done: it works in new terminals\n");
+        } else {
+            println!("  skipped (later: fleet completions)\n");
+        }
+    }
+
+    // 4. Menu bar app at login.
     if let Some((path, bin)) = autostart {
         println!("Start the menu bar app at login: {}", path.display());
         if o.yes || confirm("Add it?")? {
@@ -440,7 +460,7 @@ pub fn run(o: &Opts) -> Result<u8> {
     for n in &plugin_notes {
         println!("Note: {n}");
     }
-    if plugin_todo.is_empty() && follow.is_empty() && !o.tray {
+    if plugin_todo.is_empty() && follow.is_empty() && completions.is_none() && !o.tray {
         println!("Nothing to change: every followed Claude home has the current plugin.");
     }
     println!(
@@ -454,7 +474,11 @@ pub fn run(o: &Opts) -> Result<u8> {
 
 fn undo(o: &Opts) -> Result<u8> {
     let done = load_done();
-    if done.plugin_homes.is_empty() && done.autostart.is_none() && done.marketplace_dir.is_none() {
+    if done.plugin_homes.is_empty()
+        && done.autostart.is_none()
+        && done.marketplace_dir.is_none()
+        && done.completions.is_none()
+    {
         println!("fleet setup has changed nothing here.");
         return Ok(0);
     }
@@ -464,6 +488,7 @@ fn undo(o: &Opts) -> Result<u8> {
         crate::print_json(&json!({
             "remove_plugin_from": done.plugin_homes,
             "remove": [done.autostart, done.marketplace_dir],
+            "remove_completions_from": done.completions,
         }));
         return Ok(0);
     }
@@ -476,6 +501,9 @@ fn undo(o: &Opts) -> Result<u8> {
     }
     if let Some(p) = &done.marketplace_dir {
         println!("  {}", p.display());
+    }
+    if let Some(p) = &done.completions {
+        println!("  tab completion from {}", p.display());
     }
     println!("Followed homes stay followed (fleet homes unfollow <home> to change that).");
     if !o.yes && !confirm("Go ahead?")? {
@@ -503,6 +531,11 @@ fn undo(o: &Opts) -> Result<u8> {
     }
     if let Some(p) = &done.autostart {
         std::fs::remove_file(p).ok();
+    }
+    if let Some(t) =
+        crate::completions::target().filter(|t| Some(&t.file) == done.completions.as_ref())
+    {
+        t.turn_off()?;
     }
     if left.plugin_homes.is_empty() {
         if let Some(d) = &done.marketplace_dir {

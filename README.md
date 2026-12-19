@@ -33,13 +33,14 @@ Then:
 fleet setup
 ```
 
-It shows each change and asks first: follow the config homes it found, add the Fleet plugin to Claude Code in each of them, and with `--tray` start the menu bar app at login. `fleet setup --plan` prints the changes as JSON without making them; `fleet setup --undo` reverses them. It never edits your repositories.
+It shows each change and asks first: follow the config homes it found, add the Fleet plugin to Claude Code in each of them, turn on tab completion in your shell, and with `--tray` start the menu bar app at login. `fleet setup --plan` prints the changes as JSON without making them; `fleet setup --undo` reverses them. It never edits your repositories.
 
 ## Use
 
 ```sh
 fleet status             # each account's limits, and where it's signed in
 fleet status --probe     # refresh via `claude -p /usage` (no model call), at most every 15 min per account
+fleet completions        # tab completion for zsh, bash or fish: accounts with their room, folders, sessions by title
 fleet status --check     # exit 0 ok, 10 ≥80 %, 11 ≥100 %, 20 no data, 30 error
 
 fleet homes              # config homes Fleet follows or found; current login; accounts seen
