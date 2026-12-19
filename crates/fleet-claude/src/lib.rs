@@ -289,6 +289,12 @@ impl AgentAdapter for ClaudeCode {
         Some(self)
     }
 
+    /// Anthropic sells Pro and Max to individuals, Team and Enterprise to
+    /// organizations with admins.
+    fn personal_plan(&self, plan: &str) -> bool {
+        matches!(plan, "pro" | "max")
+    }
+
     fn may_move_at_limit(&self) -> bool {
         true
     }

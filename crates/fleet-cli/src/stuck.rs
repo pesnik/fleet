@@ -23,7 +23,7 @@ pub fn overview(store: &Store) -> Result<Overview> {
         .filter(|a| a.may_move_at_limit())
         .map(|a| a.manifest().id.to_string())
         .collect();
-    let accounts = store.accounts(now)?;
+    let accounts = crate::accounts(store, now)?;
     let picks = fleet_core::pick::rank(&accounts, &store.policies()?, now);
     let mut o = decide(
         &store.sessions(true, false)?,

@@ -36,6 +36,9 @@ pub struct Pick {
     pub agent: Option<String>,
     pub verdict: Verdict,
     pub reason: String,
+    /// See `AccountView::yours`.
+    #[serde(default)]
+    pub yours: Option<bool>,
     pub homes: Vec<String>,
     pub five_hour: Option<f64>,
     pub week: Option<f64>,
@@ -108,6 +111,7 @@ pub fn rank(
                 agent: a.agent.clone(),
                 verdict: Verdict::Use,
                 reason: String::new(),
+                yours: a.yours,
                 homes: a.homes_now.iter().map(|h| h.label.clone()).collect(),
                 five_hour: pct(five),
                 week: pct(week),
@@ -231,6 +235,7 @@ mod tests {
             agent: Some("a".into()),
             plan: None,
             org_name: None,
+            yours: None,
             email: None,
             homes_now: if signed_in {
                 vec![HomeRef {

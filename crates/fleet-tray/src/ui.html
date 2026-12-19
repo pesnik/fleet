@@ -294,6 +294,9 @@ function tabs(){
 
 function policyOf(a){const p=(S.pick||[]).find(p=>p.account===a.account);return p?.verdict==='never'?'never':p?.verdict==='ask_first'||(p?.reason||'').includes('ask before')?'ask':'ok'}
 function policySel(a){const v=policyOf(a);return ` · <select class="pol" data-a="${esc(a.account)}" title="How Fleet's “use next” may suggest this account">${[['ok','suggest freely'],['ask','ask first'],['never','never suggest']].map(([k,l])=>`<option value="${k}" ${v===k?'selected':''}>${l}</option>`).join('')}</select>`}
+// Asked only where there is an organization, and somebody could look in.
+function whoSel(a){if(!a.account.split(':')[2])return '';const v=a.yours===true?'me':a.yours===false?'others':'';
+  return ` · <select class="pol who" data-a="${esc(a.account)}" title="Who can look into this account’s organization. If only you, Fleet and your agents stop warning about moving work there.">${[['','who runs it?'],['me','only I run it'],['others','others run it too']].filter(([k])=>k||!v).map(([k,l])=>`<option value="${k}" ${v===k?'selected':''}>${l}</option>`).join('')}</select>`}
 function accountCard(a){
   const editing=S.edit===a.account;
   let h=`<div class="card"><div class="row">`+
@@ -304,7 +307,7 @@ function accountCard(a){
     `</div><div class="row" style="margin-top:4px;flex-wrap:wrap;gap:5px">`+
     (a.plan?`<span class="chip">${esc(a.plan)}</span>`:'')+
     (a.org_name&&!a.org_name.includes('@')?`<span class="chip">${esc(a.org_name)}</span>`:'')+
-    `</div><div class="where">${a.homes_now.length?'Signed in at '+esc(a.homes_now.map(x=>x.label).join(', ')):'Not signed in anywhere right now'}${policySel(a)}</div>`;
+    `</div><div class="where">${a.homes_now.length?'Signed in at '+esc(a.homes_now.map(x=>x.label).join(', ')):'Not signed in anywhere right now'}${policySel(a)}${a.homes_now.length?whoSel(a):''}</div>`;
   if(!a.limits.length)h+=`<div class="small mut">No limit data yet. Refresh (↻) to read it.</div>`;
   for(const l of a.limits){
     const f=fresh(l),p=l.percent??0,age=ageOf(l),old=f&&age>LIVE;
@@ -607,6 +610,8 @@ document.addEventListener('change',async e=>{
   if(st){const k=st.dataset.set;
     if(k==='autostart'){const r=await call('autostart',{on:st.checked});if(r.ok){S.err.settings=null;S.settings.autostart=r.data}else S.err.settings=r.error;render();return}
     let v=st.type==='checkbox'?st.checked:st.value;if(k==='refresh_min')v=Number(v);setPref(k,v);return}
+  const who=e.target.closest('select.who');
+  if(who){if(!who.value)return;const r=await call('mine',{account:who.dataset.a,who:who.value});if(!r.ok)S.err.status=r.error;load('status');return}
   const pol=e.target.closest('select.pol');
   if(pol){const r=await call('policy',{account:pol.dataset.a,policy:pol.value});if(!r.ok)S.err.status=r.error;load('pick');return}
   const sel=e.target.closest('select.cont');if(!sel||!sel.value)return;

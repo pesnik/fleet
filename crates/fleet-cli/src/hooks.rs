@@ -49,7 +49,7 @@ fn here(store: &Store) -> Result<Option<Here>> {
     let labels = store.names()?;
     let account = store.current_login(&h.id)?.and_then(|l| l.account);
     let now = Utc::now();
-    let accounts = store.accounts(now)?;
+    let accounts = crate::accounts(store, now)?;
     let windows = accounts
         .iter()
         .find(|a| Some(&a.account) == account.as_ref())

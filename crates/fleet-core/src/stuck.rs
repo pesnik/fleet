@@ -6,7 +6,7 @@
 
 use crate::model::SessionStatus;
 use crate::pick::{Pick, Verdict};
-use crate::store::{AccountView, SessionView};
+use crate::store::{org_of, AccountView, SessionView};
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -99,10 +99,6 @@ fn limit_name(kind: &str) -> String {
         k if k.starts_with("seven_day") => "weekly".into(),
         k => k.replace('_', " "),
     }
-}
-
-fn org(account: &str) -> &str {
-    account.splitn(3, ':').nth(2).unwrap_or("")
 }
 
 /// What people call this piece of work.
@@ -200,8 +196,9 @@ pub fn decide(
                 };
                 if let Some(to) = to {
                     why.push_str(&format!(" {} has room", to.name));
-                    let other = v.account.as_deref().map(org) != Some(org(&to.account));
-                    why.push_str(if other {
+                    // Worth a word only when somebody else may look in there.
+                    let other = v.account.as_deref().map(org_of) != Some(org_of(&to.account));
+                    why.push_str(if other && to.yours != Some(true) {
                         ", in another organization."
                     } else {
                         "."
@@ -345,6 +342,7 @@ mod tests {
             agent: Some("a".into()),
             verdict,
             reason: "week 12% used".into(),
+            yours: None,
             homes: vec![],
             five_hour: None,
             week: Some(12.0),
@@ -378,6 +376,11 @@ mod tests {
             "work is at its weekly limit for 2d. spare has room, \
              in another organization."
         );
+        // The person's own organization is nothing to bring up.
+        let mut own = free.clone();
+        own[0].yours = Some(true);
+        let why = &run(&long, &own, true).suggestions[0].why;
+        assert!(why.ends_with("spare has room."), "{why}");
         let cmd = s.choices[0].command.as_ref().unwrap().join(" ");
         assert_eq!(cmd, "fleet continue s1 --as spare --fresh");
         // Back within the half hour: waiting is the better step.

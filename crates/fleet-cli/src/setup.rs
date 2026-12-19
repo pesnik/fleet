@@ -13,10 +13,12 @@
 use crate::confirm;
 use crate::teach::{self, Taught, SKILL};
 use anyhow::{bail, Context, Result};
-use fleet_core::store::{HomeStatus, Store};
+use chrono::Utc;
+use fleet_core::store::{org_of, HomeStatus, Store};
 use fleet_core::{Host, LimitMode};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 pub const AGENTS_MD: &str = include_str!("../../../docs/agents-md-snippet.md");
@@ -241,8 +243,18 @@ pub fn run(o: &Opts) -> Result<u8> {
 
     let completions = crate::completions::target().filter(|t| !t.is_on());
 
+    // Organizations only the person can tell about. It matters once there are two.
+    let accounts = crate::accounts(&store, Utc::now())?;
+    let used = || accounts.iter().filter(|a| !a.homes_now.is_empty());
+    let orgs: BTreeSet<&str> = used().map(|a| org_of(&a.account)).collect();
+    let untold: Vec<_> = used()
+        .filter(|a| orgs.len() > 1 && a.yours.is_none())
+        .collect();
+    let untold_names: Vec<&str> = untold.iter().map(|a| a.name.as_str()).collect();
+
     if o.plan {
         crate::print_json(&json!({
+            "who_runs": untold_names,
             "follow_homes": follow.iter().map(|h| json!({"home": h.label, "path": h.path})).collect::<Vec<_>>(),
             "agents": lessons.iter().map(|l| l.to_json()).collect::<Vec<_>>(),
             "autostart": autostart.as_ref().map(|(p, _)| p),
@@ -278,7 +290,24 @@ pub fn run(o: &Opts) -> Result<u8> {
         }
     }
 
-    // 2. The agents.
+    // 2. Whose organizations these are. Not a thing --yes can answer.
+    if !untold.is_empty() {
+        println!("Accounts in organizations Fleet can't tell who runs:");
+        println!("  {}", untold_names.join(", "));
+        println!(
+            "If they are all yours, your agents won't have to ask about that when work moves."
+        );
+        if !o.yes && confirm("Do you run all of them yourself, with no other admins?")? {
+            for a in &untold {
+                store.set_yours(&a.account, true)?;
+            }
+            println!("  noted\n");
+        } else {
+            println!("  skipped (later: fleet accounts mine <account>, or --all)\n");
+        }
+    }
+
+    // 3. The agents.
     if !lessons.is_empty() {
         println!("So that your agents can use Fleet themselves:");
         let mut last = String::new();

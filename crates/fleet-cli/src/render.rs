@@ -543,6 +543,7 @@ mod tests {
             agent: None,
             plan: Some("max".into()),
             org_name: Some("a.b@example.com's Organization".into()),
+            yours: None,
             email: Some("a.b@example.com".into()),
             homes_now: vec![HomeRef {
                 id: "h".into(),

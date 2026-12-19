@@ -133,6 +133,12 @@ pub trait AgentAdapter: Send + Sync {
         LoginModel::OnDisk
     }
 
+    /// Whether a plan is for one person, so that its organization has no other
+    /// members or admins. Only where the provider says so.
+    fn personal_plan(&self, _plan: &str) -> bool {
+        false
+    }
+
     /// Whether Fleet may suggest another of the person's accounts with this
     /// provider when one is at its limit. Only where the provider's terms were
     /// read and don't rule it out (`docs/ARCHITECTURE.md` §5), and where the

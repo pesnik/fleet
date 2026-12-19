@@ -93,6 +93,10 @@ CREATE TABLE IF NOT EXISTS account_policies(
     account TEXT PRIMARY KEY,
     policy TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS orgs(
+    org TEXT PRIMARY KEY,
+    yours INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS dismissed(
     suggestion TEXT PRIMARY KEY,
     at TEXT NOT NULL
@@ -210,6 +214,11 @@ pub struct AccountView {
     pub agent: Option<String>,
     pub plan: Option<String>,
     pub org_name: Option<String>,
+    /// Whether the person alone runs the account's organization, so that nobody
+    /// else can look into it: their own answer, else what the plan says. None
+    /// when neither tells.
+    #[serde(default)]
+    pub yours: Option<bool>,
     /// Local use only; plain output hides it unless asked.
     pub email: Option<String>,
     /// Followed homes whose latest login is this account.
@@ -396,6 +405,16 @@ fn enum_parse<T: DeserializeOwned>(s: &str) -> Option<T> {
 
 pub fn vendor_of(account: &str) -> &str {
     account.split(':').next().unwrap_or("")
+}
+
+/// The organization part of an account's key; an account without one is its own.
+pub fn org_of(account: &str) -> &str {
+    let org = account.splitn(3, ':').nth(2).unwrap_or("");
+    if org.is_empty() {
+        account
+    } else {
+        org
+    }
 }
 
 /// What a folder is called wherever Fleet shows it: its real name.
@@ -969,6 +988,22 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// What the person said about each organization: true when they alone run it.
+    pub fn org_answers(&self) -> Result<BTreeMap<String, bool>> {
+        let mut stmt = self.conn.prepare("SELECT org, yours FROM orgs")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// One answer holds for every account of the same organization.
+    pub fn set_yours(&self, account: &str, yours: bool) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO orgs(org, yours) VALUES(?1, ?2)",
+            params![org_of(account), yours],
+        )?;
+        Ok(())
+    }
+
     /// How `fleet pick` may use each account: "ok" (default), "ask" or "never".
     pub fn policies(&self) -> Result<BTreeMap<AccountKey, String>> {
         let mut stmt = self
@@ -1329,6 +1364,7 @@ impl Store {
     pub fn accounts(&self, now: DateTime<Utc>) -> Result<Vec<AccountView>> {
         let labels = self.labels()?;
         let names = self.names()?;
+        let answers = self.org_answers()?;
         let homes: BTreeMap<String, HomeRecord> = self
             .home_records(None)?
             .into_iter()
@@ -1347,6 +1383,7 @@ impl Store {
             agent: None,
             plan: None,
             org_name: None,
+            yours: answers.get(org_of(k)).copied(),
             email: None,
             homes_now: vec![],
             homes_seen: 0,
@@ -2407,5 +2444,24 @@ mod tests {
         s.set_label(a, "Acme · bbbb").unwrap();
         let names = s.names().unwrap();
         assert_eq!((&*names[a], &*names[b]), ("Acme · bbbb", "v:bbbb2222/o1"));
+    }
+
+    #[test]
+    fn one_answer_holds_for_the_whole_organization() {
+        let s = Store::open_in_memory().unwrap();
+        for (h, a) in [("h1", "v:a:o1"), ("h2", "v:b:o1"), ("h3", "v:c:o2")] {
+            let seen = obs(h, Some(a), "2026-01-01T00:00:00Z");
+            s.observe_login(&seen, seen.observed_at).unwrap();
+        }
+        s.set_yours("v:a:o1", true).unwrap();
+        let yours = |s: &Store| -> Vec<Option<bool>> {
+            let all = s.accounts(t("2026-01-02T00:00:00Z")).unwrap();
+            all.iter().map(|a| a.yours).collect()
+        };
+        assert_eq!(yours(&s), [Some(true), Some(true), None]);
+        s.set_yours("v:b:o1", false).unwrap();
+        assert_eq!(yours(&s), [Some(false), Some(false), None]);
+        // An account without an organization answers only for itself.
+        assert_eq!((org_of("v:a"), org_of("v:a:o1")), ("v:a", "o1"));
     }
 }

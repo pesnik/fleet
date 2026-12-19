@@ -72,7 +72,7 @@ pub fn snapshot(store: &Store) -> Result<Snapshot> {
             .map(|a| account_name(a, &labels));
         snap.logins.insert(h.home.label.clone(), acct);
     }
-    for a in store.accounts(Utc::now())? {
+    for a in crate::accounts(store, Utc::now())? {
         for l in a.limits.iter().filter(|l| !l.reset_passed) {
             let Some(p) = l.window.percent else { continue };
             let t = if p >= 100.0 {

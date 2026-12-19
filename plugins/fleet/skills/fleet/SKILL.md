@@ -26,6 +26,9 @@ Add `--json` to any read command; parse that instead of the text output.
 | Token usage | `fleet usage --since 7d --by account\|agent\|project\|model\|day --json` |
 | A stream of changes (JSON lines) | `fleet watch --json` |
 
+`yours` on an account says who can look into it. `true`: the person alone runs its
+organization. `false`: other people run it too. `null`: Fleet doesn't know.
+
 `pick` verdicts: `use`, `ask_first` (the person wants to be asked), `nearly_out`,
 `unknown`, `blocked` (at a limit; `available_at` says when it resets),
 `not_signed_in`, `never` (the person excluded it). Only `use` may be chosen
@@ -70,10 +73,17 @@ its own worktree or branch.
 
 - Recommend; never move work to another account, or sign a home in or out,
   unless the person asked for it or already agreed. Show them the `pick` reason.
-- Moving work to an account in a different organization lets that
-  organization's admins see the conversation. `continue` says so in its notes;
-  tell the person before going ahead. They also say when the account is at its
-  limit and which one has room.
+  "Continue this under another account" is that yes: do it, don't ask again.
+- A different organization is not by itself a reason to ask or to hold back. Every
+  account in Fleet is one the person signed in to, and Fleet's `yours` is the
+  authority on who else can look in, not the organization's name:
+  - `true`: nobody else. Don't bring it up.
+  - `false` or `null`: say once that its admins may see the conversation.
+  - If the person answers that it is theirs, record it with
+    `fleet accounts mine <account> --yes` (or `--all --yes` if they said all), go
+    on, and never ask about it again. Don't record it on a guess.
+- The notes of `continue` say when the account is at its limit, and which one has
+  room. Tell the person.
 - Never pass `--yes` on the person's behalf unless they said to go ahead.
 - A session whose `status` is `limited` waits for its reset (`limit_resets_at`); it
   does not need to be moved if the person can wait.

@@ -83,7 +83,7 @@ fn tools() -> Value {
         },
         {
             "name": "fleet_pick",
-            "description": "Accounts ranked by which to use next, each with its agent, a verdict (use, ask_first, nearly_out, unknown, blocked, not_signed_in, never) and the reason. Pass your own agent to find an account that can go on with your work; another agent's account can only start new work. A recommendation: switching is up to the user.",
+            "description": "Accounts ranked by which to use next, each with its agent, a verdict (use, ask_first, nearly_out, unknown, blocked, not_signed_in, never) and the reason. `yours` true means the person alone runs that account's organization, so its being another one is no reason to ask. Pass your own agent to find an account that can go on with your work; another agent's account can only start new work. A recommendation: switching is up to the user.",
             "inputSchema": {"type": "object", "properties": {
                 "agent": {"type": "string", "description": "Only this agent's accounts: an id from `agents` in fleet_status"}}},
             "annotations": {"readOnlyHint": true}

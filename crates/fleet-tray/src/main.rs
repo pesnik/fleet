@@ -82,6 +82,15 @@ fn command_for(cmd: &str, args: &Value) -> Result<Vec<String>, String> {
             need("account")?,
             pick(args, "policy", &["ok", "ask", "never"], "ok"),
         ],
+        "mine" => {
+            // The person's own click is the yes.
+            let mut a = v(&["accounts", "mine", "--yes"]);
+            if pick(args, "who", &["me", "others"], "others") == "others" {
+                a.push("--no".into());
+            }
+            a.push(need("account")?);
+            a
+        }
         "homes" => v(&["homes", "--json"]),
         // What `fleet setup` would change (what each agent still needs).
         "setupplan" => v(&["setup", "--plan"]),

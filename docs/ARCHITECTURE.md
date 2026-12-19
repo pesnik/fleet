@@ -98,7 +98,12 @@ How to move also follows from facts:
   account would otherwise read all of it uncached.
 - **The old session is still open:** start fresh, or ask to close it first. Two
   programs must not write one conversation.
-- **Another organization:** say so before anything is copied.
+- **Another organization:** what matters is whether somebody else can look in
+  there, not that it is another one. Fleet knows from the plan where the provider
+  sells it to individuals, and otherwise asks the person once per organization
+  (`yours`). Only when others can, or nobody has said, does it warn before
+  anything is copied. Agents take Fleet's word for it instead of asking again. The
+  move itself is still the person's to ask for (§5).
 
 `fleet pick` stays, as the part that ranks accounts. It answers "where should new
 work start?"; suggestions answer "what should happen to this work?".

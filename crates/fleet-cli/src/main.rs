@@ -11,18 +11,19 @@ mod teach;
 mod watch;
 
 use anyhow::{bail, Context, Result};
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use clap::{CommandFactory, Parser, Subcommand, ValueHint};
 use clap_complete::engine::ArgValueCompleter;
 use fleet_core::store::{
-    account_name, parse_since, AccountView, GroupBy, HomeRecord, HomeRef, HomeStatus, HomeView,
-    Store,
+    account_name, org_of, parse_since, AccountView, GroupBy, HomeRecord, HomeRef, HomeStatus,
+    HomeView, Store,
 };
 use fleet_core::sync::{sync, SyncReport};
 use fleet_core::{Host, LaunchSpec, LimitMode, LoginModel, Registry};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::io::Write;
+use std::collections::BTreeSet;
+use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -269,6 +270,21 @@ enum AccountsCmd {
         account: String,
         label: String,
     },
+    /// Say that you alone run an account's organization, with no other admins.
+    /// Fleet and your agents then stop warning about moving work there.
+    Mine {
+        #[arg(add = ArgValueCompleter::new(completions::accounts))]
+        accounts: Vec<String>,
+        /// Every account Fleet knows.
+        #[arg(long, conflicts_with = "accounts")]
+        all: bool,
+        /// The opposite: other people run it too, or can look in.
+        #[arg(long)]
+        no: bool,
+        /// Skip the question. Agents: only when the person has said so.
+        #[arg(long)]
+        yes: bool,
+    },
     /// How `fleet pick` may use an account: ok (default), ask (ask before using) or never.
     Policy {
         #[arg(add = ArgValueCompleter::new(completions::accounts))]
@@ -468,7 +484,7 @@ pub fn status_data(store: &Store) -> Result<StatusData> {
     };
     Ok(StatusData {
         mixed_homes: mixed_homes(store, &homes)?,
-        accounts: store.accounts(Utc::now())?,
+        accounts: accounts(store, Utc::now())?,
         not_signed_in: homes
             .iter()
             .filter(followed)
@@ -508,13 +524,27 @@ pub fn status_json(store: &Store, errors: &[String]) -> Result<Value> {
     Ok(v)
 }
 
+/// Every account, and whether its organization is the person's alone: what they
+/// said, else what the plan tells.
+pub fn accounts(store: &Store, now: DateTime<Utc>) -> Result<Vec<AccountView>> {
+    let reg = registry(store, None);
+    let mut all = store.accounts(now)?;
+    for a in all.iter_mut().filter(|a| a.yours.is_none()) {
+        let adapter = a.agent.as_deref().and_then(|id| reg.get(id));
+        if let (Some(adapter), Some(plan)) = (adapter, &a.plan) {
+            a.yours = adapter.personal_plan(plan).then_some(true);
+        }
+    }
+    Ok(all)
+}
+
 /// The ranked accounts, of one agent if named.
 pub fn picks(store: &Store, agent: Option<&str>) -> Result<Vec<fleet_core::pick::Pick>> {
     let id = agent
         .map(|a| Ok::<_, anyhow::Error>(agent_named(&registry(store, None), a)?.manifest().id))
         .transpose()?;
     let now = Utc::now();
-    let mut ranked = fleet_core::pick::rank(&store.accounts(now)?, &store.policies()?, now);
+    let mut ranked = fleet_core::pick::rank(&accounts(store, now)?, &store.policies()?, now);
     ranked.retain(|p| id.is_none() || p.agent.as_deref() == id);
     Ok(ranked)
 }
@@ -533,7 +563,7 @@ pub fn agent_names(store: &Store) -> std::collections::BTreeMap<String, String> 
 }
 
 pub fn accounts_json(store: &Store) -> Result<Value> {
-    Ok(serde_json::to_value(store.accounts(Utc::now())?)?)
+    Ok(serde_json::to_value(accounts(store, Utc::now())?)?)
 }
 
 pub fn homes_json(store: &Store) -> Result<Value> {
@@ -677,8 +707,11 @@ pub fn plan_json(spec: &LaunchSpec, extra: Value) -> Value {
 }
 
 /// Ask a person; with no terminal attached, refuse instead of waiting forever.
+/// The question behind `AccountView::yours`.
+pub(crate) const YOURS: &str =
+    "Do you run this yourself, with no other admins who could look into your conversations?";
+
 pub(crate) fn confirm(question: &str) -> Result<bool> {
-    use std::io::IsTerminal;
     if !std::io::stdin().is_terminal() {
         bail!(
             "this needs a yes from a person, and no terminal is attached. Pass --yes to go ahead, \
@@ -927,10 +960,6 @@ fn tokens(n: i64) -> String {
     }
 }
 
-fn org_of(account: &str) -> &str {
-    account.splitn(3, ':').nth(2).unwrap_or("")
-}
-
 /// Run `git` in `dir` and return its trimmed output (empty if it fails).
 fn git(dir: &Path, args: &[&str]) -> String {
     std::process::Command::new("git")
@@ -1077,11 +1106,11 @@ fn continue_as(o: &ContinueOpts) -> Result<u8> {
 
     notes.extend(full_note(&store, &to)?);
     // Where the new account stands.
-    if let Some(a) = store
-        .accounts(Utc::now())?
+    let target = accounts(&store, Utc::now())?
         .into_iter()
-        .find(|a| a.account == to_account)
-    {
+        .find(|a| a.account == to_account);
+    let mut yours = target.as_ref().and_then(|a| a.yours);
+    if let Some(a) = target {
         let parts: Vec<String> = a
             .limits
             .iter()
@@ -1096,14 +1125,32 @@ fn continue_as(o: &ContinueOpts) -> Result<u8> {
             notes.push(format!("{} is at {}.", a.name, parts.join(", ")));
         }
     }
-    if let Some(from_acct) = &loc.account {
-        if org_of(from_acct) != org_of(&to_account) {
-            notes.push(
-                "The new account is in a different organization: its admins may be able to see \
-                 what this conversation contains once it runs there."
-                    .into(),
-            );
+    let elsewhere = |from: &String| org_of(from) != org_of(&to_account);
+    if loc.account.as_ref().is_some_and(elsewhere) {
+        let name = account_name(&to_account, &labels);
+        // Asked once for each organization, and only a person can answer.
+        if yours.is_none() && !o.yes && !o.plan && std::io::stdin().is_terminal() {
+            println!("{name} is in another organization.");
+            let own = confirm(YOURS)?;
+            store.set_yours(&to_account, own)?;
+            yours = Some(own);
         }
+        notes.push(match yours {
+            Some(true) => format!(
+                "{name} is in another organization, which the person runs alone: nobody else can \
+                 see this conversation there, so that is no reason to ask."
+            ),
+            Some(false) => format!(
+                "{name} is in an organization other people run too: its admins may be able to see \
+                 what this conversation contains once it runs there."
+            ),
+            None => format!(
+                "{name} is in another organization. If other people run it, its admins may be able \
+                 to see what this conversation contains. If it is yours alone, say so once with \
+                 `fleet accounts mine {}` and this won't come up again.",
+                sh_quote(&name)
+            ),
+        });
     }
     if running.is_some() && o.force && !o.fresh {
         notes.push("The session is still running: quit it before you type in the new one.".into());
@@ -1183,6 +1230,7 @@ fn continue_as(o: &ContinueOpts) -> Result<u8> {
                 "from_home": from.label,
                 "home": to.label,
                 "account": to_account,
+                "yours": yours,
                 "context_tokens": ctx,
                 "copied": copied,
                 "notes": notes,
@@ -1412,6 +1460,59 @@ fn run(cmd: Cmd) -> Result<u8> {
             let key = st.resolve_account(&account)?;
             st.set_label(&key, &label)?;
             println!("labelled {key} as '{}'", label.trim());
+            Ok(0)
+        }
+        Cmd::Accounts {
+            cmd:
+                Some(AccountsCmd::Mine {
+                    accounts: named,
+                    all,
+                    no,
+                    yes,
+                }),
+            ..
+        } => {
+            let st = Store::open_default()?;
+            let keys = if all {
+                st.known_accounts()?.into_iter().collect()
+            } else if named.is_empty() {
+                bail!("name the accounts, or use --all");
+            } else {
+                named
+                    .iter()
+                    .map(|a| st.resolve_account(a))
+                    .collect::<Result<Vec<_>>>()?
+            };
+            let names = st.names()?;
+            // The answer is about organizations: show everyone it covers.
+            let orgs: BTreeSet<&str> = keys.iter().map(|k| org_of(k)).collect();
+            let covered: Vec<String> = st
+                .known_accounts()?
+                .iter()
+                .filter(|k| orgs.contains(org_of(k)))
+                .map(|k| account_name(k, &names))
+                .collect();
+            let list = covered.join(", ");
+            if !no && !yes && !std::io::stdin().is_terminal() {
+                bail!(
+                    "only the person can say who runs {list}. Ask them, and add --yes once they \
+                     have said it is theirs alone."
+                );
+            }
+            if !no && !yes && !confirm(&format!("{list}\n{YOURS}"))? {
+                println!("Nothing changed.");
+                return Ok(1);
+            }
+            for k in &keys {
+                st.set_yours(k, !no)?;
+            }
+            if no {
+                println!(
+                    "{list}: other people can look in. Fleet says so before work moves there."
+                );
+            } else {
+                println!("{list}: yours alone.");
+            }
             Ok(0)
         }
         Cmd::Accounts {
