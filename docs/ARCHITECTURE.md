@@ -351,6 +351,25 @@ change. Repeated dismissals offer a rule: "Stop suggesting personal for this pro
 - Off by default. Offered once, after Fleet has first helped with a stopped
   session, when its use is clear.
 
+### Its soul
+
+It is the same cat every day (`pet/soul.js`). It is born once with a name and a
+temperament of its own: bold or shy, playful or calm, lazy or busy, cuddly or
+aloof, curious or steady, so no two are alike. The temperament leans what it
+chooses to do and how its needs rise (a lazy one naps more, a bold one climbs
+and jumps more). It grows with how it is treated: stroked, played with and talked
+to, it comes closer; pulled by the tail, thrown or shaken, it grows warier, and
+its temperament drifts a little the same way. It keeps a few moments for good
+(the first time you stroked it, a hundred talks, a month together), and the last
+few things you said to it. Its mood carries over a restart: back after a night
+it is rested and wants to play; a long time apart cools the bond a little. The
+closer it is, the gladder it is when you come back.
+
+Its brain reads it in words each time you talk to it, before everything else, and
+is told to be that cat and never to make up a memory. It is kept in
+`pet-soul.json` in Fleet's data folder, on this computer only; deleting the file
+starts a new cat.
+
 ### What it looks like
 
 Its own character, not another company's mascot: a kitten-proportioned cat, in

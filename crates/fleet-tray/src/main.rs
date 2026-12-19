@@ -724,7 +724,7 @@ fn main() {
                     "listen" => p.listen(m["on"] == true),
                     "ask" => {
                         let said = json!({
-                            "text": m["text"], "before": m["before"], "around": m["around"],
+                            "text": m["text"], "before": m["before"], "around": m["around"], "soul": m["soul"],
                         });
                         let argv = ["ask".to_string(), "--stdin".into()];
                         spawn(&proxy, BRAIN, move || {
@@ -737,6 +737,11 @@ fn main() {
                     }
                     "release" => p.release(),
                     "settle" => p.settle(),
+                    "soul" => {
+                        if let Err(e) = pet::soul::keep(&settings::data_dir(), &m["v"]) {
+                            eprintln!("pet: its soul was not kept: {e}");
+                        }
+                    }
                     "windows" => p.look_for_windows(),
                     "move" => p.go(n("x"), n("y")),
                     "drop" => {

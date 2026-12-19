@@ -45,7 +45,7 @@ button.more:hover{color:var(--label)}
 <div id="hit" role="button" aria-label="Fleet"></div>
 <span id="count" hidden></span><div id="bubble" hidden><div id="body" role="status"></div><form id="ask" hidden><input maxlength="500" autocomplete="off" spellcheck="false" aria-label="Talk to it" placeholder="Say something…"></form></div>
 <div id="over"></div>
-<script>/*BODY*/</script><script>/*FUR*/</script><script>/*ALIVE*/</script>
+<script>/*BODY*/</script><script>/*FUR*/</script><script>/*SOUL*/</script><script>/*ALIVE*/</script>
 <script>
 const KIND='/*KIND*/',FOLD=15,CALM=matchMedia('(prefers-reduced-motion: reduce)').matches; // seconds until the bubble folds
 const $=s=>document.querySelector(s),clamp=(v,a,b)=>Math.max(a,Math.min(b,v)),now=()=>performance.now()/1000;
@@ -60,7 +60,7 @@ const petEl=$('#pet'),hit=$('#hit'),bubble=$('#bubble'),more=$('#more'),over1=$(
    square stays at (ox, oy). The animal itself lives in `pet/alive.js`. */
 let f=0,ox=0,oy=0,CW=0,CH=0,at=null,left=false,below=false,scr={x:0,y:0,w:0,h:0},win={x:0,y:0},o=null,cap=false,showCrew=true,ready=false;
 const p={x:0,y:0},MID=.47,FEET=.93,TALL=1.6,RISE=.45; // of f: middle, feet, the picture's height, and its middle above the feet. The picture ends .35 below the feet, inside the window
-const it=Alive({canvas:petEl,kind:KIND,trace:s=>send('fault',{m:'TRACE '+s}),cap:()=>cap,talking:()=>open||listening,emote,moved,origin:()=>at?[win.x+at.x,win.y+at.y]:[p.x+f*MID,p.y+f*(FEET-RISE)]});
+const it=Alive({canvas:petEl,kind:KIND,keep,cap:()=>cap,talking:()=>open||listening,emote,moved,origin:()=>at?[win.x+at.x,win.y+at.y]:[p.x+f*MID,p.y+f*(FEET-RISE)]});
 
 let sent='',sentAt=0,far=0;
 /* It moved. Its window stays where it is; the picture goes to it in the same
@@ -151,7 +151,7 @@ input.oninput=later;
 input.onkeydown=e=>{if(e.key==='Escape')show(false)};
 onblur=()=>listen(false);
 form.onsubmit=e=>{e.preventDefault();const text=input.value.trim();if(!text||chat?.say===null)return;
-  if(now()-spoke>600)turns=[];input.value='';note=null;chat={you:text,say:null};send('ask',{text,before:turns.slice(-6),around:it.sense()});if(it.asleep())it.do('hello');card();later()};
+  if(now()-spoke>600)turns=[];input.value='';note=null;chat={you:text,say:null};it.talked(text);send('ask',{text,before:turns.slice(-6),around:it.sense(),soul:it.who()});if(it.asleep())it.do('hello');card();later()};
 // What its body does with the answer: the brain says what it feels like, the body knows how.
 const WORDS={dance:'dance',play:'play',run:'run',climb:'climb',roll:'roll',sleep:'nap',leap:'leap',happy:'joy',look:'look',puzzled:'puzzled',huff:'huff',wash:'wash',stretch:'stretch',chase_tail:'chase'};
 const perform=a=>WORDS[a]&&it.do(WORDS[a]);
@@ -160,7 +160,13 @@ const perform=a=>WORDS[a]&&it.do(WORDS[a]);
 function hot(){const r=[was];if(open)r.push([bubble.offsetLeft,bubble.offsetTop,272,bubble.offsetHeight]);send('hot',{r})}
 
 const ACT={needs_you:'ask',stopped:'stopped',running_low:'look',can_go_on:'joy'};
+/* Its soul is kept by the app: a moment after something worth keeping, every
+   minute, and when the page goes. */
+let keeping=0;
+function keep(){clearTimeout(keeping);keeping=setTimeout(()=>{const s=it.kept();if(s)send('soul',{v:s})},1500)}
+setInterval(keep,60e3);addEventListener('pagehide',()=>{const s=it.kept();if(s)send('soul',{v:s})});
 window.pet={
+  soul(v){it.soul(v)},
   update(v,quiet){
     const old=o;o=v;muster();it.work(v.working);
     const id=v.suggestions[0]?.id??null,fresh=id&&id!==top1;top1=id;

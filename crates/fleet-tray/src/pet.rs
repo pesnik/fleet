@@ -23,10 +23,11 @@ use crate::settings::Settings;
 use crate::{fleet_bin, UserEvent, HTML};
 
 const PAGE: &str = include_str!("pet.html");
-/// The animal: its body, its fur, and what it does. In this order.
-const ANIMAL: [(&str, &str); 3] = [
+/// The animal: its body, its fur, its soul, and what it does. In this order.
+const ANIMAL: [(&str, &str); 4] = [
     ("/*BODY*/", include_str!("pet/body.js")),
     ("/*FUR*/", include_str!("pet/fur.js")),
+    ("/*SOUL*/", include_str!("pet/soul.js")),
     ("/*ALIVE*/", include_str!("pet/alive.js")),
 ];
 /// The square around the character, in character heights: room for its tail and
@@ -48,6 +49,63 @@ fn page(kind: &str) -> String {
     ANIMAL
         .iter()
         .fold(page, |p, (slot, code)| p.replace(slot, code))
+}
+
+/// Its soul (`pet/soul.js`): a small file in Fleet's data folder that only the
+/// pet writes. Whatever is in it, the page gets an object or nothing.
+pub mod soul {
+    use serde_json::Value;
+    use std::path::Path;
+
+    const FILE: &str = "pet-soul.json";
+    /// A soul is a few kilobytes; anything much larger is not one.
+    const MOST: usize = 64 * 1024;
+
+    pub fn load(dir: &Path) -> Value {
+        std::fs::read_to_string(dir.join(FILE))
+            .ok()
+            .filter(|t| t.len() <= MOST)
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .filter(Value::is_object)
+            .unwrap_or(Value::Null)
+    }
+
+    /// Written whole or not at all, so that a crash never leaves half a soul.
+    pub fn keep(dir: &Path, v: &Value) -> Result<(), String> {
+        if !v.is_object() {
+            return Err("not a soul".into());
+        }
+        let text = serde_json::to_string(v).map_err(|e| e.to_string())?;
+        if text.len() > MOST {
+            return Err("too large".into());
+        }
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        let part = dir.join(format!("{FILE}.part"));
+        std::fs::write(&part, text).map_err(|e| e.to_string())?;
+        std::fs::rename(&part, dir.join(FILE)).map_err(|e| e.to_string())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use serde_json::json;
+
+        #[test]
+        fn a_soul_is_kept_and_found_again() {
+            let dir = std::env::temp_dir().join(format!("fleet-soul-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            assert_eq!(load(&dir), Value::Null, "none yet: it is born");
+            let s = json!({"v": 1, "name": "Miso", "bond": 0.3});
+            keep(&dir, &s).unwrap();
+            assert_eq!(load(&dir), s);
+            assert!(keep(&dir, &json!("x".repeat(10))).is_err());
+            assert!(keep(&dir, &json!({"x": "y".repeat(MOST)})).is_err());
+            assert_eq!(load(&dir), s, "a refused soul leaves the old one");
+            std::fs::write(dir.join(FILE), "{half").unwrap();
+            assert_eq!(load(&dir), Value::Null);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
 }
 
 /// Reads `fleet stuck --follow` for as long as it lives.
@@ -256,6 +314,9 @@ impl Pet {
 
     /// Tell the page where everything is. It asks for this once it has loaded.
     pub fn ready(&self) {
+        // Who it is first: the one it was, or none, and it is born.
+        let soul = soul::load(&crate::settings::data_dir());
+        self.js(&format!("pet.soul({soul})"));
         self.js(&format!(
             "pet.place({})",
             json!({
@@ -479,6 +540,10 @@ mod tests {
     #[test]
     fn the_page_has_the_whole_animal() {
         let fur = ANIMAL[1].1;
+        assert_eq!(
+            ANIMAL[2].0, "/*SOUL*/",
+            "the soul comes before what uses it"
+        );
         for kind in crate::settings::PET_KIND {
             assert!(fur.contains(&format!("{kind}:")), "{kind} has no coat");
             assert!(fur.contains(&format!("'{kind}'")), "{kind} isn't offered");
