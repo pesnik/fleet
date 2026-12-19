@@ -225,7 +225,13 @@ pub fn accounts(list: &[AccountView], show_email: bool) -> String {
     o
 }
 
-pub fn homes(list: &[HomeView], show_email: bool, now: DateTime<Utc>) -> String {
+/// `per_provider`: agents whose homes have no one account.
+pub fn homes(
+    list: &[HomeView],
+    per_provider: &[String],
+    show_email: bool,
+    now: DateTime<Utc>,
+) -> String {
     if list.is_empty() {
         return "no homes found\n".into();
     }
@@ -256,6 +262,9 @@ pub fn homes(list: &[HomeView], show_email: bool, now: DateTime<Utc>) -> String 
             }
             Some(_) => {
                 writeln!(o, "  not signed in").ok();
+            }
+            None if per_provider.contains(&h.home.agent) => {
+                writeln!(o, "  signs in per provider").ok();
             }
             None => {
                 writeln!(o, "  no login observed").ok();
@@ -589,6 +598,7 @@ mod tests {
                 id: "x".into(),
                 label: "old".into(),
             }],
+            per_provider_agents: vec![],
             login_unknown: vec![HomeRef {
                 id: "g".into(),
                 label: "grok".into(),

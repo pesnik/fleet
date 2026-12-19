@@ -35,6 +35,7 @@ impl Backend for Live {
                 &store,
                 args.get("since").and_then(Value::as_str).unwrap_or("7d"),
                 args.get("by").and_then(Value::as_str).unwrap_or("account"),
+                args.get("agent").and_then(Value::as_str),
             )?,
             other => anyhow::bail!("unknown tool {other}"),
         };
@@ -92,7 +93,8 @@ fn tools() -> Value {
             "description": "Token usage summed per group, with how each request was attributed.",
             "inputSchema": {"type": "object", "properties": {
                 "since": {"type": "string", "description": "Window such as 90m, 12h, 7d, 2w (default 7d)"},
-                "by": {"type": "string", "enum": ["account", "home", "project", "model", "day", "session", "provider"]}}},
+                "by": {"type": "string", "enum": ["account", "home", "project", "model", "day", "session", "provider", "agent"]},
+                "agent": {"type": "string", "description": "Only this agent's usage: claude, grok or opencode"}}},
             "annotations": {"readOnlyHint": true}
         }
     ])

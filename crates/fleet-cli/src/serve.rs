@@ -170,7 +170,7 @@ pub fn router(st: Arc<AppState>) -> Router {
                 |State(s): State<Arc<AppState>>, Query(q): Query<HashMap<String, String>>| async move {
                     let since = q.get("since").map_or("7d", String::as_str);
                     let by = q.get("by").map_or("account", String::as_str);
-                    api(crate::usage_json(&s.store.lock().unwrap(), since, by))
+                    api(crate::usage_json(&s.store.lock().unwrap(), since, by, q.get("agent").map(String::as_str)))
                 },
             ),
         )

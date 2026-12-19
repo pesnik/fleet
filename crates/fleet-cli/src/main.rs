@@ -15,7 +15,7 @@ use fleet_core::store::{
     Store,
 };
 use fleet_core::sync::{sync, SyncReport};
-use fleet_core::{Host, LaunchSpec, LimitMode, Registry};
+use fleet_core::{Host, LaunchSpec, LimitMode, LoginModel, Registry};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::io::Write;
@@ -154,9 +154,12 @@ enum Cmd {
     Usage {
         #[arg(long, default_value = "7d")]
         since: String,
-        /// account | home | project | model | day | session | provider
+        /// account | home | project | model | day | session | provider | agent
         #[arg(long, default_value = "account")]
         by: String,
+        /// Only this agent's usage: claude, grok, opencode.
+        #[arg(long)]
+        agent: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -263,7 +266,7 @@ enum HomesCmd {
     /// Follow a directory the user names.
     Add {
         path: PathBuf,
-        /// Which agent keeps its state there: claude, grok.
+        /// Which agent keeps its state there: claude, grok, opencode.
         #[arg(long, default_value = "claude")]
         agent: String,
     },
@@ -297,6 +300,9 @@ pub fn registry(store: &Store, extra: Option<(&str, &Path)>) -> Registry {
     ))));
     r.register(Arc::new(fleet_grok::GrokBuild::with_extra_dirs(added(
         fleet_grok::ID,
+    ))));
+    r.register(Arc::new(fleet_opencode::OpenCode::with_extra_dirs(added(
+        fleet_opencode::ID,
     ))));
     r
 }
@@ -337,6 +343,9 @@ pub struct StatusData {
     /// doesn't know the account yet), as opposed to signed out.
     #[serde(default)]
     pub login_unknown: Vec<HomeRef>,
+    /// Agents that sign in per model provider: their homes have no one account.
+    #[serde(default)]
+    pub per_provider_agents: Vec<String>,
     /// Homes found but not followed.
     pub proposed_homes: usize,
     /// Homes where running sessions use a different account than the home's
@@ -387,10 +396,20 @@ fn mixed_homes(store: &Store, homes: &[HomeView]) -> Result<Vec<MixedHome>> {
     Ok(out)
 }
 
+fn per_provider_agents(store: &Store) -> Vec<String> {
+    registry(store, None)
+        .adapters()
+        .iter()
+        .filter(|a| a.login_model() == LoginModel::PerProvider)
+        .map(|a| a.manifest().id.to_string())
+        .collect()
+}
+
 pub fn status_data(store: &Store) -> Result<StatusData> {
     let homes = store.homes()?;
     let signed_out = |h: &&HomeView| matches!(&h.current, Some(c) if c.account.is_none());
-    let unknown = |h: &&HomeView| h.current.is_none();
+    let per_provider = per_provider_agents(store);
+    let unknown = |h: &&HomeView| h.current.is_none() && !per_provider.contains(&h.home.agent);
     let followed = |h: &&HomeView| h.home.status == HomeStatus::Followed;
     let r = |h: &HomeView| HomeRef {
         id: h.home.id.clone(),
@@ -415,6 +434,7 @@ pub fn status_data(store: &Store) -> Result<StatusData> {
             .iter()
             .filter(|h| h.home.status == HomeStatus::Proposed)
             .count(),
+        per_provider_agents: per_provider,
     })
 }
 
@@ -469,10 +489,17 @@ pub fn homes_json(store: &Store) -> Result<Value> {
     Ok(serde_json::to_value(store.homes()?)?)
 }
 
-pub fn usage_json(store: &Store, since: &str, by: &str) -> Result<Value> {
+pub fn usage_json(store: &Store, since: &str, by: &str, agent: Option<&str>) -> Result<Value> {
     let since = Utc::now() - parse_since(since)?;
     let by: GroupBy = by.parse()?;
-    Ok(serde_json::to_value(store.usage(Some(since), by)?)?)
+    let agent = agent
+        .map(|a| Ok::<_, anyhow::Error>(agent_named(&registry(store, None), a)?.manifest().id))
+        .transpose()?;
+    Ok(serde_json::to_value(store.usage_of(
+        Some(since),
+        by,
+        agent,
+    )?)?)
 }
 
 pub fn sessions_json(store: &Store, all: bool, waiting: bool) -> Result<Value> {
@@ -684,7 +711,15 @@ fn agent_named(reg: &Registry, name: &str) -> Result<Arc<dyn fleet_core::AgentAd
 
 fn account_add(label: &str, agent: &str, home: Option<PathBuf>) -> Result<u8> {
     let store = Store::open_default()?;
-    let agent = agent_named(&registry(&store, None), agent)?.manifest().id;
+    let found = agent_named(&registry(&store, None), agent)?;
+    let agent = found.manifest().id;
+    if found.login_model() == LoginModel::PerProvider {
+        bail!(
+            "{} keeps every account in one home, one or more per provider, so it needs no new home. \
+             Connect one with: fleet homes login {agent}",
+            found.manifest().name
+        );
+    }
     if label.trim().is_empty() {
         bail!("give the account a label, e.g. `fleet account add work`");
     }
@@ -1213,6 +1248,13 @@ fn home_login(store: &Store, home: &str) -> Result<u8> {
     if code != 0 {
         eprintln!("fleet: the login exited with status {code}");
     }
+    if adapter.login_model() == LoginModel::PerProvider {
+        println!(
+            "{} keeps its accounts per provider; Fleet doesn't read them.",
+            adapter.manifest().name
+        );
+        return Ok(exit_code(code));
+    }
     run_sync(store, LimitMode::Cached, false)?;
     let read = fleet_core::sync::read_login(&reg, &Host::new(), store, &h.to_home())?;
     read.errors.iter().for_each(|e| eprintln!("fleet: {e}"));
@@ -1342,7 +1384,10 @@ fn run(cmd: Cmd) -> Result<u8> {
             if json {
                 print_json(&serde_json::to_value(&homes)?);
             } else {
-                print!("{}", render::homes(&homes, show_email, Utc::now()));
+                print!(
+                    "{}",
+                    render::homes(&homes, &per_provider_agents(&st), show_email, Utc::now())
+                );
             }
             Ok(0)
         }
@@ -1432,10 +1477,15 @@ fn run(cmd: Cmd) -> Result<u8> {
             }
             Ok(0)
         }
-        Cmd::Usage { since, by, json } => {
+        Cmd::Usage {
+            since,
+            by,
+            agent,
+            json,
+        } => {
             let st = Store::open_default()?;
             run_sync(&st, LimitMode::Cached, true)?;
-            let v = usage_json(&st, &since, &by)?;
+            let v = usage_json(&st, &since, &by, agent.as_deref())?;
             if json {
                 print_json(&v);
             } else {

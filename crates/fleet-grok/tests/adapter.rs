@@ -116,7 +116,7 @@ fn file_reads_never_run_grok_and_credentials_stay_closed() {
     let g = t.adapter();
     let h = g.discover(&t.host()).unwrap().remove(0);
     // Cached reads: nothing to say, and no command run.
-    assert!(!g.login_on_disk());
+    assert_eq!(g.login_model(), fleet_core::LoginModel::AskCli);
     assert!(g.login(&t.host(), &h, LimitMode::Cached).unwrap().is_none());
     assert!(g
         .limits(&t.host(), &h, LimitMode::Cached)

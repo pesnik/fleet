@@ -184,7 +184,7 @@ footer{display:flex;align-items:center;gap:var(--s2);padding:6px 10px 8px 16px;f
   <footer><span id="foot"></span><span class="sp"></span><button class="ghost small" id="quit">Quit Fleet</button></footer>
 </div>
 <script>
-const S={tab:'accounts',pick:null,hist:{},confirm:null,status:null,sessions:null,recent:null,sview:'running',homes:null,usage:{},range:'7d',busy:{},err:{},edit:null,add:null,agent:null};
+const S={tab:'accounts',pick:null,hist:{},confirm:null,status:null,sessions:null,recent:null,sview:'running',homes:null,usage:{},range:'7d',busy:{},err:{},edit:null,add:null,agent:null,prov:{}};
 let seq=0;const pend={};
 function call(cmd,args={}){return new Promise(res=>{const id=++seq;pend[id]=res;window.ipc.postMessage(JSON.stringify({id,cmd,args}))})}
 window.fleet={recv(id,r){const f=pend[id];delete pend[id];f&&f(r)},
@@ -236,7 +236,9 @@ const aname=a=>a.label||a.name;
 const agentName=id=>S.status?.agents?.[id]||id||'agent';
 const agentsInUse=()=>new Set((S.homes||[]).filter(h=>h.status==='followed').map(h=>h.agent));
 const agentChip=id=>id&&agentsInUse().size>1?`<span class="chip">${esc(agentName(id))}</span>`:'';
-// The filter above Accounts, Sessions and Homes; no choice means all agents.
+// Agents that sign in per model provider (no account per folder).
+const perProvider=id=>(S.status?.per_provider_agents||[]).includes(id);
+// The filter above every tab; no choice means all agents.
 const shows=id=>!S.agent||!agentsInUse().has(S.agent)||id===S.agent;
 function agentFilter(){
   const ids=[...agentsInUse()].sort();if(ids.length<2)return '';
@@ -258,13 +260,24 @@ async function load(kind,force){
   else if(kind==='settings')r=await call('settings');
   else if(kind==='setupplan')r=await call('setupplan');
   else if(kind==='usage'){
-    const [a,d,m]=await Promise.all([call('usage',{since:S.range,by:'account'}),call('usage',{since:S.range,by:'day'}),call('usage',{since:S.range,by:'model'})]);
-    r=a.ok&&d.ok&&m.ok?{ok:true,data:{account:a.data,day:d.data,model:m.data}}:(a.ok?(d.ok?m:d):a);
+    const of=S.agent||undefined,key=usageKey(),by=['account','day','model','agent',...(of?['provider']:[])];
+    const rs=await Promise.all(by.map(b=>call('usage',{since:S.range,by:b,agent:of})));
+    const bad=rs.find(x=>!x.ok);
+    r=bad||{ok:true,key,data:Object.fromEntries(by.map((b,i)=>[b,rs[i].data]))};
   }
   S.busy[kind]=false;
-  if(r.ok){S.err[kind]=null;if(kind==='probe'||kind==='status'){S.status=r.data;S.statusAt=Date.now();if(kind==='probe')load('pick')}else if(kind==='usage')S.usage[S.range]=r.data;else S[kind]=r.data;if(kind==='settings')applyPrefs()}
+  if(r.ok){S.err[kind]=null;if(kind==='probe'||kind==='status'){S.status=r.data;S.statusAt=Date.now();if(kind==='probe')load('pick')}else if(kind==='usage')S.usage[r.key]=r.data;else S[kind]=r.data;if(kind==='settings')applyPrefs();if((kind==='homes'||kind==='status')&&S.homes&&S.status)loadProviders()}
   else S.err[kind]=r.error||'failed';
   render();
+}
+const usageKey=()=>S.range+'|'+(S.agent||'');
+// Which providers an agent without accounts of its own has used this week.
+async function loadProviders(){
+  for(const g of S.status?.per_provider_agents||[]){
+    if(!agentsInUse().has(g))continue;
+    const r=await call('usage',{since:'7d',by:'provider',agent:g});
+    if(r.ok){S.prov[g]=r.data;render()}
+  }
 }
 function loadAll(){load('status');load('pick');load('sessions');load('homes');if(S.tab==='sessions'&&S.sview==='recent')load('recent');if(S.tab==='usage')load('usage')}
 
@@ -301,16 +314,35 @@ function accountCard(a){
   return h+`</div>`;
 }
 
+function providerCard(g){
+  const home=(S.homes||[]).find(x=>x.agent===g&&x.status==='followed');if(!home)return '';
+  const rows=S.prov[g];
+  let h=`<div class="card"><div class="row"><div class="name">${esc(agentName(g))}</div><span style="flex:1"></span><button data-act="login" data-h="${esc(home.id)}" title="Runs ${esc(agentName(g))}'s own provider sign-in">Connect…</button><button data-act="openhome" data-h="${esc(home.id)}">Open</button></div>`+
+    `<div class="where">Signs in per provider. It reports no plan limits.</div>`;
+  if(!rows)h+=`<span class="spin"></span>`;
+  else if(!rows.length)h+=`<div class="small mut">No use in the last 7 days.</div>`;
+  else{h+=`<div class="small mut" style="margin:4px 0 2px">Providers used in the last 7 days</div>`;
+    const mx=Math.max(...rows.map(r=>r.requests));
+    for(const r of [...rows].sort((a,b)=>b.requests-a.requests).slice(0,6))h+=`<div class="lim"><div class="k" title="${esc(r.key)}" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(r.key)}</div><div class="bar"><i style="width:${r.requests/mx*100}%;background:var(--accent)"></i></div><div class="p">${num(r.requests)}</div><div class="r">${num(r.output_tokens)} tokens out</div></div>`}
+  return h+`</div>`;
+}
 function addAccount(){
   const f=S.add;
   if(!f)return `<div class="row" style="justify-content:center;margin:2px 0 8px"><button data-act="addopen">Add account…</button></div>`;
   const ids=Object.entries(S.status?.agents||{});
   return `<div class="card"><div class="row"><div class="name">Add account</div><span style="flex:1"></span>${ids.length>1?`<div class="seg">${ids.map(([id,n])=>`<button data-addagent="${esc(id)}" class="${f.agent===id?'on':''}">${esc(n)}</button>`).join('')}</div>`:''}</div>`+
+    (perProvider(f.agent)?`<div class="small mut" style="margin:8px 0">${esc(agentName(f.agent))} keeps all its accounts in one folder, one or more per provider. Its own picker opens in Terminal. Fleet never sees your keys.</div><div class="row"><span style="flex:1"></span><button data-act="addcancel">Cancel</button><button class="pri" data-act="addgo">Connect…</button></div></div>`:
     `<div class="row" style="margin-top:8px"><input class="edit" id="addname" value="${esc(f.label)}" placeholder="name it, e.g. work" style="flex:1"><button data-act="addcancel">Cancel</button><button class="pri" data-act="addgo">Sign in…</button></div>`+
-    `<div class="small mut" style="margin-top:6px">Opens ${esc(agentName(f.agent))}’s own login in Terminal, in a new folder. Fleet never sees your password.</div></div>`;
+    `<div class="small mut" style="margin-top:6px">Opens ${esc(agentName(f.agent))}’s own login in Terminal, in a new folder. Fleet never sees your password.</div></div>`);
 }
 async function addGo(){
-  const f=S.add;if(!f?.label.trim())return;
+  const f=S.add;if(!f)return;
+  if(perProvider(f.agent)){
+    const home=(S.homes||[]).find(x=>x.agent===f.agent&&x.status==='followed');
+    const r=home?await call('login',{home:home.id}):{ok:false,error:`Follow ${agentName(f.agent)}'s folder first (Homes)`};
+    if(r.ok)S.add=null;else S.err.probe=r.error;render();return;
+  }
+  if(!f.label.trim())return;
   const r=await call('addaccount',{label:f.label.trim(),agent:f.agent});
   if(r.ok)S.add=null;else S.err.probe=r.error;render();
 }
@@ -334,10 +366,11 @@ function vAccounts(){
   const all=(st.accounts||[]).filter(a=>shows(a.agent)).sort((a,b)=>(b.homes_now.length>0)-(a.homes_now.length>0)||peak(b)-peak(a));
   const live=all.filter(a=>a.homes_now.length||a.limits.some(fresh));
   const past=all.filter(a=>!live.includes(a));
-  if(!all.length)h+=`<div class="empty">No signed-in accounts yet.</div>`;
-  const agents=[...new Set(live.map(a=>a.agent))].sort((a,b)=>String(a).localeCompare(String(b)));
+  if(!all.length&&![...agentsInUse()].some(g=>perProvider(g)&&shows(g)))h+=`<div class="empty">No signed-in accounts yet.</div>`;
+  const agents=[...new Set([...live.map(a=>a.agent),...[...agentsInUse()].filter(g=>perProvider(g)&&shows(g))])].sort((a,b)=>String(a).localeCompare(String(b)));
   for(const g of agents){
     if(agents.length>1)h+=`<h3>${esc(agentName(g))}</h3>`;
+    if(perProvider(g))h+=providerCard(g);
     for(const a of live.filter(a=>a.agent===g))h+=accountCard(a);
   }
   h+=addAccount();
@@ -399,14 +432,14 @@ function vSessions(){
     const home=(s.home_id||'').split('/').pop();
     const acct=accountName(s.account)||s.account_name||'unknown account';
     const cont=contSelect(s.session_id,s.home_id,s.status==='limited');
-    h+=`<div class="sess"><div class="dot ${s.status==='limited'?'limited':s.status==='waiting'?'waiting':(s.status==='busy'||s.status==='working')?'busy':'idle'}"></div><div style="flex:1;min-width:0"><div class="row"><div class="name" style="font-size:12.5px">${esc(s.name||proj)}</div><span style="flex:1"></span><span class="small mut" style="white-space:nowrap">${s.status==='limited'?'hit '+esc((s.limit_kind||'usage').replace('seven_day','weekly').replace('five_hour','5-hour'))+' limit · resets in '+dur((Date.parse(s.limit_resets_at)-Date.now())/1000):esc(s.status||'')+(s.status_updated_at?' · '+ago(s.status_updated_at):'')}</span></div><div class="small mut" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${agentText(s.agent)}${esc(proj)} · ${esc(acct)} · ${esc(home)}</div>${cont}</div></div>`;
+    h+=`<div class="sess"><div class="dot ${s.status==='limited'?'limited':s.status==='waiting'?'waiting':(s.status==='busy'||s.status==='working')?'busy':'idle'}"></div><div style="flex:1;min-width:0"><div class="row"><div class="name" style="font-size:12.5px">${esc(s.name||proj)}</div><span style="flex:1"></span><span class="small mut" style="white-space:nowrap">${s.status==='limited'?'hit '+esc((s.limit_kind||'usage').replace('seven_day','weekly').replace('five_hour','5-hour'))+' limit'+(s.limit_resets_at?' · resets in '+dur((Date.parse(s.limit_resets_at)-Date.now())/1000):''):esc(s.status||'')+(s.status_updated_at?' · '+ago(s.status_updated_at):'')}</span></div><div class="small mut" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${agentText(s.agent)}${esc(proj)} · ${esc(acct)} · ${esc(home)}</div>${cont}</div></div>`;
   }
   return h+`</div>`;
 }
 
 function vUsage(){
-  const seg=`<div class="row"><div class="seg">${['1d','7d','30d','90d'].map(r=>`<button data-range="${r}" class="${S.range===r?'on':''}">${r}</button>`).join('')}</div><span style="flex:1"></span>${S.busy.usage?'<span class="spin"></span>':''}</div>`;
-  const u=S.usage[S.range];
+  const seg=agentFilter()+`<div class="row"><div class="seg">${['1d','7d','30d','90d'].map(r=>`<button data-range="${r}" class="${S.range===r?'on':''}">${r}</button>`).join('')}</div><span style="flex:1"></span>${S.busy.usage?'<span class="spin"></span>':''}</div>`;
+  const u=S.usage[usageKey()];
   if(!u)return seg+(S.err.usage?`<div class="err">${esc(S.err.usage)}</div>`:`<div class="empty"><span class="spin"></span></div>`);
   const sum=k=>u.account.reduce((t,r)=>t+(r[k]||0),0);
   const req=sum('requests'),unk=sum('unknown'),out=sum('output_tokens'),cache=sum('cache_read_tokens');
@@ -419,19 +452,24 @@ function vUsage(){
       `<text x="0" y="${H+11}">${days[0].key.slice(5)}</text><text x="${W}" y="${H+11}" text-anchor="end">${days[days.length-1].key.slice(5)}</text></svg></div>`;
   }
   const bars=(rows,label)=>{const mx=Math.max(1,...rows.map(r=>r.requests));return rows.map(r=>`<div class="hb"><div><div class="t"><span>${esc(label(r))}</span><span>${num(r.output_tokens)} out</span></div><div class="bar"><i style="width:${r.requests/mx*100}%;background:var(--accent)"></i></div></div><div class="small mut" style="text-align:right">${num(r.requests)}</div></div>`).join('')};
-  const accs=[...u.account].sort((a,b)=>b.requests-a.requests);
-  h+=`<h3>By account</h3><div class="card">${accs.length?bars(accs,r=>r.account?(accountName(r.account)||r.key):'unknown account'):'<div class="mut small">No usage in this range.</div>'}</div>`;
+  // Agents that sign in per provider have no accounts: show them as themselves.
+  const apart=(u.agent||[]).filter(r=>perProvider(r.key)),sumOf=k=>apart.reduce((t,r)=>t+r[k],0);
+  const accs=[...u.account.map(r=>r.account?r:{...r,requests:r.requests-sumOf('requests'),output_tokens:r.output_tokens-sumOf('output_tokens')}).filter(r=>r.requests>0),...apart.map(r=>({...r,agent:r.key}))].sort((a,b)=>b.requests-a.requests);
+  const byProvider=u.provider&&perProvider(S.agent);
+  if(byProvider)h+=`<h3>By provider</h3><div class="card">${u.provider.length?bars([...u.provider].sort((a,b)=>b.requests-a.requests),r=>r.key):'<div class="mut small">No usage in this range.</div>'}</div>`;
+  else h+=`<h3>By account</h3><div class="card">${accs.length?bars(accs,r=>r.agent?agentName(r.agent)+' (all providers)':r.account?(accountName(r.account)||r.key):'unknown account'):'<div class="mut small">No usage in this range.</div>'}</div>`;
   const ms=[...u.model].sort((a,b)=>b.requests-a.requests).slice(0,6);
   if(ms.length)h+=`<h3>By model</h3><div class="card">${bars(ms,r=>r.key)}</div>`;
-  if(req)h+=`<div class="small mut" style="padding:0 4px">${Math.round((req-unk)/req*100)}% of requests credited to an account${unk?`; ${num(unk)} unknown (no owner recorded)`:''}.</div>`;
+  const own=req-sumOf('requests'),lost=unk-sumOf('requests');
+  if(own>0&&!byProvider)h+=`<div class="small mut" style="padding:0 4px">${Math.round((own-lost)/own*100)}% of ${apart.length?'the other ':''}requests credited to an account${lost>0?`; ${num(lost)} unknown (no owner recorded)`:''}.</div>`;
   return h;
 }
 
 function homeActions(x,cur){
   const id=esc(x.id),sure=S.confirm===x.id;
   let h=`<div class="row" style="margin-top:7px;gap:4px;flex-wrap:wrap">`+
-    `<button class="ghost small" data-act="login" data-h="${id}" title="Runs ${esc(agentName(x.agent))}'s own login in this folder">${cur?'Switch account':'Sign in'}</button>`+
-    `<button class="ghost small" data-act="history" data-h="${id}">${S.hist[x.id]?'Hide history':'History'}</button>`+
+    `<button class="ghost small" data-act="login" data-h="${id}" title="Runs ${esc(agentName(x.agent))}'s own login in this folder">${perProvider(x.agent)?'Connect a provider':cur?'Switch account':'Sign in'}</button>`+
+    (perProvider(x.agent)?'':`<button class="ghost small" data-act="history" data-h="${id}">${S.hist[x.id]?'Hide history':'History'}</button>`)+
     `<button class="ghost small" data-act="reveal" data-h="${id}">Show in Finder</button>`+
     `<span style="flex:1"></span>`+
     (sure?`<span class="small mut">Stop reading this folder?</span><button class="ghost small" data-act="nocancel">Cancel</button><button class="small" style="color:var(--bad)" data-act="unfollow" data-h="${id}">Unfollow</button>`
@@ -464,7 +502,7 @@ function vHomes(){
       (x.status==='ignored'?`<button class="ghost" data-act="adopt" data-h="${esc(x.id)}">Follow</button>`:'')+
       (x.status==='followed'?`<button data-act="openhome" data-h="${esc(x.id)}" title="Start ${esc(agentName(x.agent))} in this folder">Open</button>`:'')+
       `</div><div class="small mut" style="margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(x.path)}">${esc(x.path)}</div>`+
-      `<div class="small" style="margin-top:3px">${cur?'Signed in as <b>'+esc(cur)+'</b>':`<span class="mut">${x.status!=='followed'?'Follow it to see its account':x.current?'Not signed in':'Account not read yet (↻)'}</span>`}`+
+      `<div class="small" style="margin-top:3px">${cur?'Signed in as <b>'+esc(cur)+'</b>':`<span class="mut">${x.status!=='followed'?'Follow it to see its account':perProvider(x.agent)?'Signs in per provider':x.current?'Not signed in':'Account not read yet (↻)'}</span>`}`+
       (x.accounts_seen?.length>1?` <span class="mut">· ${x.accounts_seen.length} accounts over time</span>`:'')+`</div>`+
       (x.status==='followed'?homeActions(x,cur):'')+`</div>`;
   }
@@ -519,14 +557,14 @@ document.addEventListener('click',async e=>{
   const b=e.target.closest('button');if(!b)return;
   // A mouse click shouldn't leave a keyboard focus ring behind.
   if(e.detail>0)b.blur();
-  if(b.dataset.tab){S.tab=b.dataset.tab;if(S.tab==='usage'&&!S.usage[S.range])load('usage');render();$('#main').scrollTop=0;return}
+  if(b.dataset.tab){S.tab=b.dataset.tab;if(S.tab==='usage'&&!S.usage[usageKey()])load('usage');render();$('#main').scrollTop=0;return}
   if(b.dataset.sview){S.sview=b.dataset.sview;if(S.sview==='recent')load('recent');render();return}
   if(b.dataset.range){S.range=b.dataset.range;render();load('usage');return}
   if(b.id==='refresh'){loadAll();if(!S.busy.probe)load('probe');return}
   if(b.id==='quit'){call('quit');return}
   if(b.id==='gear'){S.tab==='settings'?closeSettings():openSettings();return}
   if(b.dataset.setv){const [k,v]=b.dataset.setv.split(':');setPref(k,v);return}
-  if(b.dataset.agent!=null){S.agent=b.dataset.agent||null;render();$('#main').scrollTop=0;return}
+  if(b.dataset.agent!=null){S.agent=b.dataset.agent||null;if(S.tab==='usage')load('usage');render();$('#main').scrollTop=0;return}
   if(b.dataset.addagent){S.add.agent=b.dataset.addagent;render();return}
   const act=b.dataset.act;
   if(act==='addopen'){S.add={agent:S.agent||Object.keys(S.status?.agents||{})[0]||'claude-code',label:''};render();return}

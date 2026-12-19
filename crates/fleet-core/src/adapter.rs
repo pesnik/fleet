@@ -17,6 +17,9 @@ pub struct AdapterManifest {
     pub writes: Vec<String>,
     /// Program names the adapter may execute, e.g. "claude".
     pub runs: Vec<String>,
+    /// Tables it may read in SQLite files among `reads` (see `Host::query`).
+    /// Any other table is refused: some agents keep credentials in the same file.
+    pub db_tables: Vec<&'static str>,
     /// Vendor terms this adapter was checked against.
     pub vendor_terms: Vec<&'static str>,
     /// Minimum seconds between active probes of one account.
@@ -29,6 +32,21 @@ pub enum LimitMode {
     Cached,
     /// May run the agent's official CLI to refresh (respecting the manifest).
     Probe,
+}
+
+/// How an agent keeps track of who is signed in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoginModel {
+    /// One account per home, named in a file: `login` with `Cached` returning
+    /// `None` means signed out.
+    OnDisk,
+    /// One account per home that only the agent's CLI can name: `Cached`
+    /// returning `None` means "can't tell", and the kernel asks with `Probe`
+    /// now and then.
+    AskCli,
+    /// Several accounts at once, one or more per model provider. There is no
+    /// "account of this home"; usage is told apart by provider.
+    PerProvider,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -79,11 +97,8 @@ pub trait AgentAdapter: Send + Sync {
         mode: LimitMode,
     ) -> anyhow::Result<Option<LoginObservation>>;
 
-    /// Whether the agent's files say who is signed in. If not, `login` with
-    /// `Cached` returning `None` means "can't tell" rather than "signed out",
-    /// and the kernel asks with `Probe` now and then.
-    fn login_on_disk(&self) -> bool {
-        true
+    fn login_model(&self) -> LoginModel {
+        LoginModel::OnDisk
     }
 
     fn limits(&self, host: &Host, home: &Home, mode: LimitMode)

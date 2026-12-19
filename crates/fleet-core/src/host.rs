@@ -75,19 +75,36 @@ impl Host {
         Ok(())
     }
 
+    /// For reading a file's bytes. Databases are excluded: they can hold
+    /// credentials, so they are only read by table, through [`Host::query`].
+    fn check_read_whole(&self, m: &AdapterManifest, path: &Path) -> Result<()> {
+        self.check_read(m, path)?;
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        if [".db", ".db-wal", ".sqlite", ".sqlite-wal"]
+            .iter()
+            .any(|e| name.ends_with(e))
+        {
+            bail!(
+                "refused: {} is a database; query its tables",
+                path.display()
+            );
+        }
+        Ok(())
+    }
+
     pub fn exists(&self, m: &AdapterManifest, path: &Path) -> bool {
         self.check_read(m, path).is_ok() && path.exists()
     }
 
     pub fn read_to_string(&self, m: &AdapterManifest, path: &Path) -> Result<String> {
-        self.check_read(m, path)?;
+        self.check_read_whole(m, path)?;
         std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))
     }
 
     /// Read bytes from `offset` to EOF (for tailing append-only logs).
     pub fn read_from(&self, m: &AdapterManifest, path: &Path, offset: u64) -> Result<Vec<u8>> {
         use std::io::{Seek, SeekFrom};
-        self.check_read(m, path)?;
+        self.check_read_whole(m, path)?;
         let mut f = std::fs::File::open(path)?;
         f.seek(SeekFrom::Start(offset))?;
         let mut buf = Vec::new();
@@ -103,7 +120,7 @@ impl Host {
         offset: u64,
     ) -> Result<std::io::BufReader<std::fs::File>> {
         use std::io::{Seek, SeekFrom};
-        self.check_read(m, path)?;
+        self.check_read_whole(m, path)?;
         let mut f = std::fs::File::open(path)?;
         f.seek(SeekFrom::Start(offset))?;
         Ok(std::io::BufReader::with_capacity(1 << 20, f))
@@ -196,6 +213,64 @@ impl Host {
             stdout: t_out.join().unwrap_or_default(),
             stderr: t_err.join().unwrap_or_default(),
         })
+    }
+
+    /// Run one SELECT on an SQLite file the adapter may read, opened read-only.
+    /// SQLite itself refuses every table not in the manifest's `db_tables`
+    /// (checked while compiling the statement, so joins, subqueries and views
+    /// count too) and every statement that isn't a read. `None` when a listed
+    /// table or column isn't there, as in another version of the agent.
+    pub fn query(
+        &self,
+        m: &AdapterManifest,
+        path: &Path,
+        sql: &str,
+        params: &[i64],
+    ) -> Result<Option<Vec<Vec<serde_json::Value>>>> {
+        use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+        use rusqlite::{types::ValueRef, Connection, OpenFlags};
+        self.check_read(m, path)?;
+        let conn = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .with_context(|| format!("opening {}", path.display()))?;
+        conn.busy_timeout(Duration::from_secs(5))?;
+        let tables = m.db_tables.clone();
+        conn.authorizer(Some(move |c: AuthContext<'_>| match c.action {
+            AuthAction::Select | AuthAction::Recursive => Authorization::Allow,
+            AuthAction::Function { function_name } if function_name != "load_extension" => {
+                Authorization::Allow
+            }
+            AuthAction::Read { table_name, .. } if tables.contains(&table_name) => {
+                Authorization::Allow
+            }
+            _ => Authorization::Deny,
+        }));
+        let mut stmt = match conn.prepare(sql) {
+            Ok(s) => s,
+            Err(e) => {
+                let t = e.to_string();
+                if t.contains("no such table") || t.contains("no such column") {
+                    return Ok(None);
+                }
+                return Err(e).with_context(|| format!("reading {}", path.display()));
+            }
+        };
+        let n = stmt.column_count();
+        let rows = stmt.query_map(rusqlite::params_from_iter(params), |r| {
+            (0..n)
+                .map(|i| {
+                    Ok(match r.get_ref(i)? {
+                        ValueRef::Null | ValueRef::Blob(_) => serde_json::Value::Null,
+                        ValueRef::Integer(v) => v.into(),
+                        ValueRef::Real(v) => v.into(),
+                        ValueRef::Text(t) => String::from_utf8_lossy(t).into(),
+                    })
+                })
+                .collect()
+        })?;
+        Ok(Some(rows.collect::<rusqlite::Result<_>>()?))
     }
 
     /// Like [`Host::run`], but the program gets a pseudo-terminal, for agent
@@ -357,7 +432,7 @@ impl Host {
     /// pattern). Creates parent dirs; refuses to overwrite and refuses
     /// credential locations on either side.
     pub fn copy_new(&self, m: &AdapterManifest, from: &Path, to: &Path) -> Result<()> {
-        self.check_read(m, from)?;
+        self.check_read_whole(m, from)?;
         if is_forbidden(to) {
             bail!("refused: {} is a credential location (R1)", to.display());
         }
@@ -431,6 +506,8 @@ pub fn is_forbidden(path: &Path) -> bool {
         || name.ends_with(".key")
         || name == "auth.json"
         || name == "mcp_credentials.json"
+        || name == "mcp-auth.json"
+        || name == "account.json"
         || name == "unified-install-secret"
         || name.starts_with(".env")
         || s.contains("/Library/Keychains")
@@ -448,6 +525,7 @@ mod tests {
             reads: vec!["~/.agent*/**".into(), "~/.agent*".into()],
             writes: vec!["~/.agent-b/**".into()],
             runs: vec!["echo".into()],
+            db_tables: vec![],
             vendor_terms: vec![],
             min_probe_interval_secs: 0,
         }
@@ -561,5 +639,53 @@ mod tests {
             plain_text(b"\x1b]0;title\x07a\x1b[1;2mb\r\n\x1b[?25hc"),
             b"ab\nc"
         );
+    }
+
+    #[test]
+    fn a_query_sees_only_the_tables_in_the_manifest() {
+        let dir = std::env::temp_dir().join(format!("fleet-host-db-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join(".agent")).unwrap();
+        let db = dir.join(".agent/a.db");
+        std::fs::remove_file(&db).ok();
+        let c = rusqlite::Connection::open(&db).unwrap();
+        c.execute_batch(
+            "CREATE TABLE msg(id INTEGER, data TEXT);
+             INSERT INTO msg VALUES (1, '{\"n\":7}'), (2, '{}');
+             CREATE TABLE credential(value TEXT);
+             INSERT INTO credential VALUES ('secret');
+             CREATE VIEW sly AS SELECT value FROM credential;",
+        )
+        .unwrap();
+        drop(c);
+        let h = Host::with_home(&dir);
+        let mut m = manifest();
+        m.db_tables = vec!["msg", "sly", "later"];
+        let q = |sql: &str, p: &[i64]| h.query(&m, &db, sql, p);
+        let rows = q(
+            "SELECT id, json_extract(data,'$.n') FROM msg WHERE id<?1",
+            &[2],
+        );
+        assert_eq!(
+            rows.unwrap().unwrap(),
+            [[serde_json::json!(1), serde_json::json!(7)]]
+        );
+        for refused in [
+            "SELECT value FROM credential",
+            "SELECT count(*) FROM credential",
+            "SELECT id, (SELECT value FROM credential) FROM msg",
+            "SELECT m.id FROM msg m JOIN credential c",
+            "SELECT * FROM sly",
+            "SELECT sql FROM sqlite_master",
+            "DELETE FROM msg",
+            "PRAGMA table_info(msg)",
+            "ATTACH 'x.db' AS x",
+        ] {
+            assert!(q(refused, &[]).is_err(), "{refused}");
+        }
+        assert!(h.read_to_string(&m, &db).is_err() && h.read_from(&m, &db, 0).is_err());
+        assert!(q("SELECT id FROM later", &[]).unwrap().is_none());
+        assert!(q("SELECT nope FROM msg", &[]).unwrap().is_none());
+        assert!(h.query(&m, &dir.join("b.db"), "SELECT 1", &[]).is_err());
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

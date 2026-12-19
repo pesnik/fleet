@@ -21,8 +21,8 @@ use chrono::{DateTime, TimeZone, Utc};
 use fleet_core::model::account_key;
 use fleet_core::{
     ActivityBatch, AdapterManifest, AgentAdapter, Attribution, AuthKind, ContinuePlan, Home, Host,
-    LaunchSpec, LimitKind, LimitMode, LimitWindow, LoginObservation, LoginSource, RequestRecord,
-    Session, SessionStatus, Source, Unit,
+    LaunchSpec, LimitKind, LimitMode, LimitWindow, LoginModel, LoginObservation, LoginSource,
+    RequestRecord, Session, SessionStatus, Source, Unit,
 };
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -110,6 +110,7 @@ impl GrokBuild {
                 reads,
                 writes: vec![],
                 runs: vec![PROGRAM.into()],
+                db_tables: vec![],
                 vendor_terms: vec![
                     "https://x.ai/legal/terms-of-service",
                     "https://x.ai/legal/acceptable-use-policy",
@@ -463,8 +464,8 @@ impl AgentAdapter for GrokBuild {
         parse_whoami(home, &who, plan, Utc::now()).map(Some)
     }
 
-    fn login_on_disk(&self) -> bool {
-        false
+    fn login_model(&self) -> LoginModel {
+        LoginModel::AskCli
     }
 
     fn limits(&self, host: &Host, home: &Home, mode: LimitMode) -> Result<Vec<LimitWindow>> {

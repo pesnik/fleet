@@ -1,0 +1,18 @@
+[package]
+name = "fleet-opencode"
+description = "OpenCode adapter for Fleet"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+fleet-core.workspace = true
+anyhow.workspace = true
+serde_json.workspace = true
+dirs.workspace = true
+chrono.workspace = true
+
+[dev-dependencies]
+rusqlite = { version = "0.32", features = ["bundled"] }

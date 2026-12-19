@@ -279,6 +279,7 @@ pub enum GroupBy {
     Day,
     Session,
     Provider,
+    Agent,
 }
 
 impl std::str::FromStr for GroupBy {
@@ -292,7 +293,10 @@ impl std::str::FromStr for GroupBy {
             "day" => Self::Day,
             "session" => Self::Session,
             "provider" => Self::Provider,
-            _ => bail!("unknown grouping '{s}' (account|home|project|model|day|session|provider)"),
+            "agent" => Self::Agent,
+            _ => bail!(
+                "unknown grouping '{s}' (account|home|project|model|day|session|provider|agent)"
+            ),
         })
     }
 }
@@ -1447,6 +1451,16 @@ impl Store {
     }
 
     pub fn usage(&self, since: Option<DateTime<Utc>>, by: GroupBy) -> Result<Vec<UsageRow>> {
+        self.usage_of(since, by, None)
+    }
+
+    /// Usage of one agent, or of all.
+    pub fn usage_of(
+        &self,
+        since: Option<DateTime<Utc>>,
+        by: GroupBy,
+        agent: Option<&str>,
+    ) -> Result<Vec<UsageRow>> {
         let key = match by {
             GroupBy::Account => "COALESCE(account,'')",
             GroupBy::Home => "home_id",
@@ -1455,11 +1469,13 @@ impl Store {
             GroupBy::Day => "COALESCE(substr(ts,1,10),'(unknown)')",
             GroupBy::Session => "session_id",
             GroupBy::Provider => "COALESCE(provider,'(unknown)')",
+            GroupBy::Agent => "agent",
         };
         let sum = |f: &str| format!("COALESCE(SUM({f}),0)");
         let sql = format!(
             "SELECT {key} AS k, COUNT(*), {}, {}, {}, {}, {}, {}, {}, {}, {}
-             FROM requests WHERE (?1 IS NULL OR ts >= ?1) GROUP BY k",
+             FROM requests WHERE (?1 IS NULL OR ts >= ?1) AND (?2 IS NULL OR agent = ?2)
+             GROUP BY k",
             sum("input_tokens"),
             sum("output_tokens"),
             sum("cache_read_tokens"),
@@ -1477,7 +1493,7 @@ impl Store {
             .map(|h| (h.id, h.label))
             .collect();
         let mut stmt = self.conn.prepare(&sql)?;
-        let rows = stmt.query_map(params![since.map(ts)], |r| {
+        let rows = stmt.query_map(params![since.map(ts), agent], |r| {
             let n = |i: usize| r.get::<_, i64>(i).map(|v| v.max(0) as u64);
             let raw: String = r.get(0)?;
             let mut row = UsageRow {

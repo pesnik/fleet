@@ -5,7 +5,7 @@
 //! limits and requests can be attributed through the timeline (M3). Probing is
 //! per account, through one followed home currently signed in to it.
 
-use crate::adapter::{AgentAdapter, LimitMode, Registry};
+use crate::adapter::{AgentAdapter, LimitMode, LoginModel, Registry};
 use crate::host::Host;
 use crate::model::{AccountKey, Event, Home, LimitWindow, LoginObservation};
 use crate::store::{HomeStatus, Store};
@@ -208,7 +208,7 @@ fn sync_home(
         .and_then(|l| l.account);
     match adapter.login(host, &f.home, LimitMode::Cached) {
         Ok(Some(obs)) => observe(store, f, &obs, now, report),
-        Ok(None) if !adapter.login_on_disk() => {} // only a probe can tell
+        Ok(None) if adapter.login_model() != LoginModel::OnDisk => {} // can't tell from files
         Ok(None) => {
             // No state file. A home that was signed in has been signed out.
             if store
@@ -433,7 +433,7 @@ fn probe(
     // Homes whose login no file records: ask the CLI, at most every 5 minutes
     // (an account already known was asked above, when it was due).
     for f in followed.iter_mut() {
-        if f.login_probed || f.account.is_some() || f.adapter.login_on_disk() {
+        if f.login_probed || f.account.is_some() || f.adapter.login_model() != LoginModel::AskCli {
             continue;
         }
         let key = format!("login_probe:{}", f.home.id);
@@ -492,7 +492,7 @@ pub fn read_login(
         .cloned()
         .with_context(|| format!("no adapter for {}", home.agent))?;
     let mut report = SyncReport::default();
-    if !adapter.login_on_disk() {
+    if adapter.login_model() == LoginModel::AskCli {
         let mut f = Followed {
             adapter,
             home: home.clone(),
@@ -553,6 +553,7 @@ mod tests {
                 reads: vec![],
                 writes: vec![],
                 runs: vec![],
+                db_tables: vec![],
                 vendor_terms: vec![],
                 min_probe_interval_secs: 900,
             },
@@ -599,8 +600,12 @@ mod tests {
                 })
                 .collect())
         }
-        fn login_on_disk(&self) -> bool {
-            !self.only_cli
+        fn login_model(&self) -> LoginModel {
+            if self.only_cli {
+                LoginModel::AskCli
+            } else {
+                LoginModel::OnDisk
+            }
         }
         fn home_at(&self, _: &Host, p: &Path, layout: &str) -> Result<Home> {
             Ok(Home {

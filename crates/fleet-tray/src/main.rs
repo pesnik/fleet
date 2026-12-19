@@ -83,10 +83,19 @@ fn command_for(cmd: &str, args: &Value) -> Result<Vec<String>, String> {
             let by = pick(
                 args,
                 "by",
-                &["account", "day", "model", "home", "project"],
+                &[
+                    "account", "day", "model", "home", "project", "provider", "agent",
+                ],
                 "account",
             );
-            v(&["usage", "--json", "--since", &since, "--by", &by])
+            let mut a = v(&["usage", "--json", "--since", &since, "--by", &by]);
+            if let Some(g) = arg(args, "agent") {
+                if !g.chars().all(|c| c.is_ascii_lowercase() || c == '-') || g.starts_with('-') {
+                    return Err("bad agent".into());
+                }
+                a.extend(["--agent".into(), g]);
+            }
+            a
         }
         "adopt" => vec!["homes".into(), "adopt".into(), need("home")?],
         "ignore" => vec!["homes".into(), "ignore".into(), need("home")?],

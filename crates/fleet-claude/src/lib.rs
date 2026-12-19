@@ -119,6 +119,7 @@ impl ClaudeCode {
                 reads,
                 writes,
                 runs: vec!["claude".into()],
+                db_tables: vec![],
                 vendor_terms: vec![
                     "https://code.claude.com/docs/en/legal-and-compliance",
                     "https://www.anthropic.com/legal/aup",
