@@ -13,8 +13,9 @@ explains them; when the two disagree, the code wins and this page is wrong.
 
 ## Principles
 
-1. **Native first.** Use the platform's material, font, accent colour and
-   controls. Never ship a brand colour where the system has a colour for the job.
+1. **Native first.** Use the platform's material, font and controls. The one
+   brand colour, Fleet violet, is the accent (buttons, switches, the selected
+   tab); people who want their system accent pick it in Settings.
 2. **Content on glass, never glass on glass.** The panel is the only glass
    surface. Everything on it sits on cards: a light veil that keeps text legible
    when the person sets Liquid Glass to Clear.
@@ -30,22 +31,26 @@ explains them; when the two disagree, the code wins and this page is wrong.
 
 | | |
 |---|---|
-| Name | **Fleet** (working name: renaming changes the wordmark, never the mark) |
-| Mark | A dial opened at the bottom, around a dot: [`brand/mark.svg`](brand/mark.svg). The dot is you; the arc is the capacity across your accounts. It grew out of the first logo, a closed ring with a dot. |
-| App icon | The mark in Signal on Ink, on the macOS icon grid: [`brand/icon.svg`](brand/icon.svg) |
-| Ink | `#0A1820` → `#173544`: icon background, dark marketing surfaces |
-| Signal | `#2DD4B4` → `#1FA6D6`, flat `#1FB89F`: the filled arc, links on the website |
+| Name | **Fleet** (working name: a rename changes the word, not the mark) |
+| Mark | An **F whose middle arm is a meter**, half full: [`brand/mark.svg`](brand/mark.svg). The letter is the name; the meter is what Fleet does: how much room each account has. It is drawn with the same capsules as the meters in the app. |
+| App icon | The mark in white on Fleet violet, on the macOS icon grid: [`brand/icon.svg`](brand/icon.svg). It heads the panel and the About section of Settings. |
+| Fleet violet | `#8E7DFF` → `#4F3FE0` (icon); accent `#6B5BFF` light, `#9285FF` dark |
 
-Brand colours are for the icon, the README and a future website. Inside the app,
-the accent is the person's system accent colour.
+Violet sits apart from the status colours (green, orange, red), so the accent
+never reads as a status. It is also clear of the colours of the agents' own
+brands.
 
-### The menu bar icon
+The mark never changes with usage and never takes a status colour; the
+numbers next to it carry the state.
 
-The mark is also the menu bar icon, drawn in code as a template image (`dial()`
-in `crates/fleet-tray/src/main.rs`), so macOS tints it for light, dark and
-tinted menu bars. It is live: the solid part of the dial is the highest usage
-now, the faint part the room left, like the battery icon. The title next to it
-gives the same number.
+### The menu bar
+
+The mark is the menu bar icon, drawn in code as a template image (`mark()` in
+`crates/fleet-tray/src/main.rs`, on the same 24-unit grid as `mark.svg`), so
+macOS tints it for light, dark and tinted menu bars. Next to it is the number
+chosen in Settings: the usage of the signed-in account with the most room (the
+default: what you'd get if you switched now), the highest usage of any
+account, or nothing.
 
 ## Tokens
 
@@ -99,7 +104,7 @@ Elsewhere they fall back to the same values in sRGB.
 | `--fill`, `--fill-2` | control backgrounds, meter tracks |
 | `--surface` | the panel background; clear over a material |
 | `--card`, `--thumb` | cards; the selected segment |
-| `--accent`, `--on-accent` | the person's accent colour; text on it |
+| `--accent`, `--on-accent` | Fleet violet, or the system accent (Settings); text on it |
 | `--ok`, `--warn`, `--bad` | room left: under 80%, 80–99%, at the limit |
 
 ### Materials
@@ -130,6 +135,10 @@ Transparency by itself; the page needs no code for either.
   next", orange notes for things to check.
 - **Buttons.** Plain (fill), prominent (accent, one per view at most) and
   borderless (for secondary actions in a row).
+- **Settings.** Grouped rows as in System Settings: a group is a card, a row
+  is a title, an optional line under it, and one control on the right
+  (a switch, a pop-up, a segmented control or a small button). Every setting
+  takes effect at once; there is no Save.
 - **Icons.** SF Symbols style: 1.6 px strokes on a 16 px grid, round ends. Add
   them to `I` in `ui.html`.
 

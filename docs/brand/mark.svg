@@ -1,8 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="96" height="96">
   <title>Fleet</title>
-  <!-- The Fleet mark: a dial opened at the bottom around a dot. Uses currentColor,
-       so it is black on light backgrounds and white on dark ones. -->
-  <path d="M5.99 18.01A8.5 8.5 0 1 1 18.01 18.01" fill="none" stroke="currentColor" stroke-opacity=".3" stroke-width="2.6" stroke-linecap="round"/>
-  <path d="M5.99 18.01A8.5 8.5 0 0 1 16.55 4.82" fill="none" stroke="#1FB89F" stroke-width="2.6" stroke-linecap="round"/>
-  <circle cx="12" cy="12" r="2.6" fill="currentColor"/>
+  <!-- The Fleet mark: an F whose middle arm is a meter, half full. Uses
+       currentColor, so it is black on light backgrounds and white on dark. -->
+  <g fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M6 19V5h12"/>
+    <path d="M6 12h10" stroke-opacity=".35"/>
+    <path d="M6 12h5"/>
+  </g>
 </svg>

@@ -19,6 +19,8 @@ use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use wry::{WebView, WebViewBuilder};
 
+mod settings;
+
 const REFRESH: Duration = Duration::from_secs(60);
 const WIDTH: f64 = 400.0;
 const HEIGHT: f64 = 600.0;
@@ -74,6 +76,8 @@ fn command_for(cmd: &str, args: &Value) -> Result<Vec<String>, String> {
             pick(args, "policy", &["ok", "ask", "never"], "ok"),
         ],
         "homes" => v(&["homes", "--json"]),
+        // What `fleet setup` would change (the Claude Code plugin per home).
+        "setupplan" => v(&["setup", "--plan"]),
         "usage" => {
             let since = pick(args, "since", &["1d", "7d", "30d", "90d"], "7d");
             let by = pick(
@@ -177,17 +181,7 @@ fn reveal(home_id: &str) -> Value {
     let Some(path) = path else {
         return json!({"ok": false, "error": "unknown home"});
     };
-    let opener = if cfg!(target_os = "macos") {
-        "open"
-    } else if cfg!(windows) {
-        "explorer"
-    } else {
-        "xdg-open"
-    };
-    match Command::new(opener).arg(&path).status() {
-        Ok(_) => json!({"ok": true}),
-        Err(e) => json!({"ok": false, "error": e.to_string()}),
-    }
+    open_thing(&path)
 }
 
 fn spawn(proxy: &EventLoopProxy<UserEvent>, id: u64, job: impl FnOnce() -> Value + Send + 'static) {
@@ -197,44 +191,34 @@ fn spawn(proxy: &EventLoopProxy<UserEvent>, id: u64, job: impl FnOnce() -> Value
     });
 }
 
-/// Highest current percentage across all accounts, for the menu bar title.
-fn peak(status: &Value) -> Option<f64> {
-    status["accounts"]
-        .as_array()?
-        .iter()
-        .flat_map(|a| a["limits"].as_array().into_iter().flatten())
-        .filter(|l| !l["reset_passed"].as_bool().unwrap_or(false))
-        .filter_map(|l| l["percent"].as_f64())
-        .reduce(f64::max)
+/// The Fleet mark as a menu bar template image (macOS tints it for light,
+/// dark and tinted menu bars). It stays the same whatever the usage: the
+/// number next to it carries the state.
+fn icon() -> Icon {
+    Icon::from_rgba(mark(), MARK, MARK).expect("icon")
 }
 
-/// The Fleet mark as a menu bar template image: a dial (a ring opened at the
-/// bottom) around a dot. The solid part of the dial is the highest usage now,
-/// the faint part the room left, so the icon reads like a battery gauge.
-/// macOS tints template images for light, dark and tinted menu bars.
-fn icon(peak: Option<f64>) -> Icon {
-    Icon::from_rgba(dial(peak), DIAL, DIAL).expect("icon")
-}
+const MARK: u32 = 36; // 18 pt at 2x
 
-const DIAL: u32 = 36; // 18 pt at 2x
-
-/// The pixels of [`icon`]: black, with the shape in the alpha channel.
-fn dial(peak: Option<f64>) -> Vec<u8> {
-    const N: u32 = DIAL;
+/// The pixels of [`icon`]: an F whose middle arm is a meter, half full.
+/// Drawn on the 24-unit grid of docs/brand/mark.svg, black with the shape in
+/// the alpha channel.
+fn mark() -> Vec<u8> {
+    const N: u32 = MARK;
     const SS: u32 = 4; // supersampling per axis
-    let (c, r, hw, dot) = (17.5f32, 12.5f32, 2.6f32, 3.6f32);
-    let sweep = 270.0f32;
-    let fill = peak.map(|p| (p.clamp(0.0, 100.0) as f32) / 100.0 * sweep);
-    let cap = |deg: f32| {
-        let a = (135.0 + deg).to_radians();
-        (c + r * a.cos(), c + r * a.sin())
-    };
-    // Inside the arc from the start up to `to` degrees, with round caps.
-    let on_arc = |x: f32, y: f32, to: f32| {
-        let (dx, dy) = (x - c, y - c);
-        let t = (dy.atan2(dx).to_degrees() - 135.0).rem_euclid(360.0);
-        let near = |(px, py): (f32, f32)| (x - px).hypot(y - py) <= hw;
-        ((dx.hypot(dy) - r).abs() <= hw && t <= to) || near(cap(0.0)) || near(cap(to))
+    let k = N as f32 / 24.0;
+    // Capsules: (from, to, opacity), stroke 4 units wide.
+    type Pt = (f32, f32);
+    let caps: [(Pt, Pt, f32); 4] = [
+        ((6.0, 5.0), (6.0, 19.0), 1.0),    // stem
+        ((6.0, 5.0), (18.0, 5.0), 1.0),    // top arm
+        ((6.0, 12.0), (11.0, 12.0), 1.0),  // meter, filled part
+        ((6.0, 12.0), (16.0, 12.0), 0.32), // meter, track
+    ];
+    let dist = |(x, y): Pt, (ax, ay): Pt, (bx, by): Pt| {
+        let (dx, dy) = (bx - ax, by - ay);
+        let t = (((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+        (x - ax - t * dx).hypot(y - ay - t * dy)
     };
     let mut px = vec![0u8; (N * N * 4) as usize];
     for y in 0..N {
@@ -242,17 +226,15 @@ fn dial(peak: Option<f64>) -> Vec<u8> {
             let mut a = 0.0f32;
             for sy in 0..SS {
                 for sx in 0..SS {
-                    let fx = x as f32 + (sx as f32 + 0.5) / SS as f32;
-                    let fy = y as f32 + (sy as f32 + 0.5) / SS as f32;
-                    let solid = (fx - c).hypot(fy - c) <= dot
-                        || fill.is_some_and(|f| f > 0.0 && on_arc(fx, fy, f));
-                    a += if solid {
-                        1.0
-                    } else if on_arc(fx, fy, sweep) {
-                        0.32
-                    } else {
-                        0.0
-                    };
+                    let p = (
+                        (x as f32 + (sx as f32 + 0.5) / SS as f32) / k,
+                        (y as f32 + (sy as f32 + 0.5) / SS as f32) / k,
+                    );
+                    a += caps
+                        .iter()
+                        .filter(|(f, t, _)| dist(p, *f, *t) <= 2.0)
+                        .map(|c| c.2)
+                        .fold(0.0, f32::max);
                 }
             }
             let i = ((y * N + x) * 4) as usize;
@@ -340,16 +322,48 @@ fn apply_material(window: &Window, webview: &WebView) -> &'static str {
     }
 }
 
-/// The background poll: refresh readings older than 5 minutes (the agent's own
-/// `/usage`, no model call), so the menu bar title is never far behind.
-fn background_status() -> Value {
-    run_fleet(&[
-        "status".into(),
-        "--json".into(),
-        "--refresh".into(),
-        "--max-age".into(),
-        "300".into(),
-    ])
+/// The background poll, every minute: re-read limits older than the
+/// person's interval (the agent's own `/usage`, no model call), or with
+/// "never" only what Fleet already has.
+fn background_status(every_min: u64) -> Value {
+    let mut argv = vec!["status".to_string(), "--json".into()];
+    if every_min > 0 {
+        argv.extend([
+            "--refresh".into(),
+            "--max-age".into(),
+            (every_min * 60).to_string(),
+        ]);
+    }
+    run_fleet(&argv)
+}
+
+/// Open a web page or folder with the system's opener.
+fn open_thing(target: &str) -> Value {
+    let opener = if cfg!(target_os = "macos") {
+        "open"
+    } else if cfg!(windows) {
+        "explorer"
+    } else {
+        "xdg-open"
+    };
+    match Command::new(opener).arg(target).status() {
+        Ok(_) => json!({"ok": true}),
+        Err(e) => json!({"ok": false, "error": e.to_string()}),
+    }
+}
+
+const REPO: &str = "https://github.com/pesnik/fleet";
+
+/// What the Settings page shows: the preferences, launch at login, version.
+fn settings_json(s: &settings::Settings) -> Value {
+    let auto = run_fleet(&["autostart".into(), "--json".into()]);
+    json!({"ok": true, "data": {
+        "settings": s.to_json(),
+        "autostart": if auto["ok"] == true { auto["data"].clone() } else { json!({"supported": false, "error": auto["error"]}) },
+        "version": env!("CARGO_PKG_VERSION"),
+        "data_dir": settings::data_dir(),
+        "repo": REPO,
+    }})
 }
 
 fn show_at(window: &Window, webview: &WebView, rect: tray_icon::Rect) {
@@ -426,7 +440,12 @@ fn main() {
     let test_tab = std::env::var("FLEET_TRAY_OPEN").ok();
     let start_tab = test_tab
         .as_deref()
-        .filter(|t| ["accounts", "sessions", "recent", "usage", "homes"].contains(t))
+        .filter(|t| {
+            [
+                "accounts", "sessions", "recent", "usage", "homes", "settings",
+            ]
+            .contains(t)
+        })
         .unwrap_or("accounts");
     let webview = WebViewBuilder::new()
         .with_initialization_script(format!("window.__fleetStartTab='{start_tab}';"))
@@ -447,8 +466,12 @@ fn main() {
     // Right-click menu; a left click opens the panel.
     let menu = Menu::new();
     let open = MenuItem::new("Open Fleet", true, None);
+    let prefs = MenuItem::new("Settings…", true, None);
     let quit = MenuItem::new("Quit Fleet", true, None);
-    let _ = menu.append_items(&[&open, &PredefinedMenuItem::separator(), &quit]);
+    let _ = menu.append_items(&[&open, &prefs, &PredefinedMenuItem::separator(), &quit]);
+    let mut prefs_now = settings::Settings::load();
+    let mut last_status: Option<Value> = None;
+    let mut seen = std::collections::HashMap::new();
     let mut tray: Option<TrayIcon> = None;
     let mut last_rect: Option<tray_icon::Rect> = None;
 
@@ -459,12 +482,13 @@ fn main() {
                 tray = TrayIconBuilder::new()
                     .with_menu(Box::new(menu.clone()))
                     .with_menu_on_left_click(false)
-                    .with_icon_templated(icon(None))
+                    .with_icon_templated(icon())
                     .with_title("Fleet")
                     .with_tooltip("Fleet")
                     .build()
                     .ok();
-                spawn(&proxy, 0, background_status);
+                let every = prefs_now.refresh_min;
+                spawn(&proxy, 0, move || background_status(every));
                 // Test mode opens the panel at start (for screenshots and testing).
                 if std::env::var_os("FLEET_TRAY_OPEN").is_some() {
                     let r = tray
@@ -478,7 +502,8 @@ fn main() {
                 }
             }
             Event::UserEvent(UserEvent::Tick) => {
-                spawn(&proxy, 0, background_status);
+                let every = prefs_now.refresh_min;
+                spawn(&proxy, 0, move || background_status(every));
             }
             Event::UserEvent(UserEvent::Tray(TrayIconEvent::Click {
                 rect,
@@ -497,9 +522,13 @@ fn main() {
                 if e.id == quit.id() {
                     tray.take();
                     *flow = ControlFlow::Exit;
-                } else if e.id == open.id() {
+                } else if e.id == open.id() || e.id == prefs.id() {
                     if let Some(r) = last_rect.or_else(|| tray.as_ref().and_then(|t| t.rect())) {
                         show_at(&window, &webview, r);
+                        if e.id == prefs.id() {
+                            let _ =
+                                webview.evaluate_script("window.fleet && fleet.tab('settings')");
+                        }
                     }
                 }
             }
@@ -515,6 +544,44 @@ fn main() {
                     }
                     "hide" => window.set_visible(false),
                     "material" => spawn(&proxy, id, move || json!({"ok": true, "data": material})),
+                    "settings" => {
+                        let s = prefs_now.clone();
+                        spawn(&proxy, id, move || settings_json(&s));
+                    }
+                    "set" => {
+                        let key = args["key"].as_str().unwrap_or("").to_string();
+                        let mut next = prefs_now.clone();
+                        let r = next.set(&key, &args["value"]).and_then(|_| next.save());
+                        match r {
+                            Ok(()) => {
+                                prefs_now = next;
+                                if let (Some(t), Some(st)) = (&tray, &last_status) {
+                                    t.set_title(settings::title(st, &prefs_now.menubar));
+                                }
+                                let s = prefs_now.clone();
+                                spawn(&proxy, id, move || settings_json(&s));
+                            }
+                            Err(e) => spawn(&proxy, id, move || json!({"ok": false, "error": e})),
+                        }
+                    }
+                    "autostart" => {
+                        let on = if args["on"].as_bool() == Some(true) {
+                            "on"
+                        } else {
+                            "off"
+                        };
+                        spawn(&proxy, id, move || {
+                            run_fleet(&["autostart".into(), on.into(), "--json".into()])
+                        });
+                    }
+                    "setup" => {
+                        window.set_visible(false);
+                        spawn(&proxy, id, || open_in_terminal(&["setup"]));
+                    }
+                    "datadir" => spawn(&proxy, id, || {
+                        open_thing(&settings::data_dir().display().to_string())
+                    }),
+                    "repo" => spawn(&proxy, id, || open_thing(REPO)),
                     "run" => match arg(&args, "account") {
                         Some(a) => {
                             window.set_visible(false);
@@ -571,13 +638,18 @@ fn main() {
                 }
             }
             Event::UserEvent(UserEvent::Reply(id, reply)) => {
-                // Any status reply also refreshes the menu bar title.
-                if let Some(t) = &tray {
-                    if reply["ok"].as_bool() == Some(true) && reply["data"]["accounts"].is_array() {
-                        let p = peak(&reply["data"]);
-                        t.set_title(Some(p.map_or("Fleet".into(), |p| format!("{p:.0}%"))));
-                        let _ = t.set_icon_templated(Some(icon(p)));
+                // Any status reply also refreshes the menu bar title and
+                // may raise an alert.
+                if reply["ok"].as_bool() == Some(true) && reply["data"]["accounts"].is_array() {
+                    let st = reply["data"].clone();
+                    if let Some(t) = &tray {
+                        t.set_title(settings::title(&st, &prefs_now.menubar));
                     }
+                    let alerts = settings::alerts(&mut seen, &st);
+                    if prefs_now.notify && !alerts.is_empty() {
+                        std::thread::spawn(move || alerts.iter().for_each(|a| settings::notify(a)));
+                    }
+                    last_status = Some(st);
                 }
                 let js = if id == 0 {
                     format!("window.fleet && fleet.push('status', {reply})")
@@ -615,29 +687,14 @@ mod tests {
     }
 
     #[test]
-    fn peak_ignores_windows_that_already_reset() {
-        let s = json!({"accounts": [{"limits": [
-            {"percent": 97.0, "reset_passed": true},
-            {"percent": 40.0, "reset_passed": false},
-        ]}]});
-        assert_eq!(peak(&s), Some(40.0));
-        assert_eq!(peak(&json!({"accounts": []})), None);
-    }
-
-    #[test]
-    fn the_dial_fills_with_usage() {
-        // Alpha on the ring at the top (half way round) and at the right
-        // (three quarters round, at 5.5 px from the centre row).
-        let alpha = |p, x: u32, y: u32| dial(p)[((y * DIAL + x) * 4 + 3) as usize];
-        let (top, right) = ((17, 5), (30, 17));
-        assert!(alpha(None, top.0, top.1) < 120, "faint when unknown");
-        assert!(alpha(Some(60.0), top.0, top.1) > 200, "solid past half");
-        assert!(
-            alpha(Some(60.0), right.0, right.1) < 120,
-            "faint beyond 60%"
-        );
-        assert!(alpha(Some(100.0), right.0, right.1) > 200);
-        assert_eq!(alpha(Some(50.0), 17, 34), 0, "open at the bottom");
-        assert_eq!(alpha(Some(50.0), 17, 17), 255, "the dot");
+    fn the_mark_is_an_f_with_a_meter() {
+        let alpha = |x: u32, y: u32| mark()[((y * MARK + x) * 4 + 3) as usize];
+        // 24-unit grid × 1.5 = pixels.
+        assert_eq!(alpha(9, 18), 255, "stem");
+        assert_eq!(alpha(24, 8), 255, "top arm");
+        assert_eq!(alpha(13, 18), 255, "meter, filled");
+        let track = alpha(22, 18);
+        assert!(track > 60 && track < 110, "meter, track: {track}");
+        assert_eq!(alpha(24, 27), 0, "open under the meter");
     }
 }

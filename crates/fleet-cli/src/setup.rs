@@ -192,6 +192,50 @@ fn autostart_text(bin: &Path) -> String {
     }
 }
 
+/// `fleet autostart [on|off]`: start the menu bar app at login, or stop
+/// doing so, without the rest of setup. The Settings page uses it; a click
+/// there is the person's yes. Recorded like setup's own step, so
+/// `fleet setup --undo` removes it too.
+pub fn autostart(action: Option<&str>, json_out: bool) -> Result<u8> {
+    let path = autostart_path();
+    let bin = tray_bin();
+    match (action, &path) {
+        (Some("on"), Some(p)) => {
+            let Some(bin) = &bin else {
+                bail!("fleet-tray is not installed next to fleet");
+            };
+            std::fs::create_dir_all(p.parent().context("autostart folder")?)?;
+            std::fs::write(p, autostart_text(bin))?;
+            let mut done = load_done();
+            done.autostart = Some(p.clone());
+            save_done(&done)?;
+        }
+        (Some("off"), Some(p)) => {
+            if p.exists() {
+                std::fs::remove_file(p)?;
+            }
+            let mut done = load_done();
+            if done.autostart.take().is_some() {
+                save_done(&done)?;
+            }
+        }
+        (Some(_), None) => bail!("starting at login isn't supported on this system yet"),
+        _ => {}
+    }
+    let on = path.as_ref().is_some_and(|p| p.exists());
+    if json_out {
+        crate::print_json(&json!({"supported": path.is_some(), "on": on, "path": path}));
+    } else if path.is_none() {
+        println!("Starting at login isn't supported on this system yet.");
+    } else {
+        println!(
+            "The menu bar app {} at login.",
+            if on { "starts" } else { "doesn't start" }
+        );
+    }
+    Ok(0)
+}
+
 pub struct Opts {
     pub yes: bool,
     pub plan: bool,

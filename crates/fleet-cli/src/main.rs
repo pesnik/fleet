@@ -180,6 +180,13 @@ enum Cmd {
         #[arg(long, value_parser = ["skill", "agents-md", "hooks"], conflicts_with_all = ["yes", "plan", "undo", "tray", "no_plugin"])]
         print: Option<String>,
     },
+    /// Start the menu bar app at login (on), stop that (off), or show which.
+    Autostart {
+        #[arg(value_parser = ["on", "off"])]
+        action: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Entry points for agent hooks (used by the Claude Code plugin): session-start, stop-failure.
     #[command(hide = true)]
     Hook {
@@ -1194,6 +1201,7 @@ fn run(cmd: Cmd) -> Result<u8> {
                 no_plugin,
             }),
         },
+        Cmd::Autostart { action, json } => setup::autostart(action.as_deref(), json),
         Cmd::Hook { event } => Ok(hooks::run(&event)),
         Cmd::Watch {
             interval,

@@ -815,6 +815,7 @@ name = "fleet-tray"
 version = "0.3.0"
 dependencies = [
  "chrono",
+ "dirs 5.0.1",
  "raw-window-handle",
  "serde_json",
  "tao",

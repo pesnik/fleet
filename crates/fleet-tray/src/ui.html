@@ -36,6 +36,9 @@
   --separator:-apple-system-separator;--accent:-apple-system-control-accent;
   --ok:-apple-system-green;--warn:-apple-system-orange;--bad:-apple-system-red;
 }}
+/* Fleet's own accent (the default; Settings can switch to the system's). */
+html[data-accent=fleet]{--accent:#6B5BFF}
+@media (prefers-color-scheme:dark){html[data-accent=fleet]{--accent:#9285FF}}
 /* Over a material (Liquid Glass, vibrancy, Mica) the page is clear and cards
    are a light veil, never a second pane of glass. */
 html[data-material]:not([data-material=none]){
@@ -58,7 +61,7 @@ svg.i{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.6;stro
 
 /* Header: the mark, the name, and a toolbar of capsules. */
 header{display:flex;align-items:center;gap:var(--s2);padding:14px 14px 10px 16px}
-header .mark{width:26px;height:26px;flex:none}
+.appicon{flex:none;display:block;filter:drop-shadow(0 1px 1.5px rgb(0 0 0/.18))}
 header h1{font-size:15px;line-height:18px;margin:0;font-weight:650;letter-spacing:-.01em}
 header .sub{color:var(--label-2);font-size:11px;line-height:14px}
 .sp{flex:1}
@@ -74,6 +77,7 @@ button.small{font-size:11px;padding:2px 9px}
 button.ghost{background:none;color:var(--label-2);padding:3px 8px}
 button.ghost:hover{background:var(--fill);color:var(--label)}
 button.icon{width:26px;height:26px;padding:0;display:inline-grid;place-items:center}
+button.icon.on{background:var(--fill-2);color:var(--accent)}
 button:disabled{opacity:.45}
 :focus{outline:none}
 :focus-visible{outline:3px solid color-mix(in srgb,var(--accent) 50%,transparent);outline-offset:1px}
@@ -143,16 +147,37 @@ select.cont{margin-top:6px;font:500 11px/16px var(--font);color:var(--label);bac
 .spin{display:inline-block;width:11px;height:11px;border:1.6px solid var(--label-3);border-top-color:var(--label-2);border-radius:50%;animation:s .8s linear infinite;vertical-align:-2px}
 @keyframes s{to{transform:rotate(360deg)}}
 footer{display:flex;align-items:center;gap:var(--s2);padding:6px 10px 8px 16px;font-size:11px;color:var(--label-2)}
+/* Settings: grouped rows, as in System Settings. */
+.group{background:var(--card);border-radius:var(--r-card);box-shadow:var(--shadow);margin-bottom:var(--s2);overflow:hidden}
+.set{display:flex;align-items:center;gap:var(--s3);padding:9px 12px;min-height:42px}
+.set+.set{box-shadow:inset 0 .5px 0 var(--separator)}
+.set .t{flex:1;min-width:0}
+.set .t b{display:block;font-weight:500}
+.set .t span{display:block;font-size:11px;line-height:14px;color:var(--label-2);margin-top:1px}
+.set .t span.path{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.switch{-webkit-appearance:none;appearance:none;margin:0;flex:none;width:32px;height:19px;border-radius:var(--r-cap);background:var(--fill-2);position:relative;transition:background .2s var(--ease)}
+.switch:checked{background:var(--accent)}
+.switch:before{content:"";position:absolute;top:2px;left:2px;width:15px;height:15px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgb(0 0 0/.3);transition:transform .2s var(--ease)}
+.switch:checked:before{transform:translateX(13px)}
+.switch:disabled{opacity:.4}
+.pop{position:relative;display:inline-flex;flex:none}
+.pop select{-webkit-appearance:none;appearance:none;font:500 12px/16px var(--font);color:var(--label);background:var(--fill);border:none;border-radius:var(--r-cap);padding:3px 24px 3px 10px}
+.pop select:hover{background:var(--fill-2)}
+.pop svg{position:absolute;right:7px;top:50%;width:11px;height:11px;transform:translateY(-50%);pointer-events:none;color:var(--label-2)}
+.about{text-align:center;padding:16px 0 4px}
+.about .appicon{margin:0 auto 8px}
+.about .nm{font-size:15px;font-weight:650;margin-bottom:2px}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation-duration:2s!important}}
 </style>
 </head>
 <body>
 <div id="app">
   <header>
-    <svg class="mark" id="mark" viewBox="0 0 24 24" aria-hidden="true"></svg>
+    <span id="logo"></span>
     <div><h1>Fleet</h1><div class="sub" id="sub">loading…</div></div>
     <div class="sp"></div>
     <button class="icon" id="refresh" title="Refresh" aria-label="Refresh"></button>
+    <button class="icon" id="gear" title="Settings (⌘,)" aria-label="Settings"></button>
     <button id="probe" title="Read every account's limits again now (Claude Code's own /usage, no model call)">Check limits</button>
   </header>
   <nav id="nav"></nav>
@@ -166,19 +191,32 @@ function call(cmd,args={}){return new Promise(res=>{const id=++seq;pend[id]=res;
 window.fleet={recv(id,r){const f=pend[id];delete pend[id];f&&f(r)},
   push(kind,r){if(kind==='status'&&r.ok){S.status=r.data;S.statusAt=Date.now();load('pick');render()}},
   shown(){$('#main').scrollTop=0;loadAll();load('probe')},
-  tab(t){if(t==='recent'){S.tab='sessions';S.sview='recent';load('recent')}else S.tab=t;if(t==='usage')load('usage');render()}};
+  tab(t){if(t==='settings')return openSettings();if(t==='recent'){S.tab='sessions';S.sview='recent';load('recent')}else S.tab=t;if(t==='usage')load('usage');render()}};
+function openSettings(){
+  if(S.tab!=='settings')S.prev=S.tab;S.tab='settings';load('settings');
+  // What fleet setup would change takes a few seconds (it asks Claude Code in each folder).
+  if(!S.setupplan||Date.now()-(S.planAt||0)>300000){S.planAt=Date.now();load('setupplan')}
+  render();$('#main').scrollTop=0;
+}
+function closeSettings(){S.tab=S.prev||'accounts';render();$('#main').scrollTop=0}
+function applyPrefs(){const p=S.settings?.settings;if(p)document.documentElement.dataset.accent=p.accent}
+async function setPref(key,value){const r=await call('set',{key,value});if(r.ok){S.err.settings=null;S.settings=r.data;applyPrefs()}else S.err.settings=r.error;render()}
 const $=s=>document.querySelector(s);
 // Icons: SF Symbols-style strokes (1.6 on a 16 grid, round ends).
 const I={
   refresh:'<svg class="i" viewBox="0 0 16 16"><path d="M13.2 8a5.2 5.2 0 1 1-1.6-3.75"/><path d="M11.9 1.9v2.6H9.3"/></svg>',
+  gear:'<svg class="i" viewBox="0 0 16 16"><path d="M13.15 6.74 L14.92 6.95 L14.92 9.05 L13.15 9.26 L12.53 10.75 L13.63 12.15 L12.15 13.63 L10.75 12.53 L9.26 13.15 L9.05 14.92 L6.95 14.92 L6.74 13.15 L5.25 12.53 L3.85 13.63 L2.37 12.15 L3.47 10.75 L2.85 9.26 L1.08 9.05 L1.08 6.95 L2.85 6.74 L3.47 5.25 L2.37 3.85 L3.85 2.37 L5.25 3.47 L6.74 2.85 L6.95 1.08 L9.05 1.08 L9.26 2.85 L10.75 3.47 L12.15 2.37 L13.63 3.85 L12.53 5.25Z"/><circle cx="8" cy="8" r="2.1"/></svg>',
+  chev:'<svg class="i" viewBox="0 0 16 16"><path d="M5 6l3-3 3 3M5 10l3 3 3-3"/></svg>',
   pencil:'<svg class="i" viewBox="0 0 16 16"><path d="M10.6 2.9l2.5 2.5L6 12.5l-3.1.6.6-3.1z"/></svg>'};
-// The Fleet mark: a dial opened at the bottom, filled to the highest usage now.
-function dial(p){
-  const at=d=>{const a=(135+d)*Math.PI/180;return [(12+8.5*Math.cos(a)).toFixed(2),(12+8.5*Math.sin(a)).toFixed(2)]};
-  const [sx,sy]=at(0),[ex,ey]=at(270),f=Math.max(0,Math.min(100,p??0))*2.7,[vx,vy]=at(f);
-  return `<path d="M${sx} ${sy}A8.5 8.5 0 1 1 ${ex} ${ey}" stroke="var(--label-3)" stroke-width="2.6" fill="none" stroke-linecap="round"/>`+
-    (p>0?`<path d="M${sx} ${sy}A8.5 8.5 0 ${f>180?1:0} 1 ${vx} ${vy}" stroke="${p>=100?'var(--bad)':p>=80?'var(--warn)':'var(--accent)'}" stroke-width="2.6" fill="none" stroke-linecap="round"/>`:'')+
-    `<circle cx="12" cy="12" r="2.6" fill="var(--label)"/>`;
+// The Fleet app icon: an F whose middle arm is a meter, on Fleet violet
+// (docs/brand/icon.svg). `id` keeps gradient ids unique on the page.
+function appIcon(id,size){
+  return `<svg class="appicon" width="${size}" height="${size}" viewBox="0 0 100 100" aria-hidden="true"><defs>`+
+    `<linearGradient id="${id}v" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#8E7DFF"/><stop offset="1" stop-color="#4F3FE0"/></linearGradient>`+
+    `<linearGradient id="${id}s" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".3"/><stop offset=".55" stop-color="#fff" stop-opacity="0"/></linearGradient></defs>`+
+    `<rect width="100" height="100" rx="22.5" fill="url(#${id}v)"/><rect width="100" height="100" rx="22.5" fill="url(#${id}s)"/>`+
+    `<g transform="translate(12.8 12.8) scale(3.1)" stroke="#fff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" fill="none">`+
+    `<path d="M6 19V5h12"/><path d="M6 12h10" stroke-opacity=".42"/><path d="M6 12h5"/></g></svg>`;
 }
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const noMail=s=>String(s??'').replace(/[^\s@]+@[^\s@]+/g,'•••');
@@ -206,12 +244,14 @@ async function load(kind,force){
   else if(kind==='recent')r=await call('recent');
   else if(kind==='pick')r=await call('pick');
   else if(kind==='homes')r=await call('homes');
+  else if(kind==='settings')r=await call('settings');
+  else if(kind==='setupplan')r=await call('setupplan');
   else if(kind==='usage'){
     const [a,d,m]=await Promise.all([call('usage',{since:S.range,by:'account'}),call('usage',{since:S.range,by:'day'}),call('usage',{since:S.range,by:'model'})]);
     r=a.ok&&d.ok&&m.ok?{ok:true,data:{account:a.data,day:d.data,model:m.data}}:(a.ok?(d.ok?m:d):a);
   }
   S.busy[kind]=false;
-  if(r.ok){S.err[kind]=null;if(kind==='probe'||kind==='status'){S.status=r.data;S.statusAt=Date.now();if(kind==='probe')load('pick')}else if(kind==='usage')S.usage[S.range]=r.data;else S[kind]=r.data}
+  if(r.ok){S.err[kind]=null;if(kind==='probe'||kind==='status'){S.status=r.data;S.statusAt=Date.now();if(kind==='probe')load('pick')}else if(kind==='usage')S.usage[S.range]=r.data;else S[kind]=r.data;if(kind==='settings')applyPrefs()}
   else S.err[kind]=r.error||'failed';
   render();
 }
@@ -221,6 +261,7 @@ function tabs(){
   const waiting=(S.sessions||[]).filter(s=>s.status==='waiting'||s.status==='limited').length;
   const proposed=S.status?.proposed_homes||0;
   const t=[['accounts','Accounts',0],['sessions','Sessions',waiting],['usage','Usage',0],['homes','Homes',proposed]];
+  $('#nav').style.display=S.tab==='settings'?'none':'';
   $('#nav').innerHTML=t.map(([k,l,b])=>`<button data-tab="${k}" class="${S.tab===k?'on':''}">${l}${b?`<span class="badge">${b}</span>`:''}</button>`).join('');
 }
 
@@ -389,15 +430,45 @@ function vHomes(){
   return h;
 }
 
+function vSettings(){
+  const d=S.settings;
+  if(!d)return S.err.settings?`<div class="err">${esc(S.err.settings)}</div>`:`<div class="empty"><span class="spin"></span></div>`;
+  const s=d.settings,a=d.autostart||{};
+  const sw=(k,on,off)=>`<input type="checkbox" class="switch" data-set="${k}" aria-label="${k}" ${on?'checked':''} ${off?'disabled':''}>`;
+  const pop=(k,val,opts)=>`<span class="pop"><select data-set="${k}">${opts.map(([v,l])=>`<option value="${v}" ${String(v)===String(val)?'selected':''}>${l}</option>`).join('')}</select>${I.chev}</span>`;
+  const row=(t,sub,ctl)=>`<div class="set"><div class="t"><b>${t}</b>${sub?`<span>${sub}</span>`:''}</div>${ctl}</div>`;
+  const plan=S.setupplan;let plug;
+  if(S.err.setupplan)plug=`Couldn't check: ${esc(S.err.setupplan)}`;
+  else if(!plan)plug='Checking each folder…';
+  else{const miss=plan.plugin.filter(p=>p.action==='install').length,old=plan.plugin.length-miss;
+    plug=!plan.plugin.length?'Up to date in every Claude Code folder.':[miss?`Not added in ${miss} folder${miss>1?'s':''}`:'',old?`out of date in ${old}`:''].filter(Boolean).join(', ')+'.'}
+  return (S.err.settings?`<div class="err">${esc(S.err.settings)}</div>`:'')+
+  `<div class="row" style="margin:0 6px 4px"><b style="flex:1;font-size:13px">Settings</b><button class="small" data-act="closeset">Done</button></div>`+
+  `<h3>General</h3><div class="group">`+
+    row('Open at login',a.supported?'Start Fleet in the menu bar when you log in':'Not supported on this system yet',sw('autostart',a.on,!a.supported))+
+    row('Accent colour','Fleet violet, or your system accent',`<div class="seg">${[['fleet','Fleet'],['system','System']].map(([v,l])=>`<button data-setv="accent:${v}" class="${s.accent===v?'on':''}">${l}</button>`).join('')}</div>`)+
+  `</div><h3>Menu bar</h3><div class="group">`+
+    row('Show','Next to the Fleet icon',pop('menubar',s.menubar,[['best','Account with most room'],['peak','Highest usage'],['none','Icon only']]))+
+    row('Check limits','In the background, with Claude Code’s own /usage. No model calls.',pop('refresh_min',s.refresh_min,[[5,'Every 5 min'],[15,'Every 15 min'],[30,'Every 30 min'],[0,'Never']]))+
+  `</div><h3>Notifications</h3><div class="group">`+
+    row('Limit alerts','When an account reaches 80% or 100% of a limit',sw('notify',s.notify))+
+  `</div><h3>Claude Code</h3><div class="group">`+
+    row('Fleet plugin',`A skill and two quiet hooks, so agents can ask which account has room. ${plug}`,`<button class="small" data-act="setup" title="Opens fleet setup in Terminal; it shows each change and asks first">${plan&&!plan.plugin.length?'Review…':'Set up…'}</button>`)+
+  `</div><h3>Data</h3><div class="group">`+
+    row('Fleet’s folder',`<span class="path" title="${esc(d.data_dir)}">${esc(d.data_dir)}</span>`,`<button class="small" data-act="datadir">Show</button>`)+
+  `</div><div class="about">${appIcon('ab',56)}<div class="nm">Fleet</div><div class="small mut">Version ${esc(d.version)} · the capacity layer for coding agents</div>`+
+  `<div class="row" style="justify-content:center;margin-top:10px"><button class="small" data-act="repo">GitHub</button><button class="small" data-act="quit">Quit Fleet</button></div></div>`;
+}
+
 function render(){
   tabs();
   const st=S.status,n=st?.accounts?.length;
   $('#sub').textContent=st?`${n} account${n===1?'':'s'} · ${(S.sessions||[]).length} sessions`:'loading…';
   $('#probe').disabled=!!S.busy.probe;$('#probe').innerHTML=S.busy.probe?'<span class="spin"></span> Checking':'Check limits';
   $('#refresh').innerHTML=S.busy.status?'<span class="spin"></span>':I.refresh;
-  const pk=Math.max(-1,...(st?.accounts||[]).map(peak));$('#mark').innerHTML=dial(pk<0?null:pk);
   $('#foot').textContent='Updated '+new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'});
-  const v={accounts:vAccounts,sessions:vSessions,usage:vUsage,homes:vHomes}[S.tab]();
+  $('#gear').innerHTML=I.gear;$('#gear').classList.toggle('on',S.tab==='settings');
+  const v={accounts:vAccounts,sessions:vSessions,usage:vUsage,homes:vHomes,settings:vSettings}[S.tab]();
   const m=$('#main'),top=m.scrollTop;m.innerHTML=v;m.scrollTop=top;
   const ed=$('#ed');if(ed&&document.activeElement!==ed){ed.focus();ed.select();ed.onkeydown=e=>{if(e.key==='Enter')saveLabel(S.edit);if(e.key==='Escape'){S.edit=null;render()}}}
 }
@@ -411,8 +482,13 @@ document.addEventListener('click',async e=>{
   if(b.id==='refresh'){loadAll();return}
   if(b.id==='probe'){load('probe');return}
   if(b.id==='quit'){call('quit');return}
+  if(b.id==='gear'){S.tab==='settings'?closeSettings():openSettings();return}
+  if(b.dataset.setv){const [k,v]=b.dataset.setv.split(':');setPref(k,v);return}
   const act=b.dataset.act;
-  if(act==='label'){S.edit=b.dataset.a;render()}
+  if(act==='closeset')closeSettings();
+  else if(act==='quit')call('quit');
+  else if(act==='setup'||act==='datadir'||act==='repo'){const r=await call(act);if(!r.ok){S.err.settings=r.error;render()}}
+  else if(act==='label'){S.edit=b.dataset.a;render()}
   else if(act==='savelabel')saveLabel(b.dataset.a);
   else if(act==='run'){const r=await call('run',{account:b.dataset.a});if(!r.ok){S.err.status=r.error;render()}}
   else if(act==='openhome'||act==='login'||act==='reveal'){const r=await call(act,{home:b.dataset.h});if(!r.ok){S.err.homes=r.error;render()}}
@@ -423,6 +499,10 @@ document.addEventListener('click',async e=>{
   else if(act==='adopt'||act==='ignore'||act==='adoptall'){b.disabled=true;const r=await call(act,{home:b.dataset.h});if(!r.ok)S.err.homes=r.error;load('homes');load('status')}
 });
 document.addEventListener('change',async e=>{
+  const st=e.target.closest('[data-set]');
+  if(st){const k=st.dataset.set;
+    if(k==='autostart'){const r=await call('autostart',{on:st.checked});if(r.ok){S.err.settings=null;S.settings.autostart=r.data}else S.err.settings=r.error;render();return}
+    let v=st.type==='checkbox'?st.checked:st.value;if(k==='refresh_min')v=Number(v);setPref(k,v);return}
   const pol=e.target.closest('select.pol');
   if(pol){const r=await call('policy',{account:pol.dataset.a,policy:pol.value});if(!r.ok)S.err.status=r.error;load('pick');return}
   const sel=e.target.closest('select.cont');if(!sel||!sel.value)return;
@@ -430,9 +510,12 @@ document.addEventListener('change',async e=>{
   const r=await call('continue',{session:sel.dataset.s,home,fresh});
   if(!r.ok){S.err.sessions=r.error;render()}else sel.value='';
 });
-document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!S.edit)call('hide')});
+document.addEventListener('keydown',e=>{
+  if(e.metaKey&&e.key===','){e.preventDefault();S.tab==='settings'?closeSettings():openSettings();return}
+  if(e.key==='Escape'&&!S.edit){if(S.tab==='settings')closeSettings();else call('hide')}});
 if(window.__fleetStartTab&&window.__fleetStartTab!=='accounts')fleet.tab(window.__fleetStartTab);
 call('material').then(r=>{if(r.ok)document.documentElement.dataset.material=r.data});
+document.documentElement.dataset.accent='fleet';$('#logo').innerHTML=appIcon('hd',28);load('settings');
 render();loadAll();
 setInterval(()=>{if(document.hasFocus()&&!S.busy.probe)load('probe')},60000);
 setInterval(()=>{if(document.hasFocus())render()},15000);

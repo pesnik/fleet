@@ -66,6 +66,7 @@ fleet serve                          # http://127.0.0.1:7878/v1/{status,accounts
 fleet mcp                            # stdio MCP server (read-only)
 fleet watch --json                   # a stream of changes, for orchestrators
 fleet setup                          # wire Fleet into your agents (asks first; --undo)
+fleet autostart on                   # start the menu bar app at login (off to stop)
 ```
 
 Every listing accepts `--json`. The first `fleet usage` reads all transcripts and can take a while; later runs read only what was appended.
