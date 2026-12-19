@@ -20,8 +20,7 @@ const clock=host.clock||(()=>performance.now()/1000);
 /* The world: the bottom of the screen, and the top edges of the windows on it. */
 const X=px=>px/S,Y=py=>-py/S;
 function world(){
-  // There is ground in front of it: what it stretches towards the person is drawn lower.
-  const f=[{a:X(scr.x),b:X(scr.x+scr.w),y:Y(scr.y+scr.h)+.32,id:0}];
+  const f=[{a:X(scr.x),b:X(scr.x+scr.w),y:Y(scr.y+scr.h),id:0}];
   wins.forEach((r,i)=>{ // what is in front of an edge hides it; so does the top of the screen
     if(r.y<scr.y+S*2.3||r.y>scr.y+scr.h-S*1.2||r.w<S*3)return;
     let parts=[[Math.max(r.x,scr.x),Math.min(r.x+r.w,scr.x+scr.w)]];
@@ -79,8 +78,8 @@ function*wash(){hold('sit',{lid:.35,ear:[.5,0]});you(1.05);yield*wait(.7);const 
   for(let k=0;k<3;k++){const t=now;while(now<t+1.2){const q=(now-t)*2*PI*2.1;w.reach[i]=point(.40,-.22+.03*Math.sin(q),z*.10);w.nod=.07*Math.sin(q);to.mouth=.10+.08*Math.sin(q);yield}to.mouth=0;
     const t2=now;while(now<t2+.95){const u=(now-t2)/.95,a=Math.sin(u*PI);w.reach[i]=point(.16+.16*(1-a),-.15+.48*a,z*(.26+.06*a));w.tilt=-z*.35*a;w.nod=-.25*a;to.lid=.1;face.ears[i][1]=-.5*a;yield}to.lid=.35}
   w.tilt=0;w.reach[i]=null;feel.groom=0;yield*wait(.4)}
-function*scratch(){hold('sit',{lid:.2,ear:[.9,-.3]});you(.7);yield*wait(.6);const z=nigh(),i=2+z,s=z?1:-1;w.tilt=s*.55;w.nod=-.1;const t=now;while(now<t+1.8){w.reach[i]=point(-.12+.05*Math.sin(now*55),-.10+.05*Math.sin(now*55),s*.36);yield}w.reach[i]=null;w.tilt=0;feel.groom=0;yield*wait(.3);yield*shake()}
-function*shake(){const t=now;to.lid=.1;while(now<t+.7){const a=Math.sin((now-t)*60)*(1-(now-t)/.7);w.tilt=a*.7;face.ears[0][0]=.3+a;face.ears[1][0]=.3-a;hatV[2]+=a*.8;yield}w.tilt=0;to.lid=1}
+function*scratch(){hold('sit',{lid:.2,ear:[.9,-.3]});you(.7);yield*wait(.6);const z=nigh(),i=2+z,s=z?1:-1;w.tilt=s*.55;w.nod=-.1;const t=now;while(now<t+1.8){w.reach[i]=point(-.12+.04*Math.sin(now*30),-.10+.04*Math.sin(now*30),s*.36);yield}w.reach[i]=null;w.tilt=0;feel.groom=0;yield*wait(.3);yield*shake()}
+function*shake(){const t=now;to.lid=.1;while(now<t+.7){const a=Math.sin((now-t)*24)*(1-(now-t)/.7)*.45;w.tilt=a*.7;face.ears[0][0]=.3+a;face.ears[1][0]=.3-a;hatV[2]+=a*.3;yield}w.tilt=0;to.lid=1}
 function*loaf(s=some(8,16)){hold('loaf',{lid:.6,sway:.05,beat:.4});you(some(.6,1));yield*wait(.8);slow=1;const t=now+s;while(now<t){aim=Math.random()<.4?person():null;to.lid=some(.25,.7);if(Math.random()<.4)slow=1;feel.rest-=.02;yield*wait(some(1.5,4))}aim=null}
 function*nap(s=some(40,100)){yield*yawn();hold('curl',{lid:0,sway:.02,beat:.25,ear:[.5,-.15]});side(right(),.5);aim=null;yield*wait(1);asleep=true;const t=now+s;
   while(now<t&&feel.rest>.02){yield*wait(some(3,7));if(Math.random()<.35){const e=pick([0,1]);face.ears[e][0]+=.7}if(Math.random()<.15)w.tail=some(-.1,.2)}asleep=false;to.lid=1;yield*wait(.5);yield*stretch()}
@@ -126,8 +125,8 @@ function*stopped(){yield*yawn();yield*flop(6)}
 function*puzzled(){hold('sit',{ear:[.1,0],pupil:.8});you(1.1);aim=person();w.tilt=.45;host.emote('?');yield*wait(1.6);w.tilt=-.3;yield*wait(.8);w.tilt=0}
 // Too much: a round back, all its hair on end, and then its back turned.
 function*huff(){side(right(),.1);hold('arched',{ear:[1.2,-.6],pupil:1,sway:.25,beat:3});b.hurry=true;aim=pointer();to.puff=1;to.mouth=.5;yield*wait(1.1);to.mouth=0;yield*wait(.4);to.puff=0;hold('sit',{ear:[1.2,-.5],pupil:.25,lid:.6,sway:.5,beat:1.6});w.yaw=right()?-1.2:PI+1.2;aim=null;yield*wait(3.5);you();yield*wait(.6)}
-function*purr(){hold(w.posture==='loaf'||w.posture==='side'?w.posture:'sit',{lid:.08,smile:.9,ear:[.5,-.1],sway:.15});feel.love=Math.min(1,feel.love+.1);host.emote('♥');while(now<calmTo){const g=touchAt();aim=[g[0],g[1]+.5,g[2]+1.2];w.tilt=clamp((g[0]-b.x[12])*.9,-.4,.4);b.impulse(2,0,some(-.25,.25),0);yield}aim=null;w.tilt=0;to.lid=.6;slow=1;yield*wait(1)}
-function*dizzy(){hold('stand',{ear:[1,-.4],lid:.5});b.collapse(1.1);host.emote('✦');yield*wait(1.5);hold('low');aim=null;const t=now;while(now<t+1.3){w.tilt=.4*Math.sin(now*7);w.nod=.2*Math.cos(now*7);yield}hold('sit');yield*shake()}
+function*purr(){hold(w.posture==='loaf'||w.posture==='side'?w.posture:'sit',{lid:.08,smile:.9,ear:[.5,-.1],sway:.15});feel.love=Math.min(1,feel.love+.1);host.emote('♥');while(now<calmTo){const g=touchAt();aim=[g[0],g[1]+.5,g[2]+1.2];w.tilt=clamp((g[0]-b.x[12])*.9,-.4,.4);yield}aim=null;w.tilt=0;to.lid=.6;slow=1;yield*wait(1)}
+function*dizzy(){hold('stand',{ear:[1,-.4],lid:.5});b.collapse(1.1);host.emote('✦');yield*wait(1.5);hold('low');aim=null;const t=now;while(now<t+1.3){w.tilt=.15*Math.sin(now*4);w.nod=.08*Math.cos(now*4);yield}hold('sit');yield*shake()}
 function*dance(){side(right(),1);for(let k=0;k<6;k++){hold(k%2?'beg':'sit',{smile:.8,ear:[.2,0]});w.tilt=k%2?.35:-.35;const t=now;while(now<t+.45){w.reach[k%2]=point(.35,.15+.15*Math.sin((now-t)*14),k%2?.3:-.3);yield}host.emote('♪')}hold('sit');yield*wait(.4)}
 function*fall(){w.posture='fall';b.hurry=true;while(b.mode==='air')yield;hold('stand');yield*wait(.4)}
 
@@ -239,9 +238,9 @@ function think(dt){need(dt);
   if(!deed||deed.next().done){deed=null;if(then){const n=then;then=null;start(...n)}else next()}
   w.gaze=aim||watchIt}
 function render(){
-  const c=b.com(),o=host.origin();// o: the world point in the middle of the canvas, in points
+  const c=b.com(),o=host.origin(),g=base??b.at.y,oy=g+(Y(o[1])-g-b.at.z*Math.sin(.20))/Math.cos(.20);// o: the world point in the middle of the canvas, in points. The camera looks down a little: the line it stands on, at its own depth, is put exactly on the edge
   loose+=((b.pin?.25:b.limp>0?1:0)-loose)*.2;
-  fur.draw(b,{x:X(o[0]),y:Y(o[1]),scale:S*(devicePixelRatio||1),ground:b.ground(c[0],c[1]),ears:face.ears,look:face.look,pupil:face.pupil,lids:face.lids,smile:face.smile,mouth:face.mouth,puff:face.puff,loose,cap:host.cap?.(),capAt:hat,things,kits:litter(),layers:16,wind:[clamp(-(b.vx??0)*.03-Math.cos(b.yaw)*b.speed*.05,-.8,.8),clamp(-(b.vy||0)*.02*(b.mode==='air'),-.6,.6),0]});}
+  fur.draw(b,{x:X(o[0]),y:oy,scale:S*(devicePixelRatio||1),ground:b.ground(c[0],c[1]),ears:face.ears,look:face.look,pupil:face.pupil,lids:face.lids,smile:face.smile,mouth:face.mouth,puff:face.puff,loose,cap:host.cap?.(),capAt:hat,things,kits:litter(),layers:16,wind:[clamp(-(b.vx??0)*.03-Math.cos(b.yaw)*b.speed*.05,-.8,.8),clamp(-(b.vy||0)*.02*(b.mode==='air'),-.6,.6),0]});}
 
 b.onland=v=>{feel.play-=.02;hatV[0]+=v*.2;if(v>26&&name==='fall'){start('dizzy')}};
 return{b,feel,face,mouse,
