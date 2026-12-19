@@ -1,0 +1,446 @@
+# Fleet: system design
+
+**Status: draft for review, 19 December 2026. Nothing here is built unless it
+says so.** Once agreed, this replaces the architecture and roadmap sections of
+[`RESEARCH.md`](RESEARCH.md) (§8, §13) and the build spec in
+[`BUILD.md`](BUILD.md). The look of things is in [`design.md`](design.md).
+
+## 1. What Fleet is for
+
+**Fleet keeps your coding agents' work moving.** It notices when work is stuck
+(stopped at a limit, waiting for you, gone quiet), says what the best next step
+is and why, and does it when you say so.
+
+Until now Fleet was built around accounts: how much is left in each. That stays,
+but in a supporting role. People don't care that an account is at 100%; they care
+that two sessions stopped and something else could carry on.
+
+### Where it stops
+
+Fleet does not:
+
+- plan or split up tasks (that is an orchestrator's job; Fleet gives it facts);
+- pass model traffic through itself, or change the agents' programs;
+- hold, copy or swap logins;
+- share or pool accounts between people.
+
+### Principles
+
+1. **Work first.** Every screen answers "what needs me?" before "how much is
+   left?".
+2. **One brain, many faces.** Deciding happens in one place. The commands, panel,
+   pet and agents show the same suggestions in the same words.
+3. **Say why, or say "can't tell".** Every suggestion carries its reason. A guess
+   is never shown as a fact.
+4. **Nothing is lost.** A move leaves the original conversation as it was. Every
+   action has a preview.
+5. **You decide.** Fleet proposes. What it may do alone is short, listed, and off
+   until you turn it on (§5).
+6. **Works with no model and no network.** Rules and local files are enough for
+   everything essential.
+
+## 2. Words
+
+| Word | Meaning |
+|---|---|
+| **Account** | Who pays: a login with a provider, in one organization. Has limits |
+| **Folder** | Where an agent keeps a login and its history (`~/.claude-work`). Its account can change |
+| **Session** | One conversation with one agent |
+| **Thread** | A piece of work: a session and the sessions that continued it, in any account or agent |
+| **Suggestion** | A stuck session, the best next step, why, and the alternatives |
+| **Rule** | Something you told Fleet to always respect ("keep work for nightly jobs") |
+
+A name always means the account shown under it; a folder goes by its real name
+(already built). "Home", the old word for folder, goes away.
+
+**Thread is the new idea.** Today a fresh start in another account is a new,
+unrelated session. With threads, "the upload fix" stays one row with one history,
+wherever it runs. People rarely need the word itself: lists show one line per
+piece of work.
+
+## 3. The loop
+
+```
+ agents' files ──▶ SEE ──▶ DECIDE ──▶ DO ──▶ REMEMBER
+ agents' own       │        (rules)    │        │
+ commands ─────────┘           ▲       │        │
+                               └───────┴────────┘
+```
+
+| Step | What it does | Where |
+|---|---|---|
+| **See** | Adapters report folders, logins, limits, sessions, requests | `fleet-<agent>` crates |
+| **Decide** | A pure function: current state + rules → suggestions | `fleet-core` |
+| **Do** | Every action goes through one path: preview, check, run, record | `fleet-core` |
+| **Remember** | What was suggested, chosen and done, and how it went | local database |
+
+Deciding is a pure function on purpose: the same state always gives the same
+suggestion, so it can be tested with plain data and explained afterwards.
+
+## 4. What counts as stuck
+
+First version of the rules. The numbers are starting points, to be adjusted once
+Fleet remembers outcomes.
+
+| Situation | How Fleet knows | Best step |
+|---|---|---|
+| Stopped at a limit, resets within 30 min | Session state, reset time | Wait |
+| Stopped at a limit, resets later, another account may take it | … and `pick` | Move |
+| Stopped, and no account of that agent has room | … | Hand over to another agent, or wait |
+| Close to a limit while working | Limit reading, later the forecast | Wrap up, or move at a natural pause |
+| Waiting for you | Session state | Take you to its window |
+| Quiet for long while "working" | Last change to its log | Look at it |
+| Its account has room again | Limit reset passed | Resume it there |
+
+How to move also follows from facts:
+
+- **More than about 150k tokens of context:** start fresh with a brief. The new
+  account would otherwise read all of it uncached.
+- **The old session is still open:** start fresh, or ask to close it first. Two
+  programs must not write one conversation.
+- **Another organization:** say so before anything is copied.
+
+`fleet pick` stays, as the part that ranks accounts. It answers "where should new
+work start?"; suggestions answer "what should happen to this work?".
+
+## 5. Who may do what
+
+Providers' terms set the outer limit. This is our reading, not legal advice.
+
+| Provider | What the terms say | Read |
+|---|---|---|
+| Anthropic | [Usage policy](https://www.anthropic.com/legal/aup): no "services that route requests through consumer subscriptions". [Claude Code legal page](https://code.claude.com/docs/en/legal-and-compliance): plan limits "assume ordinary, individual usage"; products should use an API key; signing in to the unmodified program with your own subscription is fine. [Consumer terms](https://www.anthropic.com/legal/consumer-terms): no sharing of logins | 19 Dec 2026 |
+| OpenAI | [Terms of use](https://openai.com/policies/row-terms-of-use/): users may not "circumvent any rate limits or restrictions"; no sharing of logins | 19 Dec 2026 |
+| xAI | Not read: the page refused us | open |
+
+None of the pages we read says whether one person may hold several accounts for
+ordinary use. Anthropic forbids it for evading bans and guardrails. So:
+
+| Action | Policy |
+|---|---|
+| Show limits, sessions, usage, suggestions | Always |
+| Take you to a window | On your click |
+| Resume in the **same** account after its reset | On your click; may be automatic if you turn it on |
+| Hand over to a **different provider** you use | On your click |
+| Move to another **Anthropic** account | On your click, every time. Never automatic |
+| Move to another **OpenAI** account because of a limit | Not suggested. Fleet offers waiting or another provider |
+| Sign in, sign out, switch a folder's account | Only by you, in the agent's own login |
+
+This is stricter than today: `fleet pick --agent codex` currently ranks several
+Codex accounts by room. Choosing an account before starting work stays; offering
+one as the way past a limit goes.
+
+Work and personal accounts are the case Fleet supports best, and its wording
+should say so. It must never advertise "unlimited" use.
+
+## 6. Parts
+
+### One loop, no separate daemon
+
+Quick reactions need something that is always running. Rather than add a daemon,
+the loop is a library that one process runs at a time (a lock file decides):
+
+- the **menu bar app**, if it is open;
+- otherwise **`fleet watch`**, for servers and orchestrators;
+- otherwise nothing: each command does one pass itself, as today.
+
+It watches the agents' log files for changes, so session states update in
+seconds. Limits are still read on a schedule, through the agents' own commands.
+
+**The local database is the meeting point.** Clients read it; only the loop and
+actions write it. There is no server to secure or version.
+
+### Database
+
+| Table | Holds | Change from today |
+|---|---|---|
+| `accounts` | Names, rules of use | joins `labels` and `account_policies` |
+| `folders`, `logins` | Folders and who was signed in when | renamed, carried over |
+| `requests` | Tokens per request, credited to an account | as now |
+| `forecasts` | What was predicted, and what happened | **new** |
+| `limits` | Each reading that changed (the forecast needs the history) | was in the event log |
+| `sessions` | One row per session: state, context size, `thread_id`, `continued_from` | **new**; was a snapshot in JSON |
+| `session_states` | When each session entered and left a state (§11) | **new** |
+| `suggestions` | Situation, step, reason, alternatives; open, taken, dismissed or out of date | **new** |
+| `actions` | What was run, its preview and result | **new** |
+| `rules` | Your standing rules | **new** |
+
+The general event log goes away. `requests` and `sessions` can be rebuilt from
+the agents' own files; `logins`, names, rules, suggestions and actions cannot, so
+upgrades must always carry those over.
+
+### What an adapter promises
+
+The contract keeps today's calls and gains two things:
+
+- **`abilities()`**: what this agent lets Fleet know and do. The interface shows
+  gaps as gaps.
+- **`start(folder, brief)`**: begin a session from a brief. This makes handing
+  over between agents possible, since a brief is only text.
+
+What each can do today, except the last row, which is new:
+
+| | Claude Code | Codex | Grok | OpenCode |
+|---|---|---|---|---|
+| Limits | yes | yes | monthly | none |
+| Working / idle | yes | from its log | yes | recent only |
+| Waiting for you | yes | no | no | no |
+| Continue in another folder | yes | fresh only | not yet | not yet |
+| Start from a brief | yes | to test | to test | to test |
+
+A new session has to be tied to its thread. Claude Code accepts a session id
+chosen in advance (`--session-id`); for the others, the brief carries a short
+reference that Fleet finds in the new log.
+
+## 7. Commands
+
+Ten, down from fifteen. Running `fleet` alone shows what needs you, then accounts.
+
+| Command | Does | Replaces |
+|---|---|---|
+| `fleet stuck` | What needs a step, the best one, and why | new |
+| `fleet sessions` | Work, running or recent | `sessions` |
+| `fleet run [account]` | Start an agent. Without an account: suggests one | `run` |
+| `fleet move <session> [--to account or agent]` | Move or hand over. Without `--to`: suggests | `continue` |
+| `fleet accounts` | Accounts, limits, folders; `add`, `name`, `login`, `rule`, `follow` | `status`, `account`, `accounts`, `homes` |
+| `fleet pick` | Accounts ranked by room | `pick` |
+| `fleet usage` | Tokens by account, project, model, day | `usage` |
+| `fleet watch` | Changes as they happen; runs the loop | `watch`, `sync` |
+| `fleet setup` | Connect agents, start at login, undo | `setup`, `autostart` |
+| `fleet mcp` | The same reads for agents without a shell | `mcp` |
+
+Conventions: reads take `--json`; actions take `--plan` (show, don't do); output
+goes to stdout and problems to stderr; nothing waits for a yes without a terminal;
+JSON carries a `schema` number from the first release.
+
+The local HTTP API (`fleet serve`) goes. Nobody is known to use it, commands and
+MCP cover the same reads, and an open port is one more thing to defend.
+
+## 8. Faces
+
+- **Panel.** Opens on "Needs you": suggestions with buttons, then accounts.
+- **Pet.** The top suggestion, always in sight (§10).
+- **Agents.** The skill and hooks use `fleet stuck --json` and `fleet move --plan`.
+
+## 9. The forecast
+
+**It answers "how much work still fits?", not "what time will I run out?".**
+
+We tried it on real readings before designing it: five weekly windows in use on
+one busy machine over one day, so treat the figures as a first hint.
+
+| Predicting a weekly limit | 1 h ahead | 3 h | 6 h |
+|---|---|---|---|
+| Assume nothing more is used | 1.0 | 3.1 | 6.1 |
+| Extend the last hour's pace | 1.1 | 3.7 | 6.1 |
+| Extend the last 24 hours' pace | 1.1 | 2.9 | 3.9 |
+| If we knew how much would be used | 0.2 | 0.5 | 0.9 |
+
+*(average error, in percentage points)*
+
+- **The limit side is predictable.** Weighted tokens (output and cache writes
+  count more, cache reads less) explain the percentage closely, and accounts on
+  the same plan cost about the same per 1%. The last row used a cost fitted on the
+  same day, so the true error will be larger.
+- **The human side isn't.** A short burst says little about the next hours. The
+  obvious "at this pace you run out at 6 pm" was no better than no forecast.
+
+So Fleet will:
+
+1. **Learn the cost of 1%** per plan and window from its own readings, and keep
+   checking it. A sudden change means the provider changed the plan, or the
+   account is used on another machine Fleet can't see.
+2. **Say what fits, in familiar units:** "room for about 3 more sessions like
+   today's", "this one fits; the migration probably doesn't".
+3. **Use it before work starts.** The best moment to avoid a stop is when choosing
+   the account, so `run` and `pick` use it first.
+4. **Give a range, or nothing.** With less than a day of history it says "can't
+   tell yet". Every forecast is stored and compared with what happened; the
+   accuracy is shown in Settings.
+
+It also covers the opposite case: allowance that will expire unused. "work
+resets tonight with 30% left" is a good moment for work that was waiting.
+
+This is arithmetic over local data. It needs no model.
+
+## 10. The pet
+
+**What it is for:** many agents run out of sight, and you need to know one thing:
+does anything need me? A notification interrupts and then is gone. A list must be
+opened. The pet sits in the corner of your eye, and stays honest until it's dealt
+with.
+
+### What it shows
+
+One mood for everything, the most urgent first:
+
+| Mood | When | What it does |
+|---|---|---|
+| **Needs you** | A question or permission is waiting | Looks at you; bubble names the work |
+| **Stopped** | Work hit a limit, or went quiet | Holds up the suggestion |
+| **Running low** | Running work probably won't fit | Looks tired; suggests a hand-over point |
+| **Working** | Agents are busy and fine | Busy, small movements |
+| **Done** | Something finished that you haven't seen | Holds the result until you look |
+| **Resting** | Nothing running | Sleeps, hardly moves |
+
+Under it, one small dot per running piece of work (at most five, then a number),
+so 20 sessions don't become 20 pets.
+
+### What it says
+
+One bubble at a time, with the reason and at most three choices:
+
+> **The upload fix stopped.** client is full for 2 days. personal has room, in another
+> organization.
+> **[Move to personal]  [Wait]  [More…]**
+
+> **Good morning.** Two pieces of work finished overnight, and one has a question.
+> **[Show me]**
+
+Dismissing a suggestion is remembered, and it doesn't come back unless the facts
+change. Repeated dismissals offer a rule: "Stop suggesting personal for this project?"
+
+### How it behaves
+
+- Click the pet: the panel. Click a button: the action, with its preview. Drag it
+  anywhere; it remembers where.
+- It never takes the keyboard, makes a sound, or covers a full-screen app. It
+  follows Focus modes and Reduce Motion, and has "Quiet for an hour".
+- While the pet is on, Fleet's notifications are off: one voice, not two.
+- Off by default. Offered once, after Fleet has first helped with a stopped
+  session, when its use is clear.
+
+### What it looks like
+
+Its own character, not another company's mascot: Fleet's mark come alive. The
+three rounded bars of the F become its body, and the middle bar, the meter, is
+its energy: full when there is room, low when there isn't. The logo itself never
+changes, as `design.md` says; the pet is separate.
+
+Characters are a folder with a drawing per mood and a short description, so
+people can make and share their own. They contain no code.
+
+### How it's built
+
+A second small, transparent window of the menu bar app, reading the same
+suggestions as the panel. It draws only when something changes. It needs the loop
+(§6) first: a pet that reacts a minute late looks broken.
+
+**Worth keeping if**, after two weeks, people who turned it on still have it on,
+and stopped work starts again sooner than before. Otherwise it goes.
+
+## 11. Productivity
+
+**Measure the work that didn't happen, not the person.** Agents make it easy to
+count tokens and lines, which say little. What people lose is time: work that
+stood still while something could have been done about it.
+
+On the same machine, over one day, open Claude Code sessions spent about **51
+session-hours stopped at a limit, 31 working, and 4 waiting for an answer** (more
+were open but idle). Some of the stopped ones may have been abandoned, so this is
+an upper bound. It still shows where to look first.
+
+| Question | Measure | What Fleet can do |
+|---|---|---|
+| What stood still? | Hours stopped at a limit while another allowed option had room | Suggest the step sooner |
+| What waited for me? | Time from "needs you" or "done" to your next reply | The pet; order by waiting time |
+| What went to waste? | Allowance left at a reset; tokens spent re-reading after moves | Say what fits; suggest a brief |
+| What came out of it? | Commits made on the branch while the work ran | Show them beside the work |
+| Where did it go? | Use by project, branch and model | `fleet usage` (exists) |
+
+### Where it shows
+
+- **The recap**, once a day and once a week: what finished, what's open, what
+  stood still and why, and one thing that would have helped. In the panel, from
+  the pet in the morning, and as `fleet usage --recap`, ready for a stand-up.
+- **The day ahead:** how much room each account has until its reset, and what is
+  waiting to be picked up.
+- **Beside each piece of work:** time working, time stopped, accounts used,
+  commits.
+
+### What it won't do
+
+- No score, ranking or streaks, and no "lines of code".
+- No comparing people, and nothing leaves the machine. A manager can't use Fleet
+  to watch a team.
+- No claim that Fleet caused a result. Commits are listed as "made while this
+  ran".
+
+## 12. Models
+
+Off by default. A model has one job: turn a sentence into a Fleet command or a
+rule, which you then confirm. Fleet's own data supplies every number. Session
+titles and transcripts are untrusted text, so a model never triggers an action.
+
+| Choice | Notes |
+|---|---|
+| Off | Buttons and set questions still work |
+| An API key, or a provider set up in OpenCode | Clear terms and cost |
+| A model on this computer | Private, offline; needs disk and memory |
+| "Ask Claude" | Opens a normal Claude Code session with the Fleet skill, in an account you pick |
+
+**Not offered: running Fleet's own chat in the background on a Claude
+subscription.** Anthropic's legal page tells products to use an API key. Opening
+Claude Code for you to use is different from Fleet using your plan as its engine.
+
+## 13. What we give up
+
+| Give up | Cost to us |
+|---|---|
+| "No background process" | Battery and memory to watch; must stay near zero when idle |
+| HTTP API | Someone may ask for it back |
+| Fully automatic switching at a limit | Some tools will offer it; we won't |
+| "Never makes a model call" | Becomes "off unless you turn it on" |
+| Equal treatment of agents | Claude Code is ahead; the gaps are visible |
+| The pet on every system at first | Linux and Windows get the panel |
+| Today's command names, JSON and database | Free now; expensive after the first release |
+
+What stays: adapters and their read limits, the credential safeguards, crediting
+requests to accounts, names, the design system.
+
+## 14. Risks
+
+1. **Provider terms change**, or we read them wrong. Keep §5 dated, and check it
+   before each release.
+2. **Agents change their files.** Say "can't tell", test against saved samples,
+   and fix adapters separately from the rest.
+3. **A wrong move costs more than a wrong number.** Preview, keep the original,
+   record the action.
+4. **Too many suggestions.** One per thread, and one at a time in the pet. If most
+   are dismissed, the rule behind them is wrong.
+5. **Growing into an orchestrator.** Check new ideas against §1.
+
+## 15. Order
+
+Each step is useful alone and can be released.
+
+| Step | Contents | Done when |
+|---|---|---|
+| 1. Shape | Words, commands, JSON, database with carry-over | Old data opens; docs match |
+| 2. Work | Sessions and threads, `stuck`, `move`, "Needs you" in the panel; time in each state is recorded from here on | A session stopped at a limit is moved in one click and stays one row |
+| 3. Alive | The loop with file watching, and the pet | A change shows within 2 seconds; idle cost is negligible; the test in §10 |
+| 4. Ahead | What still fits, in `run`, `pick` and suggestions | Beats "nothing changes" on stored forecasts |
+| 5. Recap | Time stopped and waiting, the daily and weekly recap | People read it twice |
+| 6. Words | Chat and standing rules | Useful with the model off |
+
+The code on GitHub is behind what is built, so the waiting commits should be
+pushed before step 1 starts.
+
+## 16. To decide
+
+1. **The purpose in §1.** Everything else follows from it.
+2. **The stricter rules in §5**, above all not suggesting another OpenAI account
+   at a limit, and never moving automatically between accounts of one provider.
+3. **Dropping the HTTP API.**
+4. **The pet's character** (§10): the mark come alive, or something else?
+
+Decided: the name stays **Fleet** (19 December 2026).
+
+## 17. Not known yet
+
+- How to bring the right terminal window or pane forward (Terminal, iTerm, tmux
+  and others all differ), and how to open new work next to the old.
+- Whether Codex, Grok and OpenCode start cleanly from a long brief.
+- How background use of `claude -p` counts against plans. Reports disagree and we
+  found no official page.
+- xAI's terms.
