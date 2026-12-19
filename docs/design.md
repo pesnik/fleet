@@ -47,10 +47,13 @@ numbers next to it carry the state.
 
 The mark is the menu bar icon, drawn in code as a template image (`mark()` in
 `crates/fleet-tray/src/main.rs`, on the same 24-unit grid as `mark.svg`), so
-macOS tints it for light, dark and tinted menu bars. Next to it is the number
-chosen in Settings: the usage of the signed-in account with the most room (the
-default: what you'd get if you switched now), the highest usage of any
-account, or nothing.
+macOS tints it for light, dark and tinted menu bars. The glyph fills about
+60% of the 18 pt image, like the system's own icons.
+
+By default the icon stands alone, as the battery icon does without its
+percentage. Settings can add a number: the usage of the signed-in account with
+the most room (its tightest limit), shown only when it reaches 80% ("When
+running low") or always.
 
 ## Tokens
 

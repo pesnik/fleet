@@ -206,7 +206,10 @@ const MARK: u32 = 36; // 18 pt at 2x
 fn mark() -> Vec<u8> {
     const N: u32 = MARK;
     const SS: u32 = 4; // supersampling per axis
-    let k = N as f32 / 24.0;
+                       // The glyph fills about 60% of the 18 pt image, like the system's own
+                       // menu bar icons; the strokes are a little lighter than in mark.svg.
+    let k = N as f32 / 24.0 * 0.78;
+    let o = N as f32 / 2.0 - 12.0 * k;
     // Capsules: (from, to, opacity), stroke 4 units wide.
     type Pt = (f32, f32);
     let caps: [(Pt, Pt, f32); 4] = [
@@ -227,12 +230,12 @@ fn mark() -> Vec<u8> {
             for sy in 0..SS {
                 for sx in 0..SS {
                     let p = (
-                        (x as f32 + (sx as f32 + 0.5) / SS as f32) / k,
-                        (y as f32 + (sy as f32 + 0.5) / SS as f32) / k,
+                        (x as f32 + (sx as f32 + 0.5) / SS as f32 - o) / k,
+                        (y as f32 + (sy as f32 + 0.5) / SS as f32 - o) / k,
                     );
                     a += caps
                         .iter()
-                        .filter(|(f, t, _)| dist(p, *f, *t) <= 2.0)
+                        .filter(|(f, t, _)| dist(p, *f, *t) <= 1.8)
                         .map(|c| c.2)
                         .fold(0.0, f32::max);
                 }
@@ -689,12 +692,13 @@ mod tests {
     #[test]
     fn the_mark_is_an_f_with_a_meter() {
         let alpha = |x: u32, y: u32| mark()[((y * MARK + x) * 4 + 3) as usize];
-        // 24-unit grid × 1.5 = pixels.
-        assert_eq!(alpha(9, 18), 255, "stem");
-        assert_eq!(alpha(24, 8), 255, "top arm");
-        assert_eq!(alpha(13, 18), 255, "meter, filled");
-        let track = alpha(22, 18);
+        // Pixel = 3.96 + grid unit × 1.17.
+        assert_eq!(alpha(10, 17), 255, "stem");
+        assert_eq!(alpha(17, 9), 255, "top arm");
+        assert_eq!(alpha(14, 17), 255, "meter, filled");
+        assert_eq!(alpha(1, 17), 0, "room around the glyph");
+        let track = alpha(20, 17);
         assert!(track > 60 && track < 110, "meter, track: {track}");
-        assert_eq!(alpha(24, 27), 0, "open under the meter");
+        assert_eq!(alpha(20, 22), 0, "open under the meter");
     }
 }

@@ -7,8 +7,12 @@ use std::path::PathBuf;
 
 use serde_json::{json, Value};
 
-/// What the menu bar shows next to the icon.
-pub const MENUBAR: &[&str] = &["best", "peak", "none"];
+/// What the menu bar shows next to the icon: nothing (the default, like the
+/// battery percentage), a number only when even the account with the most
+/// room is running low, or always that account's usage.
+pub const MENUBAR: &[&str] = &["none", "low", "best"];
+/// "Running low": the account with the most room has used this much.
+pub const LOW: f64 = 80.0;
 /// Minutes between background limit checks; 0 is never.
 pub const REFRESH: &[u64] = &[5, 15, 30, 0];
 /// The accent colour: Fleet's own violet, or the system's.
@@ -25,7 +29,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
-            menubar: "best".into(),
+            menubar: "none".into(),
             refresh_min: 5,
             notify: true,
             accent: "fleet".into(),
@@ -120,21 +124,21 @@ fn account_peak(a: &Value) -> Option<f64> {
         .reduce(f64::max)
 }
 
-/// The menu bar title for `mode`: "best" is the usage of the signed-in
-/// account with the most room (what you'd get if you switched now), "peak"
-/// the highest usage of any account, "none" no title.
+/// The menu bar title for `mode`. The number is the usage of the signed-in
+/// account with the most room (its tightest limit): what you'd get if you
+/// switched now. "low" shows it only from [`LOW`] up, "best" always.
 pub fn title(status: &Value, mode: &str) -> Option<String> {
-    let accounts = status["accounts"].as_array()?;
-    let n = match mode {
-        "peak" => accounts.iter().filter_map(account_peak).reduce(f64::max),
-        "best" => accounts
-            .iter()
-            .filter(|a| a["homes_now"].as_array().is_some_and(|h| !h.is_empty()))
-            .filter_map(account_peak)
-            .reduce(f64::min),
+    let best = status["accounts"]
+        .as_array()?
+        .iter()
+        .filter(|a| a["homes_now"].as_array().is_some_and(|h| !h.is_empty()))
+        .filter_map(account_peak)
+        .reduce(f64::min)?;
+    match mode {
+        "best" => Some(format!("{best:.0}%")),
+        "low" if best >= LOW => Some(format!("{best:.0}%")),
         _ => None,
-    }?;
-    Some(format!("{n:.0}%"))
+    }
 }
 
 /// Alerts for limit windows that crossed 80% or 100% since the last status.
@@ -232,8 +236,11 @@ mod tests {
     fn menu_bar_title_modes() {
         let s = status(10.0, 40.0);
         assert_eq!(title(&s, "best").as_deref(), Some("40%"));
-        assert_eq!(title(&s, "peak").as_deref(), Some("100%"));
+        assert_eq!(title(&s, "low"), None, "plenty of room");
         assert_eq!(title(&s, "none"), None);
+        let s = status(10.0, 85.0);
+        assert_eq!(title(&s, "low").as_deref(), Some("85%"));
+        assert_eq!(Settings::default().menubar, "none");
     }
 
     #[test]

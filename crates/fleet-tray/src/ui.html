@@ -448,7 +448,7 @@ function vSettings(){
     row('Open at login',a.supported?'Start Fleet in the menu bar when you log in':'Not supported on this system yet',sw('autostart',a.on,!a.supported))+
     row('Accent colour','Fleet violet, or your system accent',`<div class="seg">${[['fleet','Fleet'],['system','System']].map(([v,l])=>`<button data-setv="accent:${v}" class="${s.accent===v?'on':''}">${l}</button>`).join('')}</div>`)+
   `</div><h3>Menu bar</h3><div class="group">`+
-    row('Show','Next to the Fleet icon',pop('menubar',s.menubar,[['best','Account with most room'],['peak','Highest usage'],['none','Icon only']]))+
+    row('Show a number','Usage of your account with the most room, so you know when to switch',pop('menubar',s.menubar,[['none','Never'],['low','When running low'],['best','Always']]))+
     row('Check limits','In the background, with Claude Code’s own /usage. No model calls.',pop('refresh_min',s.refresh_min,[[5,'Every 5 min'],[15,'Every 15 min'],[30,'Every 30 min'],[0,'Never']]))+
   `</div><h3>Notifications</h3><div class="group">`+
     row('Limit alerts','When an account reaches 80% or 100% of a limit',sw('notify',s.notify))+
