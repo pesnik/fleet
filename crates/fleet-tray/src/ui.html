@@ -109,6 +109,10 @@ main::-webkit-scrollbar{width:8px}main::-webkit-scrollbar-thumb{background:var(-
 .lim .r{grid-column:2/4;font-size:10.5px;color:var(--label-2);margin-top:1px}
 .stale .bar{opacity:.5}.stale .p{color:var(--label-2)}
 .edit{border:none;box-shadow:0 0 0 2px var(--accent);border-radius:var(--r-inner);padding:3px 7px;font:inherit;background:var(--card);color:var(--label);width:160px}
+.field{flex:1;min-width:0;border:none;border-radius:var(--r-inner);padding:5px 9px;font:inherit;background:var(--fill);color:var(--label);outline:none}
+.field:focus{box-shadow:0 0 0 2px var(--accent)}.field::placeholder{color:var(--label-2)}
+.quote{margin:9px 0;padding:8px 11px;border-radius:var(--r-inner);background:var(--fill)}
+.lnk{background:none;padding:0;font:inherit;color:var(--accent);text-decoration:underline}.lnk:hover{background:none}
 
 /* Callouts: tinted by meaning. */
 .banner{background:color-mix(in srgb,var(--accent) 12%,var(--card));border-radius:var(--r-card);padding:10px 12px;margin-bottom:var(--s2);display:flex;gap:10px;align-items:center}
@@ -286,7 +290,7 @@ function tabs(){
   const waiting=(S.sessions||[]).filter(s=>s.status==='waiting'||s.status==='limited').length;
   const proposed=S.status?.proposed_homes||0;
   const t=[['accounts','Accounts',0],['sessions','Sessions',waiting],['usage','Usage',0],['homes','Homes',proposed]];
-  $('#nav').style.display=S.tab==='settings'?'none':'';
+  $('#nav').style.display=S.tab==='settings'||S.tab==='brain'?'none':'';
   $('#nav').innerHTML=t.map(([k,l,b])=>`<button data-tab="${k}" class="${S.tab===k?'on':''}">${l}${b?`<span class="badge">${b}</span>`:''}</button>`).join('');
 }
 
@@ -529,7 +533,61 @@ function vHomes(){
 function brainNote(b,pet){const p=b?.providers?.find(p=>p.name===b.use);
   if(!p)return 'Off. With a model of your choice you can ask it things in your own words.';
   const sees=p.local?'It’s on this computer; Fleet sends nothing anywhere else.':`Your questions, account names and limits, and session titles and folders go to ${esc(p.host)}. Never code, keys or conversations.`;
-  return `${esc(p.model)}. ${sees}${pet?'':' Turn the pet on to talk to it, or use <code>fleet ask</code>.'}`}
+  return sees+(pet?'':' Turn the pet on to talk to it, or use <code>fleet ask</code>.')}
+
+/* Setting up a brain: where, sign in, Fleet finds a model, use it. Each step is
+   `fleet brain step`, the same as in the terminal. B is null outside of it. */
+let B=null,bstep=0;
+function openBrain(){B={step:'where',addr:'',key:'',q:''};S.tab='brain';render();$('#main').scrollTop=0;
+  call('brainstep',{op:'places'}).then(r=>{if(B&&r.ok){B.here=r.data.here;render()}})}
+function closeBrain(){B=null;bstep++;S.tab='settings';load('settings');render()}
+// Ask for one step. An answer nobody waits for any more is dropped.
+async function bask(msg,args,then){const n=++bstep;Object.assign(B,{busy:msg,err:null});render();
+  const r=await call('brainstep',args);if(!B||n!==bstep)return;
+  B.busy=null;if(r.ok)then(r.data);else B.err=r.error;render()}
+function bconnected(d){
+  if(d.needs_key){B.err=B.key||B.step==='key'?d.needs_key:null;B.key='';B.step='key';return}
+  Object.assign(B,{key:'',name:d.name,models:d.models});if(B.change)B.step='list';else btry()}
+function bconnect(place,key){B.place=place;bask(`Connecting to ${place}…`,key?{op:'connect',place,key}:{op:'connect',place},bconnected)}
+function bsignin(place){B.place=place;bask('Finish signing in in your browser. Fleet comes back by itself.',{op:'signin',place},d=>{call('front');bconnected(d)})}
+function btry(model){B.step='list'; // where a failure leads
+  bask(model?`Trying ${model}…`:'Finding a model that answers right and fast…',{op:'try',name:B.name,...(model?{model}:{})},d=>{if(!d.choose){B.step='result';B.t=d}})}
+async function buse(){const t=B.t;bask('Saving…',{op:'use',name:B.name,model:t.model,quiet:t.quiet,form:t.form},closeBrain)}
+function vBrain(){
+  const row=(t,sub,ctl)=>`<div class="set"><div class="t"><b>${t}</b>${sub?`<span>${sub}</span>`:''}</div>${ctl}</div>`;
+  const first=B.busy||B.step==='where'||B.change;
+  const head=`<div class="row" style="margin:0 6px 8px"><b style="flex:1;font-size:13px">${B.step==='list'&&!B.busy?'Choose a model':'A brain to talk with'}</b><button class="small" data-b="${first?'close':'back'}">${first?'Cancel':'Back'}</button></div>`;
+  if(B.busy)return head+`<div class="card" style="text-align:center;padding:26px 16px"><span class="spin"></span><div class="mut" style="margin-top:10px">${esc(B.busy)}</div></div>`;
+  const err=B.err?`<div class="err">${esc(B.err)}</div>`:'';
+  const field=(id,ph,more='')=>`<input class="field" id="b-${id}" data-bfield="${id}" value="${esc(B[id])}" placeholder="${ph}" aria-label="${ph}" spellcheck="false" autocomplete="off" ${more}>`;
+  if(B.step==='key')return head+err+`<div class="card"><b>${esc(B.place==='openrouter'?'OpenRouter':B.place.replace(/^https?:\/\//,''))} wants a key</b><div class="mut small" style="margin:2px 0 9px">It’s kept safe on this computer, and sent only there.</div>
+    <div class="row">${field('key','Paste the key','type="password"')}<button class="pri" data-b="key">Connect</button></div></div>`;
+  if(B.step==='result'){const t=B.t;return head+err+`<div class="card"><b style="font-size:14px">${esc(t.title)}</b>
+    <div class="mut small">Answered in ${t.secs} s${t.price?` · ${esc(t.price)}`:''}${t.right?'':' · it missed the point of the test question'}</div>
+    <div class="quote">${esc(t.say)}</div>
+    <div class="mut small">${esc(t.sees)}${t.open?' This address is http: others on the network could read it too.':''}</div>
+    <div class="row" style="margin-top:11px"><button class="pri" data-b="use">Use it</button>${B.models.length>1?'<button data-b="list">Other models</button>':''}</div></div>`}
+  if(B.step==='list'){const words=B.q.toLowerCase().split(/\s+/),all=B.models||[],fit=all.filter(m=>words.every(w=>(m.id+' '+m.name).toLowerCase().includes(w)));
+    return head+err+(all.length>8?`<div style="display:flex;margin-bottom:8px">${field('q',`Search ${all.length} models`)}</div>`:'')+
+    (fit.length?`<div class="group">${fit.slice(0,50).map(m=>row(esc(m.name),esc(m.price||(m.name===m.id?'':m.id)),`<button class="small" data-btry="${esc(m.id)}">Try</button>`)).join('')}</div>`:'<div class="empty">No model has that in its name.</div>')+
+    (fit.length>50?`<div class="mut small" style="text-align:center">and ${fit.length-50} more</div>`:'')}
+  const on=(B.here||[]).filter(p=>p.models!=null);
+  return head+err+`<div class="group">`+
+    row('OpenRouter','Hundreds of models. Sign in, and Fleet finds a good one that costs cents. <button class="lnk" data-b="haskey">I have a key</button>',`<button class="pri small" data-b="signin">Sign in…</button>`)+
+    `</div><h3>Your own server or gateway</h3><div class="group"><div class="set">${field('addr','Its address, like llm.example.com')}<button class="small" data-b="addr">Connect</button></div></div>`+
+    `<h3>On this computer</h3><div class="group">`+(on.map(p=>row(p.name,`Models: ${p.models}`,`<button class="small" data-bplace="${p.id}">Use</button>`)).join('')||
+      row(B.here?'Nothing is running':'Looking…','Start Ollama, llama.cpp or LM Studio and it shows up here.',B.here?'<button class="small" data-b="open">Look again</button>':''))+`</div>`}
+// Clicks and Enter in it.
+function bdo(what){
+  if(what==='close')return closeBrain();
+  if(what==='open')return openBrain();
+  if(what==='back'){B.err=null;B.step=B.step==='list'&&B.t?'result':'where';return render()}
+  if(what==='signin')return bsignin('openrouter');
+  if(what==='haskey'){Object.assign(B,{place:'openrouter',step:'key',err:null});return render()}
+  if(what==='addr'){if(B.addr.trim())bconnect(B.addr.trim());return}
+  if(what==='key'){if(B.key.trim())bconnect(B.place,B.key.trim());return}
+  if(what==='list'){B.step='list';render();$('#main').scrollTop=0;return}
+  if(what==='use')return buse()}
 function vSettings(){
   const d=S.settings;
   if(!d)return S.err.settings?`<div class="err">${esc(S.err.settings)}</div>`:`<div class="empty"><span class="spin"></span></div>`;
@@ -537,6 +595,7 @@ function vSettings(){
   const sw=(k,on,off)=>`<input type="checkbox" class="switch" data-set="${k}" aria-label="${k}" ${on?'checked':''} ${off?'disabled':''}>`;
   const pop=(k,val,opts)=>`<span class="pop"><select data-set="${k}">${opts.map(([v,l])=>`<option value="${v}" ${String(v)===String(val)?'selected':''}>${l}</option>`).join('')}</select>${I.chev}</span>`;
   const row=(t,sub,ctl)=>`<div class="set"><div class="t"><b>${t}</b>${sub?`<span>${sub}</span>`:''}</div>${ctl}</div>`;
+  const able=(d.brain?.providers||[]).filter(p=>p.model),used=able.find(p=>p.name===d.brain.use);
   const plan=S.setupplan;let plug;
   if(S.err.setupplan)plug=`Couldn't check: ${S.err.setupplan}`;
   else if(!plan)plug='Checking each folder…';
@@ -556,8 +615,8 @@ function vSettings(){
     (s.pet?row('Show sessions','A small one beside it for each piece of running work',sw('pet_crew',s.pet_crew))+row('Free to roam','Walks and leaps along the bottom of the screen. Off, it stays where you put it.',sw('pet_roam',s.pet_roam)):'')+
     (s.pet?row('Size','Automatic fits it to the screen it’s on',`<div class="seg">${[['small','Small'],['auto','Automatic'],['large','Large']].map(([v,l])=>`<button data-setv="pet_size:${v}" class="${s.pet_size===v?'on':''}">${l}</button>`).join('')}</div>`):'')+
   `</div><h3>Brain</h3><div class="group">`+
-    row('Talk to the pet',brainNote(d.brain,s.pet),(d.brain?.providers||[]).length?`<span class="pop"><select data-brain aria-label="Brain"><option value="">Off</option>${d.brain.providers.map(p=>`<option ${p.name===d.brain.use?'selected':''}>${esc(p.name)}</option>`).join('')}</select>${I.chev}</span>`:'')+
-    row('Add a brain','Your own server, OpenRouter, or a model on this computer',`<button class="small" data-act="brainadd" title="Opens fleet brain add in Terminal; it shows what is sent and asks first">Add…</button>`)+
+    row('Talk to the pet',brainNote(d.brain,s.pet),able.length?`<span class="pop"><select data-brain aria-label="Brain"><option value="">Off</option>${able.map(p=>`<option value="${esc(p.name)}" ${p.name===d.brain.use?'selected':''}>${esc(p.place||p.host)}</option>`).join('')}</select>${I.chev}</span>`:`<button class="small pri" data-act="brain">Set up…</button>`)+
+    (able.length?row('Model',esc(used?.model||'Off'),used?`<button class="small" data-act="brainmodel">Change…</button>`:'')+row('Another place','Your own server, OpenRouter, or this computer','<button class="small" data-act="brain">Add…</button>'):'')+
   `</div><h3>Notifications</h3><div class="group">`+
     row('Limit alerts','When an account reaches 80% or 100% of a limit',sw('notify',s.notify&&!s.pet,s.pet))+
   `</div><h3>Agents</h3><div class="group">`+
@@ -574,9 +633,11 @@ function render(){
   $('#sub').textContent=st?`${n} account${n===1?'':'s'} · ${(S.sessions||[]).length} sessions`:'loading…';
   const busy=S.busy.status||S.busy.probe;$('#refresh').innerHTML=busy?'<span class="spin"></span>':I.refresh;
   $('#foot').textContent='Updated '+new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'});
-  $('#gear').innerHTML=I.gear;$('#gear').classList.toggle('on',S.tab==='settings');
-  const v={accounts:vAccounts,sessions:vSessions,usage:vUsage,homes:vHomes,settings:vSettings}[S.tab]();
-  const m=$('#main'),top=m.scrollTop;m.innerHTML=v;m.scrollTop=top;
+  $('#gear').innerHTML=I.gear;$('#gear').classList.toggle('on',S.tab==='settings'||S.tab==='brain');
+  const v={accounts:vAccounts,sessions:vSessions,usage:vUsage,homes:vHomes,settings:vSettings,brain:vBrain}[S.tab]();
+  const m=$('#main'),top=m.scrollTop,at=document.activeElement?.dataset?.bfield,sel=at&&document.activeElement.selectionStart;m.innerHTML=v;m.scrollTop=top;
+  // What you type in the brain's fields outlives a redraw; the key and the search are what you came for.
+  const bf=B&&S.tab==='brain'&&$('#b-'+(at||(B.step==='key'?'key':'q')));if(bf){bf.focus();if(sel!=null)bf.setSelectionRange(sel,sel)}
   const an=$('#addname');if(an&&document.activeElement!==an){an.focus();an.setSelectionRange(an.value.length,an.value.length)}
   const ed=$('#ed');if(ed&&document.activeElement!==ed){ed.focus();ed.select();ed.onkeydown=e=>{if(e.key==='Enter')saveLabel(S.edit);if(e.key==='Escape'){S.edit=null;render()}}}
 }
@@ -586,6 +647,9 @@ document.addEventListener('click',async e=>{
   const b=e.target.closest('button');if(!b)return;
   // A mouse click shouldn't leave a keyboard focus ring behind.
   if(e.detail>0)b.blur();
+  if(b.dataset.b)return bdo(b.dataset.b);
+  if(b.dataset.btry)return btry(b.dataset.btry);
+  if(b.dataset.bplace)return bconnect(b.dataset.bplace);
   if(b.dataset.tab){S.tab=b.dataset.tab;if(S.tab==='usage'&&!S.usage[usageKey()])load('usage');render();$('#main').scrollTop=0;return}
   if(b.dataset.sview){S.sview=b.dataset.sview;if(S.sview==='recent')load('recent');render();return}
   if(b.dataset.range){S.range=b.dataset.range;render();load('usage');return}
@@ -596,12 +660,14 @@ document.addEventListener('click',async e=>{
   if(b.dataset.agent!=null){S.agent=b.dataset.agent||null;if(S.tab==='usage')load('usage');render();$('#main').scrollTop=0;return}
   if(b.dataset.addagent){S.add.agent=b.dataset.addagent;render();return}
   const act=b.dataset.act;
+  if(act==='brain')return openBrain();
+  if(act==='brainmodel'){const n=S.settings.brain.use;openBrain();B.change=true;return bconnect(n)}
   if(act==='addopen'){S.add={agent:S.agent||Object.keys(S.status?.agents||{})[0]||'',label:''};render();return}
   if(act==='addcancel'){S.add=null;render();return}
   if(act==='addgo'){addGo();return}
   if(act==='closeset')closeSettings();
   else if(act==='quit')call('quit');
-  else if(act==='setup'||act==='brainadd'||act==='datadir'||act==='repo'){const r=await call(act);if(!r.ok){S.err.settings=r.error;render()}}
+  else if(act==='setup'||act==='datadir'||act==='repo'){const r=await call(act);if(!r.ok){S.err.settings=r.error;render()}}
   else if(act==='step'){b.disabled=true;const r=await call('step',{id:b.dataset.id,step:b.dataset.step});S.err.probe=r.ok?null:r.error;load('stuck');render()}
   else if(act==='label'){S.edit=b.dataset.a;render()}
   else if(act==='savelabel')saveLabel(b.dataset.a);
@@ -629,8 +695,11 @@ document.addEventListener('change',async e=>{
   const r=await call('continue',{session:sel.dataset.s,home,fresh});
   if(!r.ok){S.err.sessions=r.error;render()}else sel.value='';
 });
-document.addEventListener('input',e=>{if(e.target.id==='addname'&&S.add)S.add.label=e.target.value});
+document.addEventListener('input',e=>{const bf=e.target.dataset.bfield;if(bf){B[bf]=e.target.value;if(bf==='q')render();return}
+  if(e.target.id==='addname'&&S.add)S.add.label=e.target.value});
 document.addEventListener('keydown',e=>{
+  const bf=e.target.dataset?.bfield;
+  if(bf){if(e.key==='Enter'&&bf!=='q')bdo(bf);if(e.key==='Escape')closeBrain();return}
   if(e.target.id==='addname'){if(e.key==='Enter'){addGo();return}if(e.key==='Escape'){S.add=null;render();return}}
   if(e.metaKey&&e.key===','){e.preventDefault();S.tab==='settings'?closeSettings():openSettings();return}
   if(e.key==='Escape'&&!S.edit){if(S.tab==='settings')closeSettings();else call('hide')}});

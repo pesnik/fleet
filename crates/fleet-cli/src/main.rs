@@ -1,6 +1,7 @@
 //! `fleet`: command-line tool, local API server and MCP server.
 
 mod brain;
+mod brain_add;
 mod completions;
 mod hooks;
 mod mcp;

@@ -171,6 +171,7 @@ fn tell_fleet(argv: &[String], said: Option<String>) -> Value {
                 .find(|l| !l.trim().is_empty())
                 .unwrap_or("");
             if !o.status.success() {
+                let err = err.strip_prefix("fleet: ").unwrap_or(err);
                 return json!({"ok": false, "error": if err.is_empty() { "fleet failed" } else { err }});
             }
             let data = serde_json::from_slice::<Value>(&o.stdout)
@@ -837,9 +838,19 @@ fn main() {
                             run_fleet(&["autostart".into(), on.into(), "--json".into()])
                         });
                     }
-                    "brainadd" => {
-                        window.set_visible(false);
-                        spawn(&proxy, id, || open_in_terminal(&["brain", "add"]));
+                    // A key may be in it, so it goes over standard input.
+                    "brainstep" => {
+                        let argv = ["brain".to_string(), "step".into()];
+                        spawn(&proxy, id, move || {
+                            tell_fleet(&argv, Some(args.to_string()))
+                        });
+                    }
+                    // Back from the browser.
+                    "front" => {
+                        if let Some(r) = last_rect.or_else(|| tray.as_ref().and_then(|t| t.rect()))
+                        {
+                            show_at(&window, &webview, r);
+                        }
                     }
                     "setup" => {
                         window.set_visible(false);

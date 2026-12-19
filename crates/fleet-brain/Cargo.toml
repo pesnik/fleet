@@ -11,6 +11,9 @@ homepage.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+base64 = "0.22"
+getrandom = "0.2"
+sha2 = "0.10"
 ureq = { version = "3.6", default-features = false, features = ["rustls", "gzip", "json", "platform-verifier"] }
 
 [dev-dependencies]

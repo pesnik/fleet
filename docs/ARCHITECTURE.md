@@ -428,8 +428,15 @@ works without it.
 gateways (LiteLLM), services (OpenRouter) and programs on this computer (Ollama,
 llama.cpp, LM Studio) all speak the OpenAI protocol. The well-known ones are rows
 in a table, not code. They differ in how to switch off long thinking and how
-strictly they can hold a reply to a form; `fleet brain add` finds that out with
-made-up facts, and shows what will be sent before anything is.
+strictly they can hold a reply to a form; Fleet finds that out with made-up facts.
+
+**Nobody has to know models.** Say where; sign in in the browser where a service
+has that, or give a key. Fleet then tries a few models side by side with made-up
+facts: the most used ones that cost cents and can keep to a form, one per maker.
+It proposes the one that points at the right step, makes nothing up, and is fastest,
+with its price and what it will get to see. *Other models* lists the rest. Settings
+and `fleet brain add` go through the same steps (`brain_add.rs`). A sign-in is kept
+as soon as it works, so a busy model never means starting over.
 
 **Fleet decides, the model words it** (`crates/fleet-brain`). With each question it
 gets short facts and the steps Fleet would offer anyway. It returns a sentence, one

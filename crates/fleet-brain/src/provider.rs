@@ -20,6 +20,19 @@ pub struct Preset {
     /// What its documentation says about asking for a short answer. One that
     /// ignores the wrong switch thinks for minutes, so it isn't left to trying.
     pub quiet: Quiet,
+    /// Asks for the list of models most used first, and only those that can hold
+    /// a reply to a form.
+    pub list: &'static str,
+    /// Answers only to a good key; where the list of models is open to all.
+    pub check: Option<&'static str>,
+    /// Signing in in the browser gives a key, so that nobody has to copy one.
+    pub sign_in: Option<SignIn>,
+}
+
+/// OAuth with PKCE: the page to open, and where its code is turned into a key.
+pub struct SignIn {
+    pub page: &'static str,
+    pub keys: &'static str,
 }
 
 pub const PRESETS: &[Preset] = &[
@@ -29,6 +42,12 @@ pub const PRESETS: &[Preset] = &[
         url: "https://openrouter.ai/api/v1",
         local: false,
         quiet: Quiet::Reasoning,
+        list: "?sort=most-popular&supported_parameters=structured_outputs",
+        check: Some("/key"),
+        sign_in: Some(SignIn {
+            page: "https://openrouter.ai/auth",
+            keys: "https://openrouter.ai/api/v1/auth/keys",
+        }),
     },
     Preset {
         id: "ollama",
@@ -36,6 +55,9 @@ pub const PRESETS: &[Preset] = &[
         url: "http://localhost:11434/v1",
         local: true,
         quiet: Quiet::Effort,
+        list: "",
+        check: None,
+        sign_in: None,
     },
     Preset {
         id: "llamacpp",
@@ -43,6 +65,9 @@ pub const PRESETS: &[Preset] = &[
         url: "http://localhost:8080/v1",
         local: true,
         quiet: Quiet::Template,
+        list: "",
+        check: None,
+        sign_in: None,
     },
     Preset {
         id: "lmstudio",
@@ -50,6 +75,9 @@ pub const PRESETS: &[Preset] = &[
         url: "http://localhost:1234/v1",
         local: true,
         quiet: Quiet::Effort,
+        list: "",
+        check: None,
+        sign_in: None,
     },
 ];
 
@@ -165,6 +193,10 @@ fn is_local(url: &str) -> bool {
 }
 
 impl Provider {
+    pub fn preset(&self) -> Option<&'static Preset> {
+        PRESETS.iter().find(|q| q.url == self.url)
+    }
+
     pub fn host(&self) -> &str {
         host_of(&self.url)
     }
@@ -269,12 +301,18 @@ impl Brains {
 
     /// The one in use. None when it is off.
     pub fn current(&self) -> Option<&Provider> {
-        self.get(self.active.as_deref()?).ok()
+        let p = self.get(self.active.as_deref()?).ok()?;
+        (!p.model.is_empty()).then_some(p)
     }
 
     /// Add it, or replace the one with its name, and use it.
     pub fn put(&mut self, p: Provider) {
         self.active = Some(p.name.clone());
+        self.keep(p);
+    }
+
+    /// The same without using it: signed in, and no model chosen yet.
+    pub fn keep(&mut self, p: Provider) {
         match self.providers.iter_mut().find(|q| q.name == p.name) {
             Some(q) => *q = p,
             None => self.providers.push(p),
@@ -295,7 +333,7 @@ impl Brains {
 
     /// What the faces show: no key, nor where it is.
     pub fn to_json(&self) -> Value {
-        let one = |p: &Provider| json!({"name": p.name, "model": p.model, "host": p.host(), "local": p.local()});
+        let one = |p: &Provider| json!({"name": p.name, "model": p.model, "host": p.host(), "local": p.local(), "place": p.preset().map(|q| q.name)});
         json!({
             "use": self.current().map(|p| &p.name),
             "providers": self.providers.iter().map(one).collect::<Vec<_>>(),

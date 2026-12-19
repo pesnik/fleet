@@ -2,14 +2,15 @@
 //! provider in use.
 
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Result};
 use serde_json::{json, Value};
 use ureq::tls::{RootCerts, TlsConfig};
 use ureq::Agent;
 
-use crate::provider::{Form, Key, NeedsKey, Provider, Quiet, PRESETS};
+use crate::catalog::Trial;
+use crate::provider::{Form, Key, NeedsKey, Provider, Quiet};
 use crate::talk::{Question, Reply, Step};
 
 /// Someone is waiting for an answer.
@@ -93,7 +94,10 @@ fn understood(
         }
         402 => other(format!("{host} says there is no credit left{why}")),
         404 => other(format!("{host} doesn't know this address or model{why}")),
-        429 => other(format!("{host} is at its limit right now{why}")),
+        429 => other(format!(
+            "{} is busy or at its limit right now{why}",
+            if p.model.is_empty() { host } else { &p.model }
+        )),
         _ => other(format!("{host} has a problem ({status}){why}")),
     }
 }
@@ -107,19 +111,26 @@ impl From<Trouble> for anyhow::Error {
     }
 }
 
-/// The models a provider has, by name. `patience`: how long to wait for a list.
-pub fn models(p: &Provider, dir: &Path, patience: Duration) -> Result<Vec<String>> {
-    let mut req = agent(patience).get(format!("{}/models", p.url));
+/// Read something from the provider. `patience`: how long to wait.
+pub(crate) fn get(p: &Provider, path: &str, dir: &Path, patience: Duration) -> Result<Value> {
+    let mut req = agent(patience).get(format!("{}{path}", p.url));
     if let Some(k) = p.secret(dir)? {
         req = req.header("Authorization", format!("Bearer {k}"));
     }
-    let v = understood(p, req.call())?;
-    let all = v["data"].as_array().or(v["models"].as_array());
-    let name = |m: &Value| m["id"].as_str().or(m["name"].as_str()).map(String::from);
-    let mut names: Vec<String> = all.into_iter().flatten().filter_map(name).collect();
-    names.sort();
-    names.dedup();
-    Ok(names)
+    Ok(understood(p, req.call())?)
+}
+
+/// Turn the code of a sign-in into a key.
+pub(crate) fn key_for(url: &str, code: &Value) -> Result<String> {
+    let mut r = agent(PATIENCE)
+        .post(url)
+        .send_json(code)
+        .map_err(|e| anyhow!("the sign-in can't be finished: {e}"))?;
+    let v: Value = r.body_mut().read_json().unwrap_or(Value::Null);
+    match v["key"].as_str() {
+        Some(k) if r.status().is_success() => Ok(k.to_string()),
+        _ => bail!("the sign-in wasn't accepted: {}", said(&v)),
+    }
 }
 
 fn body(p: &Provider, q: &Question, quiet: Quiet, form: Form, again: &[Value]) -> Value {
@@ -190,7 +201,7 @@ impl Question<'_> {
 
 /// Find how this server wants to be asked, with made-up facts: nothing of the
 /// person's is sent. The strictest form that works, and the shortest thinking.
-pub fn try_out(p: &Provider, dir: &Path) -> Result<(Provider, Reply)> {
+pub fn try_out(p: &Provider, dir: &Path) -> Result<Trial> {
     let steps = [Step {
         id: "s1".into(),
         label: "Move \"Example\" to spare".into(),
@@ -203,7 +214,7 @@ pub fn try_out(p: &Provider, dir: &Path) -> Result<(Provider, Reply)> {
         text: "Hello! My example is stuck. What now?",
     };
     let key = p.secret(dir)?;
-    let known = PRESETS.iter().find(|q| q.url == p.url).map(|q| q.quiet);
+    let known = p.preset().map(|q| q.quiet);
     let mut order = vec![known.unwrap_or(Quiet::Template)];
     for q in [Quiet::Template, Quiet::Effort, Quiet::Unset] {
         if !order.contains(&q) {
@@ -213,17 +224,23 @@ pub fn try_out(p: &Provider, dir: &Path) -> Result<(Provider, Reply)> {
     let mut last = None;
     for quiet in order {
         for form in [Form::Schema, Form::Json, Form::Free] {
+            let start = Instant::now();
             match post(p, key.as_deref(), &body(p, &q, quiet, form, &[])) {
                 // It spent all its room on thinking: the switch did nothing.
                 Ok(text) if text.trim().is_empty() => break,
                 Ok(text) => {
-                    if let Some(r) = q.read(&text) {
-                        let found = Provider {
-                            quiet,
-                            form,
-                            ..p.clone()
-                        };
-                        return Ok((found, r));
+                    if let Some(reply) = q.read(&text) {
+                        return Ok(Trial {
+                            secs: start.elapsed().as_secs_f32(),
+                            right: reply.step.as_deref() == Some("s1")
+                                && q.made_up(&reply).is_empty(),
+                            provider: Provider {
+                                quiet,
+                                form,
+                                ..p.clone()
+                            },
+                            reply,
+                        });
                     }
                 }
                 Err(Trouble::Form(m)) => last = Some(m),
@@ -241,16 +258,16 @@ pub fn try_out(p: &Provider, dir: &Path) -> Result<(Provider, Reply)> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
     use std::sync::{Arc, Mutex};
 
-    type Seen = Arc<Mutex<Vec<(String, Value)>>>;
+    pub type Seen = Arc<Mutex<Vec<(String, Value)>>>;
 
     /// A model server that answers each request with what `f` says.
-    fn server(f: impl Fn(usize, &Value) -> (u16, Value) + Send + 'static) -> (Provider, Seen) {
+    pub fn server(f: impl Fn(usize, &Value) -> (u16, Value) + Send + 'static) -> (Provider, Seen) {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/v1", l.local_addr().unwrap());
         let seen = Seen::default();
@@ -291,7 +308,7 @@ mod tests {
         (p, seen)
     }
 
-    fn says(text: &str) -> Value {
+    pub fn says(text: &str) -> Value {
         let content = json!({"act": "nod", "say": text, "step": "s1"}).to_string();
         json!({"choices": [{"message": {"content": content}}]})
     }
@@ -337,9 +354,12 @@ mod tests {
                 None => (200, says("Hello")),
             }
         });
-        let (p, r) = try_out(&p, Path::new("/nowhere")).unwrap();
-        assert_eq!((p.quiet, p.form), (Quiet::Unset, Form::Free));
-        assert_eq!(r.step.as_deref(), Some("s1"));
+        let t = try_out(&p, Path::new("/nowhere")).unwrap();
+        assert_eq!(
+            (t.provider.quiet, t.provider.form),
+            (Quiet::Unset, Form::Free)
+        );
+        assert!(t.right);
     }
 
     #[test]
@@ -348,7 +368,7 @@ mod tests {
             Some("none") => (200, says("Hello")),
             _ => (200, json!({"choices": [{"message": {"content": ""}}]})),
         });
-        let (p, _) = try_out(&p, Path::new("/nowhere")).unwrap();
+        let p = try_out(&p, Path::new("/nowhere")).unwrap().provider;
         assert_eq!((p.quiet, p.form), (Quiet::Effort, Form::Schema));
         assert_eq!(seen.lock().unwrap().len(), 2);
     }
@@ -362,14 +382,20 @@ mod tests {
             e.to_string()
         };
         assert!(no(401).contains("didn't accept the key: nope"));
-        assert!(no(429).contains("at its limit"));
+        assert!(no(429).contains("m is busy"));
         assert!(no(302).contains("another address"));
         let gone = Provider {
             url: "http://127.0.0.1:9/v1".into(),
             key: Key::None,
             ..server(|_, _| (200, Value::Null)).0
         };
-        let e = models(&gone, Path::new("/nowhere"), Duration::from_secs(2)).unwrap_err();
+        let e = get(
+            &gone,
+            "/models",
+            Path::new("/nowhere"),
+            Duration::from_secs(2),
+        )
+        .unwrap_err();
         assert!(e.to_string().contains("is it running?"));
     }
 }

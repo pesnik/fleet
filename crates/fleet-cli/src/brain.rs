@@ -1,16 +1,14 @@
 //! `fleet brain` and `fleet ask`: the model the person chose, and what it gets
 //! to see. The rules for what it may say are in the `fleet-brain` crate.
 
-use std::io::{IsTerminal, Write};
-use std::path::Path;
-use std::time::{Duration, Instant};
+use std::io::IsTerminal;
 
 use anyhow::{bail, Result};
 use chrono::{DateTime, Local, Utc};
 use clap::Subcommand;
 use clap_complete::engine::ArgValueCompleter;
-use fleet_brain::provider::{check_name, save_key, tidy_url, Form, NeedsKey, Quiet};
-use fleet_brain::{models, try_out, Act, Brains, Key, Provider, Question, Step, Turn, PRESETS};
+use fleet_brain::provider::save_key;
+use fleet_brain::{try_out, Act, Brains, Key, Provider, Question, Step, Turn};
 use fleet_core::model::SessionStatus;
 use fleet_core::pick::Verdict;
 use fleet_core::store::{GroupBy, Store};
@@ -19,13 +17,14 @@ use fleet_core::LimitMode;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::brain_add::{self, Asked};
 use crate::completions;
 use crate::setup::data_dir;
 
 #[derive(Subcommand)]
 pub enum BrainCmd {
-    /// Add one and use it. Asks what it needs to know, tries it with made-up
-    /// facts, and shows what will be sent before anything is.
+    /// Add one: say where, sign in, and Fleet finds a good model there. It shows
+    /// what will be sent before anything is.
     Add {
         /// openrouter, ollama, llamacpp, lmstudio, or the address of a server
         /// that speaks the OpenAI protocol (vLLM, SGLang, LiteLLM, ...).
@@ -50,6 +49,16 @@ pub enum BrainCmd {
         #[arg(add = ArgValueCompleter::new(completions::brains))]
         name: String,
     },
+    /// Choose another model for one.
+    Model {
+        #[arg(add = ArgValueCompleter::new(completions::brains))]
+        name: Option<String>,
+        #[arg(long)]
+        model: Option<String>,
+    },
+    /// For the menu bar app: one step of adding, as JSON.
+    #[command(hide = true)]
+    Step,
     /// Use none. They stay on the list.
     Off,
     /// Save a new key for one.
@@ -87,7 +96,11 @@ pub fn list(as_json: bool) -> Result<u8> {
         } else {
             "○"
         };
-        println!("{mark} {}  {} at {}", p.name, p.model, p.host());
+        let model = match p.model.as_str() {
+            "" => "no model yet",
+            m => m,
+        };
+        println!("{mark} {}  {model} at {}", p.name, p.host());
     }
     if now.is_none() {
         println!("Off. `fleet brain use NAME` turns one on.");
@@ -112,10 +125,20 @@ pub fn run(cmd: BrainCmd) -> Result<u8> {
                 (_, Some(c)) => Some(Key::Command(c)),
                 _ => None,
             };
-            return add(&dir, b, place, model, name, key, yes);
+            let asked = Asked {
+                place,
+                name,
+                model,
+                key,
+                yes,
+            };
+            return brain_add::add(&dir, asked);
         }
         BrainCmd::Use { name } => {
             let p = b.get(&name)?;
+            if p.model.is_empty() {
+                bail!("{name} has no model yet; `fleet brain model {name}` chooses one");
+            }
             println!("Using {name}: {} at {}.", p.model, p.host());
             b.active = Some(name);
         }
@@ -123,17 +146,34 @@ pub fn run(cmd: BrainCmd) -> Result<u8> {
             b.active = None;
             println!("Off. Nothing is sent anywhere.");
         }
+        BrainCmd::Model { name, model } => {
+            let p = match &name {
+                Some(n) => b.get(n)?,
+                None => match (b.current(), b.providers.as_slice()) {
+                    (Some(p), _) => p,
+                    (None, [one]) => one,
+                    _ => current(&b)?,
+                },
+            };
+            return brain_add::change_model(&dir, p, model);
+        }
+        BrainCmd::Step => {
+            crate::print_json(&brain_add::step(&dir)?);
+            return Ok(0);
+        }
         BrainCmd::Key { name } => {
-            let mut p = b.get(&name)?.clone();
-            let Some(key) = type_key()? else {
-                println!("Nothing changed.");
-                return Ok(1);
+            let p = b.get(&name)?;
+            if !std::io::stdin().is_terminal() {
+                bail!("a key is typed by the person, in a terminal or in Fleet's settings");
+            }
+            let Key::Typed(key) = brain_add::ask_key(p.host())? else {
+                bail!("no key");
             };
             save_key(&dir, &name, &key)?;
-            p.key = Key::Saved;
-            let was = b.active.clone();
-            b.put(p);
-            b.active = was;
+            b.providers
+                .iter_mut()
+                .filter(|p| p.name == name)
+                .for_each(|p| p.key = Key::Saved);
             println!("Saved.");
         }
         BrainCmd::Test { name } => {
@@ -141,7 +181,8 @@ pub fn run(cmd: BrainCmd) -> Result<u8> {
                 Some(n) => b.get(n)?,
                 None => current(&b)?,
             };
-            test(p, &dir)?;
+            let t = try_out(p, &dir)?;
+            println!("{} answered in {:.1} s: {}", p.model, t.secs, t.reply.say);
             return Ok(0);
         }
         BrainCmd::Remove { name } => {
@@ -161,242 +202,24 @@ fn current(b: &Brains) -> Result<&Provider> {
     }
 }
 
-// --------------------------------------------------------------------- adding
-
-fn line(question: &str) -> Result<String> {
-    print!("{question} ");
-    std::io::stdout().flush().ok();
-    let mut s = String::new();
-    if std::io::stdin().read_line(&mut s)? == 0 {
-        bail!("stopped");
-    }
-    Ok(s.trim().to_string())
-}
-
-/// It doesn't show on the screen, nor in the shell's history.
-fn type_key() -> Result<Option<String>> {
-    if !std::io::stdin().is_terminal() {
-        bail!(
-            "a key is typed by the person, in a terminal. Otherwise use --key-env or --key-cmd, \
-             which say where it is"
-        );
-    }
-    let key = rpassword::prompt_password("Key (it stays hidden; Enter for none): ")?;
-    let key = key.trim().to_string();
-    Ok((!key.is_empty()).then_some(key))
-}
-
-fn blank(name: &str, url: &str) -> Provider {
-    Provider {
-        name: name.into(),
-        url: url.into(),
-        model: String::new(),
-        key: Key::None,
-        quiet: Quiet::Unset,
-        form: Form::Free,
-    }
-}
-
-/// Where it is, from a list: what runs on this computer is looked up.
-fn choose_place(dir: &Path) -> Result<String> {
-    let quick = Duration::from_millis(700);
-    let found: Vec<Option<usize>> = std::thread::scope(|s| {
-        let asked: Vec<_> = PRESETS
-            .iter()
-            .map(|p| {
-                s.spawn(move || {
-                    let there = p.local.then(|| models(&blank(p.id, p.url), dir, quick));
-                    there.and_then(|m| m.ok()).map(|m| m.len())
-                })
-            })
-            .collect();
-        asked.into_iter().map(|t| t.join().ok().flatten()).collect()
-    });
-    println!("Where is the model?");
-    println!("  1  My own server or gateway: vLLM, SGLang, LiteLLM, ...");
-    for (i, (p, n)) in PRESETS.iter().zip(&found).enumerate() {
-        let about = match (p.local, n) {
-            (false, _) => "many models, with a key".into(),
-            (true, Some(n)) => format!("on this computer, running, models: {n}"),
-            (true, None) => "on this computer, not running now".into(),
-        };
-        println!("  {}  {}: {about}", i + 2, p.name);
-    }
-    loop {
-        let a = line("Number, or an address:")?;
-        match a.parse::<usize>() {
-            Ok(1) => return line("Address:"),
-            Ok(n) if n >= 2 && n < PRESETS.len() + 2 => return Ok(PRESETS[n - 2].id.into()),
-            Err(_) if !a.is_empty() => return Ok(a),
-            _ => {}
-        }
-    }
-}
-
-fn choose_model(all: &[String]) -> Result<String> {
-    if let [only] = all {
-        println!("Model: {only}");
-        return Ok(only.clone());
-    }
-    let mut part = String::new();
-    loop {
-        let fits: Vec<&String> = all.iter().filter(|m| m.contains(&part)).collect();
-        match fits.len() {
-            0 => println!("None has that in its name."),
-            1..=30 => {
-                for (i, m) in fits.iter().enumerate() {
-                    println!("  {}  {m}", i + 1);
-                }
-            }
-            n => println!("{n} models."),
-        }
-        let a = line("Model: its number, or part of its name:")?;
-        if all.contains(&a) {
-            return Ok(a);
-        }
-        match a.parse::<usize>() {
-            Ok(n) if (1..=fits.len().min(30)).contains(&n) => return Ok(fits[n - 1].clone()),
-            _ => part = a,
-        }
-    }
-}
-
 /// What a model must not make up: what it is, where, and who can read along.
 /// It only recognizes the question, by picking this; the answer is Fleet's.
 const PRIVACY: &str = "privacy";
 
 fn what_is_sent(p: &Provider) -> String {
-    if p.local() {
-        return format!(
-            "My words come from {}, on this computer. Fleet sends nothing anywhere else.",
-            p.model
-        );
-    }
-    format!(
-        "My words come from {} at {}. It gets your question and the last few, account names and \
-         limits, titles and folder names of open sessions. Whoever runs it can read that. Never \
-         emails, keys, code, or your conversations with agents.",
-        p.model,
-        p.host()
-    )
+    format!("My words come from {}. {}", p.model, what_it_sees(p))
 }
 
-/// What goes out with every question.
-fn disclosure(p: &Provider) -> String {
+pub fn what_it_sees(p: &Provider) -> String {
     if p.local() {
         return "It is on this computer: Fleet sends nothing anywhere else.".into();
     }
-    let mut s = format!(
-        "When you ask something, this goes to {}:\n\
-         \x20 your question and the last few before it, the names and limits of your accounts,\n\
-         \x20 and the titles and folder names of running sessions.\n\
-         Never: emails, keys, code, or your conversations with agents.\n\
-         `fleet ask --show QUESTION` shows all of it.",
+    format!(
+        "Your question goes to {} with the last few before it, account names and limits, and \
+         titles and folder names of open sessions. Whoever runs it can read that. Never emails, \
+         keys, code, or your conversations with agents.",
         p.host()
-    );
-    if p.in_the_open() {
-        s.push_str("\nThis address is http, not https: others on the network could read it.");
-    }
-    s
-}
-
-fn test(p: &Provider, dir: &Path) -> Result<Provider> {
-    let start = Instant::now();
-    let (p, r) = try_out(p, dir)?;
-    let t = start.elapsed().as_secs_f32();
-    println!("{} answered in {t:.1} s: {}", p.model, r.say);
-    Ok(p)
-}
-
-fn add(
-    dir: &Path,
-    mut all: Brains,
-    place: Option<String>,
-    model: Option<String>,
-    name: Option<String>,
-    key: Option<Key>,
-    yes: bool,
-) -> Result<u8> {
-    let person = std::io::stdin().is_terminal();
-    if !person && !yes {
-        bail!(
-            "adding a brain needs a yes from a person, and no terminal is attached. Ask them to \
-             run `fleet brain add`, or pass --yes once they agreed to what is sent: {}",
-            "account names and limits, and the titles of running sessions"
-        );
-    }
-    let place = match place {
-        Some(p) => p,
-        None if person => choose_place(dir)?,
-        None => bail!("which one? `fleet brain add --help` lists them"),
-    };
-    let preset = PRESETS.iter().find(|p| p.id == place);
-    let url = tidy_url(preset.map_or(place.as_str(), |p| p.url))?;
-    let mut p = blank("", &url);
-    let usual = preset.map_or(p.host().replace([':', '[', ']'], "-"), |q| q.id.into());
-    p.name = name.unwrap_or(usual);
-    check_name(&p.name)?;
-    if let Some(k) = key {
-        p.key = k;
-    } else if preset.is_some_and(|q| !q.local) {
-        p.key = type_key()?.map_or(Key::None, Key::Typed);
-    }
-
-    // A server says itself whether it wants a key.
-    let wait = Duration::from_secs(15);
-    let list = match models(&p, dir, wait) {
-        Err(e) if p.key == Key::None && e.is::<NeedsKey>() => {
-            println!("{} wants a key.", p.host());
-            p.key = type_key()?.map_or(Key::None, Key::Typed);
-            models(&p, dir, wait)
-        }
-        l => l,
-    };
-    p.model = match (model, list) {
-        (Some(m), Ok(all)) if !all.is_empty() && !all.contains(&m) => {
-            bail!("{} has no model {m}. It has: {}", p.host(), all.join(", "))
-        }
-        (Some(m), _) => m,
-        (None, Err(e)) => return Err(e),
-        (None, Ok(mut all)) => {
-            // These can't talk.
-            all.retain(|m| {
-                !["embed", "rerank"]
-                    .iter()
-                    .any(|w| m.to_lowercase().contains(w))
-            });
-            match all.as_slice() {
-                [] => bail!("{} has no model to talk with", p.host()),
-                [one] if !person => one.clone(),
-                _ if !person => bail!("which --model? It has: {}", all.join(", ")),
-                _ => choose_model(&all)?,
-            }
-        }
-    };
-
-    println!(
-        "Trying it with made-up facts...{}",
-        if p.local() {
-            " It may have to load first."
-        } else {
-            ""
-        }
-    );
-    let mut p = test(&p, dir)?;
-    println!("\n{}", disclosure(&p));
-    if !yes && !crate::confirm("Use it?")? {
-        println!("Nothing changed.");
-        return Ok(1);
-    }
-    if let Key::Typed(k) = &p.key {
-        save_key(dir, &p.name, k)?;
-        p.key = Key::Saved;
-    }
-    let name = p.name.clone();
-    all.put(p);
-    all.save(dir)?;
-    println!("Using {name}. Click the pet to talk, or: fleet ask \"which account has room?\"");
-    Ok(0)
+    )
 }
 
 // --------------------------------------------------------------------- asking
@@ -773,10 +596,10 @@ mod tests {
 
     #[test]
     fn says_what_is_sent_and_where() {
-        let p = blank("x", "http://10.0.0.2:8001/v1");
-        assert!(disclosure(&p).contains("10.0.0.2") && disclosure(&p).contains("not https"));
-        let p = blank("x", "http://localhost:11434/v1");
-        assert!(disclosure(&p).contains("nothing anywhere else"));
+        let p = crate::brain_add::blank("x", "https://llm.example.com/v1");
+        assert!(what_is_sent(&p).contains("llm.example.com"));
+        let p = crate::brain_add::blank("x", "http://localhost:11434/v1");
+        assert!(what_is_sent(&p).contains("nothing anywhere else"));
     }
 
     #[test]

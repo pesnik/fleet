@@ -5,10 +5,14 @@
 //! the steps Fleet itself would offer, and answers with a sentence, one of those
 //! steps at most, and a movement for the pet. Nothing it writes is ever run.
 
+pub mod catalog;
 pub mod provider;
+mod signin;
 pub mod talk;
 mod wire;
 
+pub use catalog::{choose, models, Model, Trial};
 pub use provider::{Brains, Key, Preset, Provider, PRESETS};
+pub use signin::sign_in;
 pub use talk::{Act, Question, Reply, Step, Turn};
-pub use wire::{models, try_out};
+pub use wire::try_out;

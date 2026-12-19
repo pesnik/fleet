@@ -57,7 +57,7 @@ fleet usage --agent opencode --by provider
 
 fleet run work -- --model sonnet     # start claude signed in as "work"
 fleet stuck                          # what needs you: waiting, stopped at a limit, or free to go on; with the best step
-fleet brain add                      # optional: a model to talk with, on your server, OpenRouter, Ollama, llama.cpp, ...
+fleet brain add                      # optional: a model to talk with. Say where (your server, OpenRouter, Ollama, ...); Fleet finds a good one
 fleet ask "what needs me?"           # ask in your own words; or click the pet and type
 fleet ask --show "what needs me?"    # everything that would be sent, without sending it
 fleet pick                           # which account to use next, and why (never switches by itself)
