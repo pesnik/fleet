@@ -83,7 +83,7 @@ fn command_for(cmd: &str, args: &Value) -> Result<Vec<String>, String> {
             pick(args, "policy", &["ok", "ask", "never"], "ok"),
         ],
         "homes" => v(&["homes", "--json"]),
-        // What `fleet setup` would change (the Claude Code plugin per home).
+        // What `fleet setup` would change (what each agent still needs).
         "setupplan" => v(&["setup", "--plan"]),
         "usage" => {
             let since = pick(args, "since", &["1d", "7d", "30d", "90d"], "7d");

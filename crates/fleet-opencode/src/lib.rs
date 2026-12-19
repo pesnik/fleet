@@ -317,6 +317,11 @@ impl AgentAdapter for OpenCode {
     }
 
     /// OpenCode's own picker: choose a provider, then sign in or paste a key.
+    /// Its documentation names `~/.agents/skills` for a person's own skills.
+    fn skills_dir(&self, _home: &Home) -> Option<PathBuf> {
+        fleet_core::shared_skills_dir()
+    }
+
     fn login_command(&self, home: &Home) -> LaunchSpec {
         let mut l = self.launch_command(home, &[]);
         l.args = vec!["auth".into(), "login".into()];

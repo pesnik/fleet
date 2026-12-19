@@ -577,6 +577,11 @@ impl AgentAdapter for GrokBuild {
         })
     }
 
+    /// Its documentation names `~/.agents/skills` for a person's own skills.
+    fn skills_dir(&self, _home: &Home) -> Option<PathBuf> {
+        fleet_core::shared_skills_dir()
+    }
+
     fn login_command(&self, home: &Home) -> LaunchSpec {
         self.launch_command(home, &["login".into()])
     }
@@ -610,7 +615,8 @@ impl AgentAdapter for GrokBuild {
         if from.id != to.id {
             bail!(
                 "moving a Grok conversation to another home isn't supported yet; \
-                 start fresh there with `fleet continue {session_id} --as {} --fresh`",
+                 resume it in {}, or start a new one in {}",
+                from.label,
                 to.label
             );
         }

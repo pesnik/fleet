@@ -178,7 +178,7 @@ footer{display:flex;align-items:center;gap:var(--s2);padding:6px 10px 8px 16px;f
     <span id="logo"></span>
     <div><h1>Fleet</h1><div class="sub" id="sub">loading…</div></div>
     <div class="sp"></div>
-    <button class="icon" id="refresh" title="Refresh: reload everything and read each account's limits again (Claude Code's own /usage, no model call)" aria-label="Refresh"></button>
+    <button class="icon" id="refresh" title="Refresh: reload everything and read each account's limits again (with each agent's own usage command, no model call)" aria-label="Refresh"></button>
     <button class="icon" id="gear" title="Settings (⌘,)" aria-label="Settings"></button>
   </header>
   <nav id="nav"></nav>
@@ -195,7 +195,7 @@ window.fleet={recv(id,r){const f=pend[id];delete pend[id];f&&f(r)},
   tab(t){if(t==='settings')return openSettings();if(t==='recent'){S.tab='sessions';S.sview='recent';load('recent')}else S.tab=t;if(t==='usage')load('usage');render()}};
 function openSettings(){
   if(S.tab!=='settings')S.prev=S.tab;S.tab='settings';load('settings');
-  // What fleet setup would change takes a few seconds (it asks Claude Code in each folder).
+  // What fleet setup would change takes a few seconds (it asks each agent that has plugins).
   if(!S.setupplan||Date.now()-(S.planAt||0)>300000){S.planAt=Date.now();load('setupplan')}
   render();$('#main').scrollTop=0;
 }
@@ -363,7 +363,7 @@ function vAccounts(){
   const prop=S.homes?S.homes.filter(x=>x.status==='proposed'&&shows(x.agent)).length:st.proposed_homes;
   if(prop>0)h+=`<div class="banner"><div style="flex:1"><b>${prop} more folders found</b><div class="small mut">Fleet only reads folders you confirm. Follow them to see every account.</div></div><button class="pri" data-act="adoptall">Follow all</button></div>`;
   if(S.err.probe)h+=`<div class="err">${esc(S.err.probe)}</div>`;
-  // One "use next" per agent: a Grok account can't take over a Claude conversation.
+  // One "use next" per agent: they can't take over each other's conversations.
   const byAgent={};for(const p of S.pick||[])if(p.verdict!=='not_signed_in')(byAgent[p.agent]??=[]).push(p);
   const groups=Object.keys(byAgent);
   for(const g of groups){const best=byAgent[g].find(p=>p.verdict==='use');
@@ -532,10 +532,10 @@ function vSettings(){
   const pop=(k,val,opts)=>`<span class="pop"><select data-set="${k}">${opts.map(([v,l])=>`<option value="${v}" ${String(v)===String(val)?'selected':''}>${l}</option>`).join('')}</select>${I.chev}</span>`;
   const row=(t,sub,ctl)=>`<div class="set"><div class="t"><b>${t}</b>${sub?`<span>${sub}</span>`:''}</div>${ctl}</div>`;
   const plan=S.setupplan;let plug;
-  if(S.err.setupplan)plug=`Couldn't check: ${esc(S.err.setupplan)}`;
+  if(S.err.setupplan)plug=`Couldn't check: ${S.err.setupplan}`;
   else if(!plan)plug='Checking each folder…';
-  else{const miss=plan.plugin.filter(p=>p.action==='install').length,old=plan.plugin.length-miss;
-    plug=!plan.plugin.length?'Up to date in every Claude Code folder.':[miss?`Not added in ${miss} folder${miss>1?'s':''}`:'',old?`out of date in ${old}`:''].filter(Boolean).join(', ')+'.'}
+  else{const todo=plan.agents||[],who=k=>[...new Set(todo.filter(p=>p.action===k).flatMap(p=>p.agents))].join(', ');
+    plug=!todo.length?'Every agent knows it.':[who('add')?`To add for ${who('add')}`:'',who('update')?`to update for ${who('update')}`:''].filter(Boolean).join(', ')+'.'}
   return (S.err.settings?`<div class="err">${esc(S.err.settings)}</div>`:'')+
   `<div class="row" style="margin:0 6px 4px"><b style="flex:1;font-size:13px">Settings</b><button class="small" data-act="closeset">Done</button></div>`+
   `<h3>General</h3><div class="group">`+
@@ -549,8 +549,8 @@ function vSettings(){
     (s.pet?row('Size','Automatic fits it to the screen it’s on',`<div class="seg">${[['small','Small'],['auto','Automatic'],['large','Large']].map(([v,l])=>`<button data-setv="pet_size:${v}" class="${s.pet_size===v?'on':''}">${l}</button>`).join('')}</div>`):'')+
   `</div><h3>Notifications</h3><div class="group">`+
     row('Limit alerts','When an account reaches 80% or 100% of a limit',sw('notify',s.notify&&!s.pet,s.pet))+
-  `</div><h3>Claude Code</h3><div class="group">`+
-    row('Fleet plugin',`A skill and two quiet hooks, so agents can ask which account has room. ${plug}`,`<button class="small" data-act="setup" title="Opens fleet setup in Terminal; it shows each change and asks first">${plan&&!plan.plugin.length?'Review…':'Set up…'}</button>`)+
+  `</div><h3>Agents</h3><div class="group">`+
+    row('Teach agents to use Fleet',`So they can see each other’s accounts and limits, and ask which has room. ${esc(plug)}`,`<button class="small" data-act="setup" title="Opens fleet setup in Terminal; it shows each change and asks first">${plan&&!(plan.agents||[]).length?'Review…':'Set up…'}</button>`)+
   `</div><h3>Data</h3><div class="group">`+
     row('Fleet’s folder',`<span class="path" title="${esc(d.data_dir)}">${esc(d.data_dir)}</span>`,`<button class="small" data-act="datadir">Show</button>`)+
   `</div><div class="about">${appIcon('ab',56)}<div class="nm">Fleet</div><div class="small mut">Version ${esc(d.version)} · the capacity layer for coding agents</div>`+
@@ -585,7 +585,7 @@ document.addEventListener('click',async e=>{
   if(b.dataset.agent!=null){S.agent=b.dataset.agent||null;if(S.tab==='usage')load('usage');render();$('#main').scrollTop=0;return}
   if(b.dataset.addagent){S.add.agent=b.dataset.addagent;render();return}
   const act=b.dataset.act;
-  if(act==='addopen'){S.add={agent:S.agent||Object.keys(S.status?.agents||{})[0]||'claude-code',label:''};render();return}
+  if(act==='addopen'){S.add={agent:S.agent||Object.keys(S.status?.agents||{})[0]||'',label:''};render();return}
   if(act==='addcancel'){S.add=null;render();return}
   if(act==='addgo'){addGo();return}
   if(act==='closeset')closeSettings();

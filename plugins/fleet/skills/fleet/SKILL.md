@@ -1,14 +1,14 @@
 ---
 name: fleet
-description: Check coding-agent account limits and move work between accounts with the fleet CLI. Use when a session hit or is near a usage limit, when choosing which account or config home to start work in, when a conversation must continue under another account, when asked which sessions are waiting, stuck or running, or when reporting token usage per account, project or model.
+description: See every coding agent and account on this machine, their usage limits and their sessions, with the fleet CLI. Use when a session hit or is near a usage limit, when choosing which account or which agent should do new work, when a conversation must continue under another account, when asked which agents are available or which sessions are waiting, stuck or running, or when reporting token usage per account, agent, project or model.
 ---
 
 # Fleet
 
-`fleet` reads every coding-agent account on this machine (each signed in to a
-config home, such as `~/.claude` or a `CLAUDE_CONFIG_DIR`), their usage limits,
-and their sessions. It never makes a model call and never switches accounts by
-itself.
+`fleet` knows the coding agents on this machine, the accounts each is signed in
+to, their usage limits and their sessions. An account is signed in in a config
+folder of its agent (a "home"). Fleet never makes a model call and never switches
+accounts by itself.
 
 Add `--json` to any read command; parse that instead of the text output.
 
@@ -17,11 +17,13 @@ Add `--json` to any read command; parse that instead of the text output.
 | Need | Command |
 |---|---|
 | Accounts, limits, where each is signed in | `fleet status --json` (`--refresh` re-reads limits that are old or unknown) |
-| Which account to use next, and why | `fleet pick --agent claude --json`: the first entry with `"verdict": "use"`; pass its `account` to `--as` or `fleet run` |
+| Which agents there are | `fleet status --json`: `agents` maps each id to its name; every account has its `agent` |
+| Which account can go on with your work | `fleet pick --agent <your own agent id> --json`: the first entry with `"verdict": "use"`; pass its `account` to `--as` or `fleet run` |
+| Who has room for new work, any agent | `fleet pick --json` without `--agent` |
 | What is stuck, and the best step for each | `fleet stuck --json`: `suggestions`, most urgent first. A choice with a `command` is for the person to approve, not for you to run unasked |
 | Sessions running, waiting on a person, or stopped by a limit | `fleet sessions --json` (`--waiting`, `--limited`) |
 | Recent conversations with titles, to find an id | `fleet sessions --recent --json` |
-| Token usage | `fleet usage --since 7d --by account\|project\|model\|day --json` |
+| Token usage | `fleet usage --since 7d --by account\|agent\|project\|model\|day --json` |
 | A stream of changes (JSON lines) | `fleet watch --json` |
 
 `pick` verdicts: `use`, `ask_first` (the person wants to be asked), `nearly_out`,
@@ -36,8 +38,7 @@ fleet continue <session-id> --as <account> --fresh --plan
 ```
 
 A name always means the account shown under it. To name a folder instead, use
-its real name or path (`.claude-work`); the account signed in there can change.
-
+its real name or path; the account signed in there can change.
 
 - `--fresh` starts a new conversation with a short brief (request, branch,
   recent commits, last messages, path to the old transcript) instead of
@@ -48,6 +49,22 @@ its real name or path (`.claude-work`); the account signed in there can change.
   running anything. Start that in a new terminal or pane. Without `--plan`,
   `fleet continue` runs the agent in the current terminal and asks first.
 - `fleet run <account> --plan -- <agent args>` does the same for a new session.
+
+## Give new work to another agent
+
+A conversation stays with its agent: no agent can resume another's. A separate
+piece of work can go to any of them, and that helps when none of your agent's
+accounts has room, or the person wants another agent on it.
+
+1. Find an account with room: `fleet pick --json`, and look at `agent`.
+2. Propose it, with the agent, the account and the reason. Start only after a yes.
+3. Write what the other agent needs, since it has seen nothing: the goal, the
+   folder and branch, what is done, what is left, how to check it.
+4. `fleet run <account> --plan -- <arguments>` prints how to start it. The
+   arguments are that agent's own: see its `--help` for passing a first message.
+
+Two agents editing one working tree get in each other's way: give the other one
+its own worktree or branch.
 
 ## Rules
 

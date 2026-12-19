@@ -143,6 +143,7 @@ fn resumes_in_the_same_home_but_does_not_move_conversations_yet() {
         ..h.clone()
     };
     let e = g.continue_session(&t.host(), &h, &other, "s1").unwrap_err();
-    assert!(e.to_string().contains("--fresh"));
+    // It can only go on where it is: no advice that would fail.
+    assert!(e.to_string().contains("resume it in") && !e.to_string().contains("--fresh"));
     assert!(g.continue_session(&t.host(), &h, &h, "../x").is_err());
 }

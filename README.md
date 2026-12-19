@@ -33,7 +33,7 @@ Then:
 fleet setup
 ```
 
-It shows each change and asks first: follow the config homes it found, add the Fleet plugin to Claude Code in each of them, turn on tab completion in your shell, and with `--tray` start the menu bar app at login. `fleet setup --plan` prints the changes as JSON without making them; `fleet setup --undo` reverses them. It never edits your repositories.
+It shows each change and asks first: follow the config homes it found, teach the agents you use about Fleet, turn on tab completion in your shell, and with `--tray` start the menu bar app at login. `fleet setup --plan` prints the changes as JSON without making them; `fleet setup --undo` reverses them. It never edits your repositories.
 
 ## Use
 
@@ -99,11 +99,11 @@ Accounts and folders are different things: signing in again in a folder changes 
 
 Agents use Fleet through its CLI, which costs no context until they need it. Reads take `--json`, errors go to stderr with a non-zero exit, and nothing waits for a yes when no terminal is attached.
 
-- **Skill.** [`plugins/fleet/skills/fleet/SKILL.md`](plugins/fleet/skills/fleet/SKILL.md) follows the [Agent Skills](https://agentskills.io) format, so Claude Code, Codex, Gemini CLI, OpenCode, Cursor and others can read it. It tells an agent when to reach for Fleet and its rules: recommend, never switch accounts on its own, and ask before moving work to another organization. Install it with `fleet setup` (Claude Code), `npx skills add pesnik/fleet -g` (other agents), or `fleet setup --print skill`.
+- **Skill.** [`plugins/fleet/skills/fleet/SKILL.md`](plugins/fleet/skills/fleet/SKILL.md) follows the [Agent Skills](https://agentskills.io) format, so Claude Code, Codex, Gemini CLI, OpenCode, Cursor and others can read it. It tells an agent when to reach for Fleet and its rules: which agents and accounts there are, how to give new work to another agent; recommend, never switch accounts on its own, and ask before moving work to another organization. `fleet setup` adds it for every agent you use: once in `~/.agents/skills`, which Codex, Grok Build and OpenCode all read, and through its own plugin for Claude Code. For any other agent that reads skills: `fleet setup --print skill`, or `npx skills add pesnik/fleet -g`.
 - **Claude Code plugin.** It bundles the skill and two hooks, both silent unless there is something to say. **SessionStart** adds one line of context when the session's account is at 80% or more of a limit, or a large resumed conversation's cache has gone cold, and names the account with room. **StopFailure** sends a desktop notification when a turn stops at a usage limit, with the command that moves the work. `fleet setup` installs it from a copy matching your `fleet`; to install from GitHub instead, run `/plugin marketplace add pesnik/fleet`, then `/plugin install fleet@fleet`.
 - **AGENTS.md / CLAUDE.md.** For a manager agent that runs workers, `fleet setup --print agents-md` prints a short block to paste: pick an account, move a stopped worker, follow `fleet watch`.
 - **Orchestrators.** These commands give orchestrators what they need:
-  - `fleet pick --agent claude --json` says which account has room.
+  - `fleet pick --json` says which accounts have room, for every agent; `--agent <id>` narrows it to one.
   - `fleet run <account> --plan` and `fleet continue <session> --as <account> --fresh --plan` prepare a start without running it. They print `argv`, `env`, `cwd` and a `shell` line, so the orchestrator can start the agent in its own pane.
   - `fleet watch --json` streams events: a session that stopped at a limit or is waiting, a login change, an account crossing 80% or 100%.
 - **MCP**, for clients without a shell: `claude mcp add fleet -- fleet mcp`. It offers 5 small read-only tools.

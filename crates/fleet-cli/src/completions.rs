@@ -117,15 +117,13 @@ fn short_title(t: &str) -> String {
 }
 
 pub fn agents(typed: &OsStr) -> Vec<CompletionCandidate> {
-    [
-        ("claude", "Claude Code"),
-        ("codex", "Codex"),
-        ("grok", "Grok Build"),
-        ("opencode", "OpenCode"),
-    ]
-    .into_iter()
-    .filter_map(|(id, name)| offer(id, name.into(), typed))
-    .collect()
+    let Some(store) = store() else {
+        return vec![];
+    };
+    let all = crate::registry(&store, None);
+    let all = all.adapters().iter().map(|a| a.manifest());
+    all.filter_map(|m| offer(m.short(), m.name.into(), typed))
+        .collect()
 }
 
 pub fn since(typed: &OsStr) -> Vec<CompletionCandidate> {

@@ -727,6 +727,11 @@ impl AgentAdapter for Codex {
         })
     }
 
+    /// Its documentation names `~/.agents/skills` for a person's own skills.
+    fn skills_dir(&self, _home: &Home) -> Option<PathBuf> {
+        fleet_core::shared_skills_dir()
+    }
+
     fn login_command(&self, home: &Home) -> LaunchSpec {
         self.launch_command(home, &["login".into()])
     }

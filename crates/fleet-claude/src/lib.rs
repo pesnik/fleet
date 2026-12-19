@@ -8,6 +8,7 @@
 mod activity;
 mod limits;
 mod login;
+mod plugin;
 mod sessions;
 
 use anyhow::{anyhow, bail, Result};
@@ -284,6 +285,10 @@ impl AgentAdapter for ClaudeCode {
         Some(home.path.join("sessions"))
     }
 
+    fn plugins(&self) -> Option<&dyn fleet_core::PluginHost> {
+        Some(self)
+    }
+
     fn may_move_at_limit(&self) -> bool {
         true
     }
@@ -387,6 +392,7 @@ impl AgentAdapter for ClaudeCode {
                     "The copy in {} stays as history; new turns are saved in {}.",
                     from.label, to.label
                 ),
+                "Claude Code may ask its own questions when it opens (this conversation belongs to another account; copy it here?). Answer them yourself: --yes only skips Fleet's.".into(),
         ]);
         Ok(ContinuePlan {
             launch,

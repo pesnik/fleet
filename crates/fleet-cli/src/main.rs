@@ -7,6 +7,7 @@ mod render;
 mod serve;
 mod setup;
 mod stuck;
+mod teach;
 mod watch;
 
 use anyhow::{bail, Context, Result};
@@ -93,7 +94,7 @@ enum Cmd {
     },
     /// Which account to use next, and why (a recommendation; Fleet never switches by itself).
     Pick {
-        /// Only this agent's accounts: claude, codex, grok. (They can't stand in for each other.)
+        /// Only this agent's accounts, e.g. your own. (Agents can't resume each other's work.)
         #[arg(long, add = ArgValueCompleter::new(completions::agents))]
         agent: Option<String>,
         #[arg(long)]
@@ -123,7 +124,7 @@ enum Cmd {
         #[arg(long)]
         plan: bool,
         /// Skip Fleet's confirmation. The agent may still ask its own questions
-        /// (Claude Code asks about moving another account's session): answer those yourself.
+        /// (some ask about moving another account's session): answer those yourself.
         #[arg(long)]
         yes: bool,
         /// Continue even if the session is still running (two programs writing one
@@ -166,14 +167,14 @@ enum Cmd {
             "account", "home", "project", "model", "day", "session", "provider", "agent",
         ])]
         by: String,
-        /// Only this agent's usage: claude, codex, grok, opencode.
+        /// Only this agent's usage.
         #[arg(long, add = ArgValueCompleter::new(completions::agents))]
         agent: Option<String>,
         #[arg(long)]
         json: bool,
     },
-    /// Wire Fleet into the agents here (follow homes, Claude Code plugin, menu bar app
-    /// at login), showing each change first. --undo reverses it.
+    /// Introduce Fleet to the agents here (follow homes, teach each agent to use Fleet,
+    /// tab completion, menu bar app at login), showing each change first. --undo reverses it.
     Setup {
         /// Accept every step without asking.
         #[arg(long, short)]
@@ -187,12 +188,12 @@ enum Cmd {
         /// Also start the menu bar app at login.
         #[arg(long)]
         tray: bool,
-        /// Skip the Claude Code plugin.
+        /// Leave the agents as they are: no skill, no plugin.
         #[arg(long)]
-        no_plugin: bool,
+        no_agents: bool,
         /// Print a bundled text and stop: skill (SKILL.md), agents-md (a block for
-        /// AGENTS.md / CLAUDE.md), hooks (the plugin's hooks.json).
-        #[arg(long, value_parser = ["skill", "agents-md", "hooks"], conflicts_with_all = ["yes", "plan", "undo", "tray", "no_plugin"])]
+        /// AGENTS.md / CLAUDE.md).
+        #[arg(long, value_parser = ["skill", "agents-md"], conflicts_with_all = ["yes", "plan", "undo", "tray", "no_agents"])]
         print: Option<String>,
     },
     /// Start the menu bar app at login (on), stop that (off), or show which.
@@ -214,7 +215,7 @@ enum Cmd {
         #[arg(long, short)]
         yes: bool,
     },
-    /// Entry points for agent hooks (used by the Claude Code plugin): session-start, stop-failure.
+    /// Entry points for agent hooks (used by the plugins Fleet ships): session-start, stop-failure.
     #[command(hide = true)]
     Hook {
         #[arg(value_parser = ["session-start", "stop-failure"])]
@@ -282,9 +283,9 @@ enum AccountCmd {
     /// Create a home, run the agent's own sign-in in it, then label the account.
     Add {
         label: String,
-        /// Which agent: claude, codex, grok.
-        #[arg(long, default_value = "claude", add = ArgValueCompleter::new(completions::agents))]
-        agent: String,
+        /// Which agent. Can be left out if you use only one.
+        #[arg(long, add = ArgValueCompleter::new(completions::agents))]
+        agent: Option<String>,
         /// Use this directory instead of Fleet's homes folder.
         #[arg(long, value_hint = ValueHint::DirPath)]
         home: Option<PathBuf>,
@@ -309,9 +310,9 @@ enum HomesCmd {
     Add {
         #[arg(value_hint = ValueHint::DirPath)]
         path: PathBuf,
-        /// Which agent keeps its state there: claude, codex, grok, opencode.
-        #[arg(long, default_value = "claude", add = ArgValueCompleter::new(completions::agents))]
-        agent: String,
+        /// Which agent keeps its state there. Can be left out if you use only one.
+        #[arg(long, add = ArgValueCompleter::new(completions::agents))]
+        agent: Option<String>,
     },
     /// Sign in (or switch account) in a home, through the agent's own login.
     Login {
@@ -783,22 +784,50 @@ fn agent_named(reg: &Registry, name: &str) -> Result<Arc<dyn fleet_core::AgentAd
         .iter()
         .find(|a| {
             let m = a.manifest();
-            m.id == n || m.id.split('-').next() == Some(n.as_str()) || m.name.to_lowercase() == n
+            m.id == n || m.short() == n || m.name.to_lowercase() == n
         })
         .cloned()
         .with_context(|| {
             let known: Vec<&str> = reg
                 .adapters()
                 .iter()
-                .filter_map(|a| a.manifest().id.split('-').next())
+                .map(|a| a.manifest().short())
                 .collect();
             format!("no agent '{name}' (known: {})", known.join(", "))
         })
 }
 
-fn account_add(label: &str, agent: &str, home: Option<PathBuf>) -> Result<u8> {
+/// The agent named, or the only one in use here.
+fn agent_or_only(
+    store: &Store,
+    reg: &Registry,
+    name: Option<&str>,
+) -> Result<Arc<dyn fleet_core::AgentAdapter>> {
+    if let Some(n) = name {
+        return agent_named(reg, n);
+    }
+    let homes = store.home_records(Some(HomeStatus::Followed))?;
+    let used =
+        |a: &&Arc<dyn fleet_core::AgentAdapter>| homes.iter().any(|h| h.agent == a.manifest().id);
+    let used: Vec<_> = reg.adapters().iter().filter(used).collect();
+    if let [one] = used.as_slice() {
+        return Ok(Arc::clone(one));
+    }
+    let among = if used.is_empty() {
+        reg.adapters().iter().collect()
+    } else {
+        used
+    };
+    let names: Vec<_> = among.iter().map(|a| a.manifest().short()).collect();
+    bail!(
+        "which agent? Add one of: --agent {}",
+        names.join(", --agent ")
+    )
+}
+
+fn account_add(label: &str, agent: Option<&str>, home: Option<PathBuf>) -> Result<u8> {
     let store = Store::open_default()?;
-    let found = agent_named(&registry(&store, None), agent)?;
+    let found = agent_or_only(&store, &registry(&store, None), agent)?;
     let agent = found.manifest().id;
     if found.login_model() == LoginModel::PerProvider {
         bail!(
@@ -917,12 +946,12 @@ fn git(dir: &Path, args: &[&str]) -> String {
 
 /// The first message of a fresh session: built from the transcript and the
 /// repository, without calling a model.
-pub fn build_brief(d: &fleet_core::SessionDigest, next: Option<&str>) -> String {
+pub fn build_brief(agent: &str, d: &fleet_core::SessionDigest, next: Option<&str>) -> String {
     use std::fmt::Write as _;
     let mut b = String::new();
     let _ = writeln!(
         b,
-        "This continues an earlier Claude Code conversation that stopped (it ran on another \
+        "This continues an earlier {agent} conversation that stopped (it ran on another \
          account). Below is a brief made from its transcript. Check the repository state, then \
          carry on with the task. The full earlier transcript is at:\n{}\n(read parts of it only \
          if you need detail; it is large.)",
@@ -1084,7 +1113,7 @@ fn continue_as(o: &ContinueOpts) -> Result<u8> {
         let d = adapter
             .session_digest(&host, &from.to_home(), &loc.session_id)
             .context("could not read that conversation's transcript")?;
-        let brief = build_brief(&d, o.prompt.as_deref());
+        let brief = build_brief(adapter.manifest().name, &d, o.prompt.as_deref());
         if o.print_brief {
             print!("{brief}");
             return Ok(0);
@@ -1142,11 +1171,6 @@ fn continue_as(o: &ContinueOpts) -> Result<u8> {
             plan.warnings
                 .into_iter()
                 .filter(|w| !w.contains("prompt cache")),
-        );
-        notes.push(
-            "Claude Code may ask its own questions when it opens (this conversation belongs to \
-             another account; copy it here?). Answer them yourself: --yes only skips Fleet's."
-                .into(),
         );
         (plan.launch, plan.copied, "Continue")
     };
@@ -1252,7 +1276,8 @@ fn homes_cmd(cmd: HomesCmd) -> Result<u8> {
         HomesCmd::Add { path, agent } => {
             let path = std::fs::canonicalize(expand_tilde(&path))
                 .with_context(|| format!("{} does not exist", path.display()))?;
-            let agent = agent_named(&registry(&store, None), &agent)?.manifest().id;
+            let found = agent_or_only(&store, &registry(&store, None), agent.as_deref())?;
+            let agent = found.manifest().id;
             let reg = registry(&store, Some((agent, &path)));
             let adapter = agent_named(&reg, agent)?;
             let h = adapter.home_at(&Host::new(), &path, "user")?;
@@ -1404,7 +1429,7 @@ fn run(cmd: Cmd) -> Result<u8> {
             plan,
             undo,
             tray,
-            no_plugin,
+            no_agents,
             print,
         } => match print {
             Some(what) => setup::print(&what),
@@ -1413,7 +1438,7 @@ fn run(cmd: Cmd) -> Result<u8> {
                 plan,
                 undo,
                 tray,
-                no_plugin,
+                no_agents,
             }),
         },
         Cmd::Completions { shell, remove, yes } => completions::run(shell.as_deref(), remove, yes),
@@ -1463,7 +1488,7 @@ fn run(cmd: Cmd) -> Result<u8> {
         }
         Cmd::Account {
             cmd: AccountCmd::Add { label, agent, home },
-        } => account_add(&label, &agent, home),
+        } => account_add(&label, agent.as_deref(), home),
         Cmd::Homes { cmd: Some(cmd), .. } => homes_cmd(cmd),
         Cmd::Homes {
             cmd: None,
@@ -1660,7 +1685,7 @@ mod brief_tests {
             cut_off: Some("Bash: cargo test".into()),
             settings: vec![],
         };
-        let b = build_brief(&d, Some("Then open a PR"));
+        let b = build_brief("Some Agent", &d, Some("Then open a PR"));
         for part in [
             "/h/projects/-w/x.jsonl",
             "Conversation: Login bug",

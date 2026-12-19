@@ -585,7 +585,7 @@ fn continue_session_copies_never_overwrites_and_warns() {
         )]
     );
     assert_eq!(plan.launch.cwd, None); // /tmp/proj does not exist in the sandbox
-    assert_eq!(plan.warnings.len(), 4);
+    assert_eq!(plan.warnings.len(), 5);
     assert!(plan.warnings[1].contains("prompt cache"));
     assert!(plan.warnings[2].contains("auto-continue"));
     assert_eq!(

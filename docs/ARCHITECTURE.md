@@ -192,6 +192,15 @@ A new session has to be tied to its thread. Claude Code accepts a session id
 chosen in advance (`--session-id`); for the others, the brief carries a short
 reference that Fleet finds in the new log.
 
+### How agents learn about Fleet
+
+Each adapter says how its agent learns, and setup treats them all alike:
+`skills_dir()` names the folder it reads a person's
+[Agent Skills](https://agentskills.io) from, and `plugins()` offers more where the
+agent has a plugin system. Agents that name the same folder share one copy. The
+skill mentions no agent by name: it tells the reader to ask Fleet which ones are
+here. A new adapter therefore gets all of this by answering one question.
+
 ## 7. Commands
 
 Ten, down from fifteen. Running `fleet` alone shows what needs you, then accounts.

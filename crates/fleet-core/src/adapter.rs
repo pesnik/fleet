@@ -49,6 +49,38 @@ pub enum LoginModel {
     PerProvider,
 }
 
+impl AdapterManifest {
+    /// What people type for it: the first word of its id.
+    pub fn short(&self) -> &'static str {
+        self.id.split('-').next().unwrap_or(self.id)
+    }
+}
+
+/// Whether an agent has what Fleet ships for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fit {
+    Missing,
+    Current,
+    /// Ours, from another version of Fleet.
+    Old,
+    /// Put there by someone else: leave it.
+    Elsewhere,
+}
+
+/// An agent with a plugin system of its own, where Fleet can do more than add
+/// a skill. All of it happens through the agent's own commands.
+pub trait PluginHost {
+    /// What the plugin adds, to finish "adds …".
+    fn about(&self) -> &'static str;
+    /// The folder, in Fleet's data folder, that it is installed from.
+    fn folder(&self) -> &'static str;
+    /// The files in that folder; `skill` is the text every agent gets.
+    fn files(&self, skill: &'static str) -> Vec<(&'static str, &'static str)>;
+    fn fit(&self, host: &Host, home: &Home, source: &Path) -> anyhow::Result<Fit>;
+    fn add(&self, host: &Host, home: &Home, source: &Path, now: Fit) -> anyhow::Result<()>;
+    fn remove(&self, host: &Host, home: &Home) -> anyhow::Result<()>;
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ActivityBatch {
     pub requests: Vec<RequestRecord>,
@@ -147,6 +179,18 @@ pub trait AgentAdapter: Send + Sync {
         session_id: &str,
     ) -> anyhow::Result<ContinuePlan>;
 
+    /// The folder this agent reads a person's Agent Skills (agentskills.io)
+    /// from. Several agents may name the same one.
+    fn skills_dir(&self, _home: &Home) -> Option<PathBuf> {
+        None
+    }
+
+    /// Its plugin system, if Fleet ships a plugin for it. Used instead of
+    /// `skills_dir`.
+    fn plugins(&self) -> Option<&dyn PluginHost> {
+        None
+    }
+
     /// The conversation's title as the agent shows it (a name the user gave
     /// it, or one the agent generated), if the agent records one.
     fn session_title(&self, _host: &Host, _home: &Home, _session_id: &str) -> Option<String> {
@@ -162,6 +206,12 @@ pub trait AgentAdapter: Send + Sync {
     ) -> Option<SessionDigest> {
         None
     }
+}
+
+/// Where the Agent Skills convention keeps a person's skills, for agents that
+/// follow it.
+pub fn shared_skills_dir() -> Option<PathBuf> {
+    Some(dirs::home_dir()?.join(".agents/skills"))
 }
 
 /// Built-in plugin registry. (Sandboxed WASM and external tiers come later.)

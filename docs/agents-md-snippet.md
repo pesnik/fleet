@@ -5,8 +5,11 @@ Agents on this machine run under several accounts. `fleet`
 makes a model call and never switches accounts by itself.
 
 - Before long work, or when a worker stops at a usage limit, run
-  `fleet pick --agent claude --json` (or `codex`, `grok`). Use the first entry whose `verdict` is `use`. Ask the
-  person before using any other.
+  `fleet pick --agent <its agent> --json` (ids: `agents` in `fleet status --json`).
+  Use the first entry whose `verdict` is `use`. Ask the person before using any
+  other.
+- Agents can't resume each other's conversations. To give new work to another
+  agent, choose from `fleet pick --json`, ask first, and write it a full brief.
 - To move a stopped conversation, run
   `fleet continue <session-id> --as <account> --fresh --plan` (the entry's `account`), then start the
   printed `shell` line in a new pane. If its `notes` say the account is in
