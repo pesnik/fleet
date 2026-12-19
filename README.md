@@ -57,6 +57,9 @@ fleet usage --agent opencode --by provider
 
 fleet run work -- --model sonnet     # start claude signed in as "work"
 fleet stuck                          # what needs you: waiting, stopped at a limit, or free to go on; with the best step
+fleet brain add                      # optional: a model to talk with, on your server, OpenRouter, Ollama, llama.cpp, ...
+fleet ask "what needs me?"           # ask in your own words; or click the pet and type
+fleet ask --show "what needs me?"    # everything that would be sent, without sending it
 fleet pick                           # which account to use next, and why (never switches by itself)
 fleet accounts mine work             # you alone run its organization: no warnings about admins (--all for every account)
 fleet accounts policy personal ask   # pick may suggest it only with "ask first" (or: never, ok)
@@ -122,6 +125,7 @@ sync ──► append-only event log + login timelines (SQLite) ──► projec
 
 - `crates/fleet-core`: domain model, adapter trait, Host, store, sync. Knows nothing about any specific agent.
 - `crates/fleet-claude`: the Claude Code adapter.
+- `crates/fleet-brain`: the optional model Fleet talks with: any server that speaks the OpenAI protocol. Off until you add one, and the only part that uses the network. Keys are kept in the macOS Keychain (elsewhere in a file only you can read), or read from a variable or command you name.
 - `crates/fleet-codex`: the Codex adapter. It reads the session logs in `~/.codex` (or `CODEX_HOME`; more homes with `FLEET_CODEX_DIRS`), never `auth.json` or `config.toml`, and on refresh asks `codex app-server` for the account and its limits. Each request is credited to the account its log names; requests Codex sent to another provider (a router, a local model) are kept apart.
 - `crates/fleet-grok`: the Grok Build adapter. It reads `~/.grok` (or `GROK_HOME`; more homes with `FLEET_GROK_DIRS`), and on refresh asks `grok whoami` and `grok usage --json`, always in a pseudo-terminal: without one, Grok takes them as a prompt.
 - `crates/fleet-opencode`: the OpenCode adapter. It reads `opencode.db` in `~/.local/share/opencode` (or `$XDG_DATA_HOME/opencode`). OpenCode keeps its API keys in that same file, so SQLite is told to refuse every table but the four with sessions and messages, and only counts, ids and names are read from those. It runs nothing.

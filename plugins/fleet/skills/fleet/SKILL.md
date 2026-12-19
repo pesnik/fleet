@@ -7,8 +7,8 @@ description: See every coding agent and account on this machine, their usage lim
 
 `fleet` knows the coding agents on this machine, the accounts each is signed in
 to, their usage limits and their sessions. An account is signed in in a config
-folder of its agent (a "home"). Fleet never makes a model call and never switches
-accounts by itself.
+folder of its agent (a "home"). Fleet never makes a model call for you and never
+switches accounts by itself.
 
 Add `--json` to any read command; parse that instead of the text output.
 

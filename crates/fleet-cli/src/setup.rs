@@ -58,7 +58,7 @@ impl Done {
     }
 }
 
-fn data_dir() -> PathBuf {
+pub fn data_dir() -> PathBuf {
     fleet_core::store::default_db_path()
         .parent()
         .map(Path::to_path_buf)

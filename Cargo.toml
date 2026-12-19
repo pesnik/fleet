@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/fleet-core", "crates/fleet-claude", "crates/fleet-grok", "crates/fleet-opencode", "crates/fleet-codex", "crates/fleet-cli", "crates/fleet-tray"]
+members = ["crates/fleet-core", "crates/fleet-claude", "crates/fleet-grok", "crates/fleet-opencode", "crates/fleet-codex", "crates/fleet-brain", "crates/fleet-cli", "crates/fleet-tray"]
 
 [workspace.package]
 version = "0.3.0"
@@ -23,6 +23,7 @@ fleet-claude = { path = "crates/fleet-claude" }
 fleet-grok = { path = "crates/fleet-grok" }
 fleet-opencode = { path = "crates/fleet-opencode" }
 fleet-codex = { path = "crates/fleet-codex" }
+fleet-brain = { path = "crates/fleet-brain" }
 
 # The profile that 'dist' will build with
 [profile.dist]

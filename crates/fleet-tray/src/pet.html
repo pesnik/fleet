@@ -28,6 +28,14 @@ button.more:hover{color:var(--label)}
 #fold:hover{background:var(--fill)}
 #more{position:absolute;left:0;top:0}
 #count,#more{min-width:17px;padding:0 5px;border-radius:var(--r-cap);font:600 11px/17px var(--font-num);text-align:center;pointer-events:none}
+#ask{display:flex;margin-top:9px}#ask[hidden]{display:none}
+#ask input{flex:1;min-width:0;font:400 12.5px/18px var(--font);color:var(--label);background:var(--fill);border:none;border-radius:var(--r-cap);padding:4px 11px;outline:none;-webkit-user-select:text;user-select:text}
+#ask input::placeholder{color:var(--label-2)}#ask input:focus{box-shadow:0 0 0 2px var(--accent)}
+#bubble .you{margin:0 18px 3px 0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#bubble .says{margin:0;color:var(--label);font-size:12.5px;-webkit-user-select:text;user-select:text}#bubble .says+.row{margin-top:9px}
+.dots i{display:inline-block;width:5px;height:5px;margin:6px 4px 3px 0;border-radius:50%;background:var(--label-2);animation:dot 1s infinite}
+.dots i:nth-child(2){animation-delay:.15s}.dots i:nth-child(3){animation-delay:.3s}
+@keyframes dot{40%{transform:translateY(-4px)}}
 #count{background:var(--warn);color:var(--on-warn)}#more{background:var(--accent-fill);color:var(--on-accent)}
 @keyframes in{from{opacity:0;transform:translateY(5px) scale(.97)}}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
@@ -35,7 +43,7 @@ button.more:hover{color:var(--label)}
 <body>
 <div id="crew"><span id="more" hidden></span></div><canvas id="pet"></canvas>
 <div id="hit" role="button" aria-label="Fleet"></div>
-<span id="count" hidden></span><div id="bubble" role="status" hidden></div>
+<span id="count" hidden></span><div id="bubble" hidden><div id="body" role="status"></div><form id="ask" hidden><input maxlength="500" autocomplete="off" spellcheck="false" aria-label="Talk to it" placeholder="Say something…"></form></div>
 <script>
 // The drawings: sheets of frames, 8 across (design/pet/motion.py makes them).
 const N=/*CLIPS*/,KIND='/*KIND*/',FPS=24;
@@ -199,28 +207,51 @@ function summary(){
 }
 function card(){
   const s=o?.suggestions||[],n=s.length,c=$('#count');c.hidden=!n||open;c.textContent=n;c.style.left=ox+f*(left?.19:.64)+'px';c.style.top=oy+f*.14+'px';
-  bubble.hidden=!open;
+  bubble.hidden=!open;form.hidden=!mind;
   if(open){
     const t=s[0];let h='<button id="fold" aria-label="Fold">–</button>';
     if(note)h+=`<b>${esc(note[0])}</b><p>${esc(note[1])}</p>`;
+    else if(chat)h+=`<p class="you">${esc(chat.you)}</p>`+(chat.say==null?'<div class="dots" aria-label="Thinking"><i></i><i></i><i></i></div>':`<p class="says">${esc(chat.say)}</p>`)+(chat.step?`<div class="row"><button class="pri" data-offer title="${esc(chat.step.label)}">${esc(chat.step.short||chat.step.label)}</button></div>`:'');
     else if(t)h+=`<b title="${esc(t.title)}">${esc(t.title)}</b><p>${esc(t.why)}</p><div class="row">${t.choices.map((c,i)=>`<button class="${i?'':'pri'}" data-step="${c.step}">${esc(c.label)}</button>`).join('')||'<button data-step="wait">OK</button>'}${n>1?`<button class="more" data-panel>${n-1} more</button>`:''}</div>`;
     else{const [a,c]=summary();h+=`<b>${esc(a)}</b><p>${esc(c)}</p><div class="row"><button data-panel>Open Fleet</button></div>`}
-    if(bubble.innerHTML!==h)bubble.innerHTML=h;
+    if(body.was!==h)body.innerHTML=body.was=h;
     // Wherever the pet is, all of the bubble has to be on the screen.
     const x0=(tucked?nook():p.x)-ox;
     bubble.style.left=clamp(left?ox+f*.12:ox+f*.88-272,scr.x+8-x0,scr.x+scr.w-280-x0)+'px';bubble.style.top=(below?oy+f:oy+f*.10-bubble.offsetHeight)+'px';
   }
   hot();
 }
-function later(){clearTimeout(fold);fold=setTimeout(()=>{if(over)return later();show(false)},FOLD*1000)}
-function show(v){open=v;if(!v)note=null;card();if(v)later();else clearTimeout(fold);if(tucked)wake()}
+function later(){clearTimeout(fold);fold=setTimeout(()=>{if(over||chat?.say===null||input.value)return later();show(false)},(chat?3:1)*FOLD*1000)}
+function show(v){open=v;if(!v){note=chat=null;listen(false)}card();if(v)later();else clearTimeout(fold);if(tucked)wake()}
 bubble.onmouseenter=()=>over=true;bubble.onmouseleave=()=>over=false;
 bubble.onclick=e=>{
   const b=e.target.closest('button');if(!b)return;
   if(b.id==='fold')return show(false);
+  if('offer' in b.dataset){send(chat.step.kind==='panel'?'panel':'offer');return show(false)}
   if('panel' in b.dataset){send('panel');return show(false)}
   send('step',{id:o.suggestions[0].id,step:b.dataset.step});show(false);
 };
+
+/* Talking. Fleet passes it to the brain the person chose, and says which steps
+   exist; this only shows the answer and acts it out. It has the keyboard from a
+   click into the field until the bubble closes or you click elsewhere. */
+const body=$('#body'),form=$('#ask'),input=$('#ask input');
+let mind=false,chat=null,turns=[],spoke=0,listening=false;
+function listen(on){if(on===listening)return;listening=on;if(!on)input.blur();send('listen',{on})}
+input.onpointerdown=()=>listen(true);
+input.oninput=later;
+input.onkeydown=e=>{if(e.key==='Escape')show(false)};
+onblur=()=>listen(false);
+form.onsubmit=e=>{e.preventDefault();const text=input.value.trim();if(!text||chat?.say===null)return;
+  if(now-spoke>600)turns=[];input.value='';note=null;chat={you:text,say:null};send('ask',{text,before:turns.slice(-6)});touched=now;if(asleep)act('wake');card();later()};
+// What its body does with the answer.
+function perform_act(a){
+  const spell=c=>{act();task=lastTask=c;onBreak=false;due=now+9;play(c)};
+  if(a==='dance')spell('groove');else if(a==='juggle')spell('juggle');
+  else if(a==='sleep')act('doze',()=>{asleep=true;napTo=now+60;play('sleep')});
+  else if(a==='leap'&&roam&&!tucked&&!CALM)act(()=>leap(p.x+pick([-1,1])*f*1.6));
+  else{const c={happy:'hop',look:'look',puzzled:'ask',huff:'huff',wash:'wash',stretch:'stretch',chase_tail:'chase',leap:'hop'}[a];c?act(c):pop=now}}
+
 // Only these places take the mouse; clicks elsewhere go to what is behind.
 function hot(){const r=[[ox+f*.20,oy+f*.12,f*.54,f*.80]];if(open)r.push([bubble.offsetLeft,bubble.offsetTop,272,bubble.offsetHeight]);send('hot',{r})}
 
@@ -229,13 +260,14 @@ window.pet={
   update(v,quiet){
     const was=o;o=v;muster();
     const id=v.suggestions[0]?.id??null,fresh=id&&id!==top1;top1=id;
-    if(fresh&&!quiet){act(...(ACT[v.suggestions[0].situation]||['look']));show(true)}
+    // It doesn't talk over a conversation: the number shows once that is over.
+    if(fresh&&!quiet&&!chat&&!listening){act(...(ACT[v.suggestions[0].situation]||['look']));show(true)}
     else{
       // Something finished, and nothing went wrong.
       if(was&&!quiet&&v.working<was.working&&v.waiting<=was.waiting&&v.stopped<=was.stopped)act('hop');
       else if(v.working&&asleep)act('wake');
       if(!v.working)task=null;else if(!was?.working){task=lastTask='type';onBreak=false;due=now+some(8,14)}
-      if(open&&!id&&!note&&was?.suggestions.length)open=false;card();
+      if(open&&!id&&!note&&!chat&&!listening&&was?.suggestions.length)open=false;card();
     }
   },
   place(v){const first=!f;Object.assign(scr,v.screen);below=v.below;ox=v.ox;oy=v.oy;if(f!==v.f){f=v.f;fit(petEl,f);hit.style.width=f*.54+'px';hit.style.height=f*.80+'px'}
@@ -245,6 +277,12 @@ window.pet={
   prefs(v){showCrew=v.crew;roam=v.roam;if(!roam){goal=null;queue=queue.filter(c=>typeof c!=='function')}muster();wake()},
   bounds(v){Object.assign(scr,v)},
   cursor(x,y){const gone=now-mouse.moved>AWAY;Object.assign(mouse,{x,y,moved:performance.now()/1000});if(gone||tucked)wake()},
+  mind(v){if(mind!==v){mind=v;card()}},
+  type(){input.focus()},
+  answer(r){if(!chat)return;const d=r.data||{};spoke=now;
+    if(r.ok){chat.say=d.say;chat.step=d.step;turns.push({you:chat.you,pet:d.say});perform_act(d.act)}
+    else{chat.say=`I can't think right now: ${r.error||'something went wrong'}`;perform_act('puzzled')}
+    card();later()},
   say(a,b){note=[a,b];show(true)},
 };
 (function ask(){send('cursor');setTimeout(ask,now-mouse.moved>AWAY?400:80)})();

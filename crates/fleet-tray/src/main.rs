@@ -6,7 +6,7 @@
 //! commands listed in [`command_for`].
 
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -25,6 +25,8 @@ mod settings;
 const REFRESH: Duration = Duration::from_secs(60);
 /// Request id of the pet's own requests.
 const PET: u64 = u64::MAX;
+/// What the pet's brain said.
+const BRAIN: u64 = u64::MAX - 1;
 const WIDTH: f64 = 400.0;
 const HEIGHT: f64 = 600.0;
 const HTML: &str = include_str!("ui.html");
@@ -115,6 +117,10 @@ fn command_for(cmd: &str, args: &Value) -> Result<Vec<String>, String> {
         }
         "adopt" => vec!["homes".into(), "adopt".into(), need("home")?],
         "ignore" => vec!["homes".into(), "ignore".into(), need("home")?],
+        "brain" => match arg(args, "name") {
+            Some(n) => vec!["brain".into(), "use".into(), n],
+            None => v(&["brain", "off"]),
+        },
         "adoptall" => v(&["homes", "adopt", "--all"]),
         "history" => vec![
             "homes".into(),
@@ -133,7 +139,29 @@ fn command_for(cmd: &str, args: &Value) -> Result<Vec<String>, String> {
 }
 
 fn run_fleet(argv: &[String]) -> Value {
-    match Command::new(fleet_bin()).args(argv).output() {
+    tell_fleet(argv, None)
+}
+
+/// The same, with `said` on its standard input: arguments can be seen by other
+/// programs, and this is what the person typed.
+fn tell_fleet(argv: &[String], said: Option<String>) -> Value {
+    let run = || {
+        let mut c = Command::new(fleet_bin());
+        c.args(argv);
+        let Some(said) = said else {
+            return c.output();
+        };
+        let mut c = c
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        if let Some(mut to) = c.stdin.take() {
+            std::io::Write::write_all(&mut to, said.as_bytes())?;
+        }
+        c.wait_with_output()
+    };
+    match run() {
         Err(e) => json!({"ok": false, "error": format!("cannot run fleet: {e}")}),
         Ok(o) => {
             let err = String::from_utf8_lossy(&o.stderr);
@@ -224,6 +252,16 @@ fn take_step(overview: &Value, id: &str, step: &str) -> Value {
             None => json!({"ok": false, "error": "It isn't running any more."}),
         },
         "wait" => run_fleet(&["stuck".into(), "--dismiss".into(), id.into()]),
+        _ => json!({"ok": false, "error": "unknown step"}),
+    }
+}
+
+/// Take the step the pet's brain pointed at: one of those Fleet had listed.
+fn take_offer(overview: &Value, offer: &Value) -> Value {
+    let text = |k: &str| offer[k].as_str().unwrap_or("");
+    match text("kind") {
+        "suggestion" => take_step(overview, text("id"), text("step")),
+        "run" => open_in_terminal(&["run", text("account")]),
         _ => json!({"ok": false, "error": "unknown step"}),
     }
 }
@@ -422,6 +460,7 @@ fn settings_json(s: &settings::Settings) -> Value {
     json!({"ok": true, "data": {
         "settings": s.to_json(),
         "autostart": if auto["ok"] == true { auto["data"].clone() } else { json!({"supported": false, "error": auto["error"]}) },
+        "brain": run_fleet(&["brain".into(), "--json".into()])["data"],
         "version": env!("CARGO_PKG_VERSION"),
         "data_dir": settings::data_dir(),
         "repo": REPO,
@@ -563,6 +602,7 @@ fn main() {
         .and_then(|f| serde_json::from_str::<Value>(&std::fs::read_to_string(f).ok()?).ok());
     let mut the_pet: Option<pet::Pet> = None;
     let mut overview = Value::Null;
+    let mut offer = Value::Null;
     let mut quiet_until: Option<std::time::Instant> = None;
 
     event_loop.run(move |event, target, flow| {
@@ -669,13 +709,31 @@ fn main() {
                     "ready" => {
                         p.ready();
                         p.prefer(&prefs_now);
+                        p.mind();
                         if !overview.is_null() {
                             p.show(&overview, quiet_until.is_some());
                         }
                     }
                     "cursor" => p.look_for_mouse(target),
                     "hot" => p.take_mouse_at(&m["r"]),
-                    "grab" => p.grab(target),
+                    "grab" => {
+                        p.grab(target);
+                        p.mind();
+                    }
+                    "listen" => p.listen(m["on"] == true),
+                    "ask" => {
+                        let said = json!({
+                            "text": m["text"], "before": m["before"], "kind": prefs_now.pet_kind,
+                        });
+                        let argv = ["ask".to_string(), "--stdin".into()];
+                        spawn(&proxy, BRAIN, move || {
+                            tell_fleet(&argv, Some(said.to_string()))
+                        });
+                    }
+                    "offer" => {
+                        let (o, f) = (overview.clone(), offer.clone());
+                        spawn(&proxy, PET, move || take_offer(&o, &f));
+                    }
                     "release" => p.release(),
                     "settle" => p.settle(false),
                     "move" => p.go(n("x"), n("y")),
@@ -779,6 +837,10 @@ fn main() {
                             run_fleet(&["autostart".into(), on.into(), "--json".into()])
                         });
                     }
+                    "brainadd" => {
+                        window.set_visible(false);
+                        spawn(&proxy, id, || open_in_terminal(&["brain", "add"]));
+                    }
                     "setup" => {
                         window.set_visible(false);
                         spawn(&proxy, id, || open_in_terminal(&["setup"]));
@@ -859,6 +921,12 @@ fn main() {
                 if let (Some(p), false) = (&the_pet, reply["ok"] == true) {
                     let e = reply["error"].as_str().unwrap_or("Something went wrong.");
                     p.say("That didn't work", e);
+                }
+            }
+            Event::UserEvent(UserEvent::Reply(BRAIN, reply)) => {
+                offer = reply["data"]["step"].clone();
+                if let Some(p) = &the_pet {
+                    p.answer(&reply);
                 }
             }
             Event::UserEvent(UserEvent::Reply(id, reply)) => {

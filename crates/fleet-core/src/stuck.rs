@@ -82,7 +82,7 @@ pub struct Overview {
 }
 
 /// "2d 14h", "3h", "12m".
-fn dur(secs: i64) -> String {
+pub fn dur(secs: i64) -> String {
     let s = secs.max(0);
     match (s / 86_400, s % 86_400 / 3600) {
         (0, 0) => format!("{}m", (s + 59) / 60),
@@ -92,7 +92,8 @@ fn dur(secs: i64) -> String {
     }
 }
 
-fn limit_name(kind: &str) -> String {
+/// What people call a limit the agent names like this.
+pub fn limit_name(kind: &str) -> String {
     match kind {
         "five_hour" => "5-hour".into(),
         "monthly" => "monthly".into(),
@@ -102,7 +103,7 @@ fn limit_name(kind: &str) -> String {
 }
 
 /// What people call this piece of work.
-fn title(v: &SessionView) -> String {
+pub fn title(v: &SessionView) -> String {
     let project = || {
         let dir = v.session.cwd.as_deref().and_then(|d| d.file_name());
         dir.map_or("A session".into(), |n| n.to_string_lossy().to_string())
@@ -183,7 +184,7 @@ pub fn decide(
             (SessionStatus::Limited, Some(reset)) => {
                 let left = (reset - now).num_seconds();
                 let kind = s.limit_kind.as_deref().map_or("usage".into(), limit_name);
-                let mut why = format!("{from} is at its {kind} limit for {}.", dur(left));
+                let mut why = format!("{from} is at its {kind} limit for another {}.", dur(left));
                 let mut choices = vec![Choice {
                     step: Step::Wait,
                     label: format!("Wait {}", dur(left)),
@@ -373,7 +374,7 @@ mod tests {
         assert_eq!((s.title.as_str(), o.room), ("Upload fix", Some(90)));
         assert_eq!(
             s.why,
-            "work is at its weekly limit for 2d. spare has room, \
+            "work is at its weekly limit for another 2d. spare has room, \
              in another organization."
         );
         // The person's own organization is nothing to bring up.

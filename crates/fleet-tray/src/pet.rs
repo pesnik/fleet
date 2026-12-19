@@ -27,8 +27,8 @@ const CLIPS: &str = include_str!("../pets/clips.json");
 /// The drawing around the character, in character heights: room for what it
 /// holds and for its arms.
 const FRAME: f64 = 1.5;
-/// Room for the bubble, which is 272 points wide.
-const BUBBLE: (f64, f64) = (288.0, 176.0);
+/// Room for the bubble, which is 272 points wide, with a long answer in it.
+const BUBBLE: (f64, f64) = (288.0, 256.0);
 /// Space kept to the edges of the screen where it first appears.
 const EDGE: f64 = 16.0;
 
@@ -304,6 +304,26 @@ impl Pet {
 
     pub fn say(&self, title: &str, text: &str) {
         self.js(&format!("pet.say({},{})", json!(title), json!(text)));
+    }
+
+    /// Whether it can be talked to. The person may have just added a brain.
+    pub fn mind(&self) {
+        let text = std::fs::read_to_string(crate::settings::data_dir().join("brain.json"));
+        let v: Value = serde_json::from_str(&text.unwrap_or_default()).unwrap_or(Value::Null);
+        self.js(&format!("pet.mind({})", v["use"].is_string()));
+    }
+
+    pub fn answer(&self, reply: &Value) {
+        self.js(&format!("pet.answer({reply})"));
+    }
+
+    /// The person types to it, or stopped.
+    pub fn listen(&self, yes: bool) {
+        self.shell.take_keyboard(yes);
+        if yes {
+            let _ = self.webview.focus();
+            self.js("pet.type()");
+        }
     }
 
     pub fn grab(&mut self, target: &EventLoopWindowTarget<UserEvent>) {

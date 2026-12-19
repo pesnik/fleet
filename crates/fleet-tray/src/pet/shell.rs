@@ -9,7 +9,26 @@ use tray_icon::menu::Menu;
 use crate::UserEvent;
 
 #[cfg(target_os = "macos")]
-pub struct Shell(objc2::rc::Retained<objc2_app_kit::NSPanel>);
+objc2::define_class!(
+    /// A borderless panel never takes the keyboard. This one does, but only
+    /// while the person types to the pet.
+    // SAFETY: NSPanel may be subclassed, and nothing here needs a Drop.
+    #[unsafe(super(objc2_app_kit::NSPanel))]
+    #[thread_kind = objc2::MainThreadOnly]
+    #[name = "FleetPetPanel"]
+    #[ivars = std::cell::Cell<bool>]
+    struct PetPanel;
+
+    impl PetPanel {
+        #[unsafe(method(canBecomeKeyWindow))]
+        fn can_become_key(&self) -> bool {
+            objc2::DefinedClass::ivars(self).get()
+        }
+    }
+);
+
+#[cfg(target_os = "macos")]
+pub struct Shell(objc2::rc::Retained<PetPanel>);
 
 #[cfg(target_os = "macos")]
 impl Shell {
@@ -17,16 +36,22 @@ impl Shell {
         use objc2::{MainThreadMarker, MainThreadOnly};
         use objc2_app_kit::{
             NSAppearance, NSAppearanceCustomization, NSBackingStoreType, NSColor,
-            NSFloatingWindowLevel, NSPanel, NSWindowCollectionBehavior, NSWindowStyleMask,
+            NSFloatingWindowLevel, NSWindowCollectionBehavior, NSWindowStyleMask,
         };
         use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
-        let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
-            NSPanel::alloc(MainThreadMarker::new()?),
-            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(size.0, size.1)),
-            NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel,
-            NSBackingStoreType::Buffered,
-            false,
-        );
+        let new = PetPanel::alloc(MainThreadMarker::new()?).set_ivars(false.into());
+        let place = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(size.0, size.1));
+        let style = NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel;
+        // SAFETY: NSWindow's designated initializer, with the types it takes.
+        let panel: objc2::rc::Retained<PetPanel> = unsafe {
+            objc2::msg_send![
+                super(new),
+                initWithContentRect: place,
+                styleMask: style,
+                backing: NSBackingStoreType::Buffered,
+                defer: false,
+            ]
+        };
         // SAFETY: we own it; AppKit must not free it a second time on close.
         unsafe { panel.setReleasedWhenClosed(false) };
         panel.setOpaque(false);
@@ -76,6 +101,19 @@ impl Shell {
 
     pub fn let_clicks_through(&self, yes: bool) {
         self.0.setIgnoresMouseEvents(yes);
+    }
+
+    /// Take the keyboard, or give it back to the app that had it. That app stays
+    /// the active one all along.
+    pub fn take_keyboard(&self, yes: bool) {
+        objc2::DefinedClass::ivars(&*self.0).set(yes);
+        if yes {
+            self.0.makeKeyWindow();
+        } else if self.0.isKeyWindow() {
+            // Only a window that leaves gives it back.
+            self.0.orderOut(None);
+            self.show();
+        }
     }
 
     pub fn menu(&self, menu: &Menu) {
@@ -137,6 +175,13 @@ impl Shell {
 
     pub fn let_clicks_through(&self, yes: bool) {
         let _ = self.0.set_ignore_cursor_events(yes);
+    }
+
+    pub fn take_keyboard(&self, yes: bool) {
+        self.0.set_focusable(yes);
+        if yes {
+            self.0.set_focus();
+        }
     }
 
     pub fn menu(&self, _: &Menu) {}

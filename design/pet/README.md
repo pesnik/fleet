@@ -67,19 +67,11 @@ Sources: Grok's local guide (`09-plugins.md`, `10-hooks.md`),
 |---|---|
 | OpenCode's free models | Three tried (DeepSeek V4.1 Flash, Hy4 Flash, SubQ). All answered "Free usage limit reached" at once, so quality is untested. Free "for a limited time", with no published limit. |
 | Apple's on-device model (macOS 26 and later) | Worked: 3 to 6 s a reply, kept character, ignored an instruction planted in a session title. Twice it stated something not in the facts, and one reply overran its context. |
+| A server of one's own (Qwen4 35B on SGLang) | Worked: 2 to 4 s a reply, in the language of the question. Kept to the facts for limits and steps, but made up where its data goes and spelled out invented numbers; Fleet now answers the first itself and checks the second. |
+| gemma4 12B in Ollama, on a busy laptop with 18 GB | Answered, after minutes. Needs a smaller model or a quieter machine. |
 
 [Data terms](https://opencode.ai/docs/zen) differ by free model. DeepSeek V4.1
 Flash and Hy4 Flash: nothing kept, no training. Big Pickle, Tidepool, Iceman and
 Flint: may be used to improve the model. NVIDIA's: no personal or confidential data.
 
-So:
-
-1. Fleet decides, the model only words it. What is stuck and the best step come
-   from `stuck::decide`; a reply may pick a step only from that list.
-2. A reply is checked against the facts. One that fails is replaced by Fleet's
-   own sentence. The pet works with no model at all.
-3. An adapter says whether its agent can answer a question, so any agent the
-   person uses can be the brain. None is named outside its adapter.
-4. Off until chosen. The person sees what is sent and where; models that keep
-   or train on data are marked.
-5. It thinks when spoken to or when something happens, never on a timer.
+How it works now: `docs/ARCHITECTURE.md` §12.

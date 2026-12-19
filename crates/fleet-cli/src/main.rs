@@ -1,5 +1,6 @@
 //! `fleet`: command-line tool, local API server and MCP server.
 
+mod brain;
 mod completions;
 mod hooks;
 mod mcp;
@@ -231,6 +232,28 @@ enum Cmd {
         /// Check once and exit (reports current notable state).
         #[arg(long)]
         once: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Ask Fleet something in your own words. Needs a brain (`fleet brain add`).
+    Ask {
+        /// The question.
+        #[arg(required_unless_present = "stdin", num_args = 1..)]
+        question: Vec<String>,
+        /// Print everything that would be sent, without sending it.
+        #[arg(long)]
+        show: bool,
+        #[arg(long)]
+        json: bool,
+        /// For the pet: the conversation so far, as JSON on standard input.
+        #[arg(long, hide = true, conflicts_with = "question")]
+        stdin: bool,
+    },
+    /// The model Fleet talks with: your own server, a service, or a program on
+    /// this computer. Off until you add one.
+    Brain {
+        #[command(subcommand)]
+        cmd: Option<brain::BrainCmd>,
         #[arg(long)]
         json: bool,
     },
@@ -1561,6 +1584,14 @@ fn run(cmd: Cmd) -> Result<u8> {
             }
             None => stuck::run(json, follow),
         },
+        Cmd::Ask {
+            question,
+            show,
+            json,
+            stdin,
+        } => brain::ask(&question.join(" "), show, json, stdin),
+        Cmd::Brain { cmd: None, json } => brain::list(json),
+        Cmd::Brain { cmd: Some(c), .. } => brain::run(c),
         Cmd::Pick { agent, json } => {
             let st = Store::open_default()?;
             run_sync(&st, LimitMode::Cached, false)?;

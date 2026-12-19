@@ -17,6 +17,7 @@ fleet-claude.workspace = true
 fleet-grok.workspace = true
 fleet-opencode.workspace = true
 fleet-codex.workspace = true
+fleet-brain.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -26,6 +27,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time",
 axum = "0.8"
 getrandom = "0.2"
 dirs.workspace = true
+rpassword = "7"
 clap_complete = { version = "4.6.12", features = ["unstable-dynamic"] }
 
 [dev-dependencies]

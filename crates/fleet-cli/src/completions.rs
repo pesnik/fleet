@@ -58,6 +58,13 @@ fn accounts_where(typed: &OsStr, keep: fn(Verdict) -> bool) -> Vec<CompletionCan
         .collect()
 }
 
+pub fn brains(typed: &OsStr) -> Vec<CompletionCandidate> {
+    let all = fleet_brain::Brains::load(&crate::setup::data_dir()).unwrap_or_default();
+    let all = all.providers.into_iter();
+    all.filter_map(|p| offer(&p.name, format!("{} at {}", p.model, p.host()), typed))
+        .collect()
+}
+
 pub fn any_home(typed: &OsStr) -> Vec<CompletionCandidate> {
     homes(typed, |_| true)
 }

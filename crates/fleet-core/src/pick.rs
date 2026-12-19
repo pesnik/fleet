@@ -153,7 +153,7 @@ pub fn rank(
                 p.available_at = Some(t);
                 parts.insert(
                     0,
-                    format!("at its limit for {}", dur((t - now).num_seconds())),
+                    format!("at its limit for another {}", dur((t - now).num_seconds())),
                 );
             } else if p.week.is_none() && p.month.is_none() && p.five_hour.is_none() {
                 p.verdict = Verdict::Unknown;

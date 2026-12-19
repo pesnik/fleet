@@ -418,18 +418,37 @@ an upper bound. It still shows where to look first.
 - No claim that Fleet caused a result. Commits are listed as "made while this
   ran".
 
-## 12. Models
+## 12. The brain
 
-Off by default. A model has one job: turn a sentence into a Fleet command or a
-rule, which you then confirm. Fleet's own data supplies every number. Session
-titles and transcripts are untrusted text, so a model never triggers an action.
+Off until you add one (`fleet brain add`). With a model of your choice you can ask
+Fleet things in your own words: `fleet ask`, or type to the pet. Everything else
+works without it.
 
-| Choice | Notes |
-|---|---|
-| Off | Buttons and set questions still work |
-| An API key, or a provider set up in OpenCode | Clear terms and cost |
-| A model on this computer | Private, offline; needs disk and memory |
-| "Ask Claude" | Opens a normal Claude Code session with the Fleet skill, in an account you pick |
+**One kind of provider: an address, a model and a key.** Servers (vLLM, SGLang),
+gateways (LiteLLM), services (OpenRouter) and programs on this computer (Ollama,
+llama.cpp, LM Studio) all speak the OpenAI protocol. The well-known ones are rows
+in a table, not code. They differ in how to switch off long thinking and how
+strictly they can hold a reply to a form; `fleet brain add` finds that out with
+made-up facts, and shows what will be sent before anything is.
+
+**Fleet decides, the model words it** (`crates/fleet-brain`). With each question it
+gets short facts and the steps Fleet would offer anyway. It returns a sentence, one
+of those steps at most, and a movement for the pet.
+
+- The step becomes a button. Nothing the model writes is ever run.
+- A number that isn't in the facts sends the reply back once; after that Fleet
+  speaks in its own words.
+- What is sent, where, and who can read it: the model only recognizes that kind of
+  question. Fleet answers it, since a wrong answer there is a broken promise.
+- Never sent: emails, keys, paths, code, conversations with agents. Titles are other
+  programs' text and are marked as such.
+- The conversation is kept in memory for ten minutes, not saved.
+- It answers when spoken to, never on a timer.
+- Keys: the macOS Keychain, elsewhere a file only you can read; or a variable or
+  command you name. A key goes to the address you gave and follows no redirect.
+
+Next: words for events (work finished, work stopped), and an agent you already use
+as the brain, where its terms allow.
 
 **Not offered: running Fleet's own chat in the background on a Claude
 subscription.** Anthropic's legal page tells products to use an API key. Opening

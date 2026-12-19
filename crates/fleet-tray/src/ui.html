@@ -525,6 +525,11 @@ function vHomes(){
   return h;
 }
 
+// What the brain is, and what it gets to see.
+function brainNote(b,pet){const p=b?.providers?.find(p=>p.name===b.use);
+  if(!p)return 'Off. With a model of your choice you can ask it things in your own words.';
+  const sees=p.local?'It’s on this computer; Fleet sends nothing anywhere else.':`Your questions, account names and limits, and session titles and folders go to ${esc(p.host)}. Never code, keys or conversations.`;
+  return `${esc(p.model)}. ${sees}${pet?'':' Turn the pet on to talk to it, or use <code>fleet ask</code>.'}`}
 function vSettings(){
   const d=S.settings;
   if(!d)return S.err.settings?`<div class="err">${esc(S.err.settings)}</div>`:`<div class="empty"><span class="spin"></span></div>`;
@@ -550,6 +555,9 @@ function vSettings(){
     (s.pet?row('Character','All three do the same things',`<div class="seg">${[['cat','Cat'],['otter','Otter'],['duck','Duckling']].map(([v,l])=>`<button data-setv="pet_kind:${v}" class="${s.pet_kind===v?'on':''}">${l}</button>`).join('')}</div>`):'')+
     (s.pet?row('Show sessions','A small one beside it for each piece of running work',sw('pet_crew',s.pet_crew))+row('Free to roam','Walks and leaps along the bottom of the screen. Off, it stays where you put it.',sw('pet_roam',s.pet_roam)):'')+
     (s.pet?row('Size','Automatic fits it to the screen it’s on',`<div class="seg">${[['small','Small'],['auto','Automatic'],['large','Large']].map(([v,l])=>`<button data-setv="pet_size:${v}" class="${s.pet_size===v?'on':''}">${l}</button>`).join('')}</div>`):'')+
+  `</div><h3>Brain</h3><div class="group">`+
+    row('Talk to the pet',brainNote(d.brain,s.pet),(d.brain?.providers||[]).length?`<span class="pop"><select data-brain aria-label="Brain"><option value="">Off</option>${d.brain.providers.map(p=>`<option ${p.name===d.brain.use?'selected':''}>${esc(p.name)}</option>`).join('')}</select>${I.chev}</span>`:'')+
+    row('Add a brain','Your own server, OpenRouter, or a model on this computer',`<button class="small" data-act="brainadd" title="Opens fleet brain add in Terminal; it shows what is sent and asks first">Add…</button>`)+
   `</div><h3>Notifications</h3><div class="group">`+
     row('Limit alerts','When an account reaches 80% or 100% of a limit',sw('notify',s.notify&&!s.pet,s.pet))+
   `</div><h3>Agents</h3><div class="group">`+
@@ -593,7 +601,7 @@ document.addEventListener('click',async e=>{
   if(act==='addgo'){addGo();return}
   if(act==='closeset')closeSettings();
   else if(act==='quit')call('quit');
-  else if(act==='setup'||act==='datadir'||act==='repo'){const r=await call(act);if(!r.ok){S.err.settings=r.error;render()}}
+  else if(act==='setup'||act==='brainadd'||act==='datadir'||act==='repo'){const r=await call(act);if(!r.ok){S.err.settings=r.error;render()}}
   else if(act==='step'){b.disabled=true;const r=await call('step',{id:b.dataset.id,step:b.dataset.step});S.err.probe=r.ok?null:r.error;load('stuck');render()}
   else if(act==='label'){S.edit=b.dataset.a;render()}
   else if(act==='savelabel')saveLabel(b.dataset.a);
@@ -610,6 +618,8 @@ document.addEventListener('change',async e=>{
   if(st){const k=st.dataset.set;
     if(k==='autostart'){const r=await call('autostart',{on:st.checked});if(r.ok){S.err.settings=null;S.settings.autostart=r.data}else S.err.settings=r.error;render();return}
     let v=st.type==='checkbox'?st.checked:st.value;if(k==='refresh_min')v=Number(v);setPref(k,v);return}
+  const brain=e.target.closest('[data-brain]');
+  if(brain){const r=await call('brain',{name:brain.value});S.err.settings=r.ok?null:r.error;load('settings');return}
   const who=e.target.closest('select.who');
   if(who){if(!who.value)return;const r=await call('mine',{account:who.dataset.a,who:who.value});if(!r.ok)S.err.status=r.error;load('status');return}
   const pol=e.target.closest('select.pol');

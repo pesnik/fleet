@@ -2,7 +2,7 @@
 
 Agents on this machine run under several accounts. `fleet`
 (https://github.com/pesnik/fleet) knows their limits and sessions. It never
-makes a model call and never switches accounts by itself.
+makes a model call for you and never switches accounts by itself.
 
 - Before long work, or when a worker stops at a usage limit, run
   `fleet pick --agent <its agent> --json` (ids: `agents` in `fleet status --json`).
