@@ -176,9 +176,8 @@ footer{display:flex;align-items:center;gap:var(--s2);padding:6px 10px 8px 16px;f
     <span id="logo"></span>
     <div><h1>Fleet</h1><div class="sub" id="sub">loading…</div></div>
     <div class="sp"></div>
-    <button class="icon" id="refresh" title="Refresh" aria-label="Refresh"></button>
+    <button class="icon" id="refresh" title="Refresh: reload everything and read each account's limits again (Claude Code's own /usage, no model call)" aria-label="Refresh"></button>
     <button class="icon" id="gear" title="Settings (⌘,)" aria-label="Settings"></button>
-    <button id="probe" title="Read every account's limits again now (Claude Code's own /usage, no model call)">Check limits</button>
   </header>
   <nav id="nav"></nav>
   <main id="main"></main>
@@ -278,7 +277,7 @@ function accountCard(a){
     (a.plan?`<span class="chip">${esc(a.plan)}</span>`:'')+
     (a.org_name&&!a.org_name.includes('@')?`<span class="chip">${esc(a.org_name)}</span>`:'')+
     `</div><div class="where">${a.homes_now.length?'Signed in at '+esc(a.homes_now.map(x=>x.label).join(', ')):'Not signed in anywhere right now'}${policySel(a)}</div>`;
-  if(!a.limits.length)h+=`<div class="small mut">No limit data yet. Use “Check limits”.</div>`;
+  if(!a.limits.length)h+=`<div class="small mut">No limit data yet. Refresh (↻) to read it.</div>`;
   for(const l of a.limits){
     const f=fresh(l),p=l.percent??0,age=ageOf(l),old=f&&age>LIVE;
     const when=l.reset_passed?'reset since last read':(l.resets_at?'resets in '+dur((Date.parse(l.resets_at)-Date.now())/1000):'');
@@ -464,8 +463,7 @@ function render(){
   tabs();
   const st=S.status,n=st?.accounts?.length;
   $('#sub').textContent=st?`${n} account${n===1?'':'s'} · ${(S.sessions||[]).length} sessions`:'loading…';
-  $('#probe').disabled=!!S.busy.probe;$('#probe').innerHTML=S.busy.probe?'<span class="spin"></span> Checking':'Check limits';
-  $('#refresh').innerHTML=S.busy.status?'<span class="spin"></span>':I.refresh;
+  const busy=S.busy.status||S.busy.probe;$('#refresh').innerHTML=busy?'<span class="spin"></span>':I.refresh;
   $('#foot').textContent='Updated '+new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'});
   $('#gear').innerHTML=I.gear;$('#gear').classList.toggle('on',S.tab==='settings');
   const v={accounts:vAccounts,sessions:vSessions,usage:vUsage,homes:vHomes,settings:vSettings}[S.tab]();
@@ -476,11 +474,12 @@ async function saveLabel(acct){const v=$('#ed').value.trim();S.edit=null;if(v){c
 
 document.addEventListener('click',async e=>{
   const b=e.target.closest('button');if(!b)return;
+  // A mouse click shouldn't leave a keyboard focus ring behind.
+  if(e.detail>0)b.blur();
   if(b.dataset.tab){S.tab=b.dataset.tab;if(S.tab==='usage'&&!S.usage[S.range])load('usage');render();$('#main').scrollTop=0;return}
   if(b.dataset.sview){S.sview=b.dataset.sview;if(S.sview==='recent')load('recent');render();return}
   if(b.dataset.range){S.range=b.dataset.range;render();load('usage');return}
-  if(b.id==='refresh'){loadAll();return}
-  if(b.id==='probe'){load('probe');return}
+  if(b.id==='refresh'){loadAll();if(!S.busy.probe)load('probe');return}
   if(b.id==='quit'){call('quit');return}
   if(b.id==='gear'){S.tab==='settings'?closeSettings():openSettings();return}
   if(b.dataset.setv){const [k,v]=b.dataset.setv.split(':');setPref(k,v);return}
