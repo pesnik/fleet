@@ -141,35 +141,53 @@ pub fn title(status: &Value, mode: &str) -> Option<String> {
     }
 }
 
-/// Alerts for limit windows that crossed 80% or 100% since the last status.
-/// `seen` holds the last reading of each (account, window); on the first
-/// status (empty `seen`) it only records.
-pub fn alerts(seen: &mut HashMap<(String, String), f64>, status: &Value) -> Vec<String> {
-    let first = seen.is_empty();
+/// Which alert each limit window last raised: 0, 80 or 100. Windows are
+/// told apart by account, kind and scope: an account can have a weekly limit
+/// at 100% and a scoped weekly limit (one model) at 0% at the same time.
+#[derive(Default)]
+pub struct Alerted {
+    level: HashMap<(String, String, String), f64>,
+    started: bool,
+}
+
+/// Alerts for limit windows that reached 80% or 100%. Each crossing alerts
+/// once; a window alerts again only after its usage falls 10 points below
+/// the level it alerted at (after a reset, say), so readings that wobble
+/// around a threshold stay quiet. The first status only records.
+pub fn alerts(seen: &mut Alerted, status: &Value) -> Vec<String> {
+    let first = !seen.started;
+    seen.started = true;
     let mut out = vec![];
     for a in status["accounts"].as_array().into_iter().flatten() {
-        let key = a["account"].as_str().unwrap_or_default().to_string();
+        let account = a["account"].as_str().unwrap_or_default().to_string();
         let name = a["label"]
             .as_str()
             .or(a["name"].as_str())
-            .unwrap_or(&key)
+            .unwrap_or(&account)
             .to_string();
         for l in a["limits"].as_array().into_iter().flatten() {
             let Some(now) = live(l) else { continue };
             let kind = l["native_kind"].as_str().unwrap_or("limit").to_string();
-            let before = seen.insert((key.clone(), kind.clone()), now);
-            if first {
+            let scope = l["scope"].as_str().unwrap_or_default().to_string();
+            let level = [100.0, 80.0].into_iter().find(|t| now >= *t).unwrap_or(0.0);
+            let key = (account.clone(), kind.clone(), scope.clone());
+            let before = seen.level.get(&key).copied();
+            let raise = !first && level > before.unwrap_or(0.0);
+            let rearm = before.is_some_and(|b| now < b - 10.0);
+            if first || raise || rearm || before.is_none() {
+                seen.level.insert(key, level);
+            }
+            if !raise {
                 continue;
             }
-            let before = before.unwrap_or(0.0);
-            let Some(t) = [100.0, 80.0].into_iter().find(|t| before < *t && now >= *t) else {
-                continue;
-            };
-            let what = match kind.as_str() {
+            let mut what = match kind.as_str() {
                 "five_hour" => "5-hour".to_string(),
                 "seven_day" => "weekly".to_string(),
                 k => k.replace('_', " "),
             };
+            if !scope.is_empty() {
+                what = format!("{what} {scope}");
+            }
             let reset = l["resets_at"]
                 .as_str()
                 .and_then(|r| chrono::DateTime::parse_from_rfc3339(r).ok())
@@ -182,7 +200,7 @@ pub fn alerts(seen: &mut HashMap<(String, String), f64>, status: &Value) -> Vec<
                     }
                 })
                 .unwrap_or_default();
-            out.push(if t >= 100.0 {
+            out.push(if level >= 100.0 {
                 format!("{name} is out of its {what} limit{reset}")
             } else {
                 format!("{name} has used {now:.0}% of its {what} limit{reset}")
@@ -245,7 +263,7 @@ mod tests {
 
     #[test]
     fn alerts_fire_once_when_a_window_crosses_a_threshold() {
-        let mut seen = HashMap::new();
+        let mut seen = Alerted::default();
         assert!(
             alerts(&mut seen, &status(70.0, 50.0)).is_empty(),
             "first status records"
@@ -256,8 +274,33 @@ mod tests {
             alerts(&mut seen, &status(90.0, 50.0)).is_empty(),
             "no repeat"
         );
+        assert!(
+            alerts(&mut seen, &status(79.0, 50.0)).is_empty(),
+            "a wobble"
+        );
+        assert!(
+            alerts(&mut seen, &status(81.0, 50.0)).is_empty(),
+            "stays quiet"
+        );
         let a = alerts(&mut seen, &status(100.0, 50.0));
         assert_eq!(a, ["Work is out of its 5-hour limit"]);
+        // After a reset the window can alert again.
+        assert!(alerts(&mut seen, &status(5.0, 50.0)).is_empty());
+        assert_eq!(alerts(&mut seen, &status(82.0, 50.0)).len(), 1);
+    }
+
+    #[test]
+    fn a_scoped_window_is_not_the_same_window() {
+        // One account: weekly at 100%, weekly for one model at 0%. Every
+        // status used to look like 0 → 100 and alert each minute.
+        let s = json!({"accounts": [{"account": "a", "name": "a", "homes_now": [], "limits": [
+            {"native_kind": "seven_day", "percent": 100.0},
+            {"native_kind": "seven_day", "scope": "fable", "percent": 0.0},
+        ]}]});
+        let mut seen = Alerted::default();
+        for _ in 0..5 {
+            assert!(alerts(&mut seen, &s).is_empty());
+        }
     }
 
     #[test]

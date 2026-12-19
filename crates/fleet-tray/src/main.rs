@@ -474,7 +474,7 @@ fn main() {
     let _ = menu.append_items(&[&open, &prefs, &PredefinedMenuItem::separator(), &quit]);
     let mut prefs_now = settings::Settings::load();
     let mut last_status: Option<Value> = None;
-    let mut seen = std::collections::HashMap::new();
+    let mut seen = settings::Alerted::default();
     let mut tray: Option<TrayIcon> = None;
     let mut last_rect: Option<tray_icon::Rect> = None;
 
