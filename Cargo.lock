@@ -773,6 +773,7 @@ dependencies = [
  "clap",
  "dirs 5.0.1",
  "fleet-claude",
+ "fleet-codex",
  "fleet-core",
  "fleet-grok",
  "fleet-opencode",
@@ -794,6 +795,17 @@ dependencies = [
  "fleet-core",
  "libc",
  "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "fleet-codex"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "dirs 5.0.1",
+ "fleet-core",
  "serde_json",
 ]
 

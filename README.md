@@ -4,7 +4,7 @@
 
 A local-first, open-source hub for coding-agent usage. It shows each of your **accounts'** usage limits, the sessions running on your machine and the tokens they use, and exposes them through a CLI, a localhost API and an MCP server, so status bars, dashboards and agents can ask "which account has room left?".
 
-Supported agents: **Claude Code** (everything below), **Grok Build** (its homes, running sessions, token usage, account and monthly limit) and **OpenCode** (recent sessions and token usage by provider; it reports no plan limits). The kernel is agent-agnostic, and other agents plug in as adapters. Design and research: [docs/RESEARCH.md](docs/RESEARCH.md). Look and feel: [docs/design.md](docs/design.md).
+Supported agents: **Claude Code** (everything below), **Codex** (its homes, recent sessions, token usage, account and limits), **Grok Build** (its homes, running sessions, token usage, account and monthly limit) and **OpenCode** (recent sessions and token usage by provider; it reports no plan limits). The kernel is agent-agnostic, and other agents plug in as adapters. Design and research: [docs/RESEARCH.md](docs/RESEARCH.md). Look and feel: [docs/design.md](docs/design.md).
 
 > Not affiliated with or endorsed by Anthropic. Fleet never reads, stores or forwards login credentials, never proxies model traffic, and never switches accounts on its own.
 
@@ -49,6 +49,7 @@ fleet homes history <home>
 fleet accounts                       # accounts, with labels
 fleet accounts label <account> work  # name an account
 fleet account add personal           # new home + Claude Code's own login; Fleet never sees the token
+fleet account add work --agent codex # a second Codex login, in its own CODEX_HOME
 fleet account add work --agent grok  # the same for Grok Build
 fleet homes login opencode           # OpenCode's own provider sign-in (many providers, one home)
 fleet usage --agent opencode --by provider
@@ -108,6 +109,7 @@ sync ──► append-only event log + login timelines (SQLite) ──► projec
 
 - `crates/fleet-core`: domain model, adapter trait, Host, store, sync. Knows nothing about any specific agent.
 - `crates/fleet-claude`: the Claude Code adapter.
+- `crates/fleet-codex`: the Codex adapter. It reads the session logs in `~/.codex` (or `CODEX_HOME`; more homes with `FLEET_CODEX_DIRS`), never `auth.json` or `config.toml`, and on refresh asks `codex app-server` for the account and its limits. Each request is credited to the account its log names; requests Codex sent to another provider (a router, a local model) are kept apart.
 - `crates/fleet-grok`: the Grok Build adapter. It reads `~/.grok` (or `GROK_HOME`; more homes with `FLEET_GROK_DIRS`), and on refresh asks `grok whoami` and `grok usage --json`, always in a pseudo-terminal: without one, Grok takes them as a prompt.
 - `crates/fleet-opencode`: the OpenCode adapter. It reads `opencode.db` in `~/.local/share/opencode` (or `$XDG_DATA_HOME/opencode`). OpenCode keeps its API keys in that same file, so SQLite is told to refuse every table but the four with sessions and messages, and only counts, ids and names are read from those. It runs nothing.
 - `crates/fleet-cli`: the `fleet` binary.

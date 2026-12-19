@@ -16,6 +16,7 @@ fleet-core.workspace = true
 fleet-claude.workspace = true
 fleet-grok.workspace = true
 fleet-opencode.workspace = true
+fleet-codex.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true

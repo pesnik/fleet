@@ -244,7 +244,8 @@ pub struct SessionView {
     pub session: Session,
     pub account: Option<AccountKey>,
     pub account_name: Option<String>,
-    /// "stamped" (latest stamped request) or "login" (the home's current login).
+    /// "stamped" (latest stamped request), "login" (the home's current login) or
+    /// "elsewhere" (another backend: no account, and the name says which).
     pub account_source: Option<String>,
 }
 
@@ -318,6 +319,10 @@ pub struct UsageRow {
     pub stamped: u64,
     pub timeline: u64,
     pub unknown: u64,
+    /// Served by another backend than the home's account; grouped by account
+    /// these are `via <provider>` rows.
+    #[serde(default)]
+    pub elsewhere: u64,
 }
 
 /// Where a known session lives, for `fleet continue`.
@@ -938,7 +943,9 @@ impl Store {
     /// Returns true when the table changed.
     pub fn record_request(&self, r: &RequestRecord) -> Result<bool> {
         let mut r = r.clone();
-        if r.attribution != Attribution::Stamped || r.account.is_none() {
+        if r.attribution == Attribution::Elsewhere {
+            r.account = None;
+        } else if r.attribution != Attribution::Stamped || r.account.is_none() {
             r.account = None;
             r.attribution = Attribution::Unknown;
             if let Some(t) = r.ts {
@@ -1327,6 +1334,10 @@ impl Store {
             "SELECT account FROM requests WHERE agent=?1 AND session_id=?2
                AND attribution='stamped' AND account IS NOT NULL ORDER BY ts DESC LIMIT 1",
         )?;
+        let mut via = self.conn.prepare(
+            "SELECT CASE WHEN attribution='elsewhere' THEN COALESCE(provider,'another backend') END
+             FROM requests WHERE agent=?1 AND session_id=?2 ORDER BY ts DESC LIMIT 1",
+        )?;
         let mut out = Vec::new();
         let mut stmt = self.conn.prepare(
             "SELECT home_id, data FROM events WHERE id IN (SELECT MAX(id) FROM events WHERE kind=?1 GROUP BY home_id)",
@@ -1348,7 +1359,12 @@ impl Store {
                 let by_stamp: Option<String> = stamped
                     .query_row(params![s.agent, s.session_id], |r| r.get(0))
                     .optional()?;
+                let elsewhere: Option<String> = via
+                    .query_row(params![s.agent, s.session_id], |r| r.get(0))
+                    .optional()?
+                    .flatten();
                 let (account, source) = match by_stamp {
+                    _ if elsewhere.is_some() => (None, Some("elsewhere")),
                     Some(a) => (Some(a), Some("stamped")),
                     None => match current.get(&home_id).and_then(|i| i.account.clone()) {
                         Some(a) => (Some(a), Some("login")),
@@ -1356,7 +1372,10 @@ impl Store {
                     },
                 };
                 out.push(SessionView {
-                    account_name: account.as_ref().map(|a| account_name(a, &labels)),
+                    account_name: account
+                        .as_ref()
+                        .map(|a| account_name(a, &labels))
+                        .or(elsewhere.map(|p| format!("via {p}"))),
                     account,
                     account_source: source.map(str::to_owned),
                     session: s,
@@ -1411,13 +1430,17 @@ impl Store {
             )
         };
         let sql = format!(
-            "SELECT agent, session_id, MIN(ts), MAX(ts), COUNT(*), COALESCE(SUM(output_tokens),0), {}, {}, {}, {}
+            "SELECT agent, session_id, MIN(ts), MAX(ts), COUNT(*), COALESCE(SUM(output_tokens),0), {}, {}, {}, {}, {}
              FROM requests r WHERE is_subagent=0 AND (?1 IS NULL OR ts >= ?1)
              GROUP BY agent, session_id ORDER BY MAX(ts) DESC LIMIT ?2",
             latest("home_id", ""),
             latest("project", "AND r2.project IS NOT NULL"),
             latest("git_branch", "AND r2.git_branch IS NOT NULL"),
             latest("account", "AND r2.account IS NOT NULL"),
+            latest(
+                "CASE WHEN attribution='elsewhere' THEN COALESCE(provider,'another backend') END",
+                ""
+            ),
         );
         let since = since.map(|t| t.to_rfc3339_opts(SecondsFormat::Millis, true));
         let mut stmt = self.conn.prepare(&sql)?;
@@ -1434,7 +1457,7 @@ impl Store {
                 git_branch: r.get(8)?,
                 account: r.get(9)?,
                 home_label: String::new(),
-                account_name: None,
+                account_name: r.get::<_, Option<String>>(10)?.map(|p| format!("via {p}")),
                 title: None,
                 alive: false,
             })
@@ -1443,7 +1466,11 @@ impl Store {
         for c in rows {
             let mut c = c?;
             c.home_label = homes.get(&c.home_id).cloned().unwrap_or_default();
-            c.account_name = c.account.as_deref().map(|a| account_name(a, &labels));
+            if c.account_name.is_some() {
+                c.account = None; // its latest reply came from another backend
+            } else {
+                c.account_name = c.account.as_deref().map(|a| account_name(a, &labels));
+            }
             c.alive = alive.contains(&(c.agent.clone(), c.session_id.clone()));
             out.push(c);
         }
@@ -1462,7 +1489,10 @@ impl Store {
         agent: Option<&str>,
     ) -> Result<Vec<UsageRow>> {
         let key = match by {
-            GroupBy::Account => "COALESCE(account,'')",
+            GroupBy::Account => {
+                "CASE WHEN attribution='elsewhere' THEN 'via '||COALESCE(provider,'another backend')
+                 ELSE COALESCE(account,'') END"
+            }
             GroupBy::Home => "home_id",
             GroupBy::Project => "COALESCE(project,'(unknown)')",
             GroupBy::Model => "COALESCE(model,'(unknown)')",
@@ -1473,7 +1503,7 @@ impl Store {
         };
         let sum = |f: &str| format!("COALESCE(SUM({f}),0)");
         let sql = format!(
-            "SELECT {key} AS k, COUNT(*), {}, {}, {}, {}, {}, {}, {}, {}, {}
+            "SELECT {key} AS k, COUNT(*), {}, {}, {}, {}, {}, {}, {}, {}, {}, {}
              FROM requests WHERE (?1 IS NULL OR ts >= ?1) AND (?2 IS NULL OR agent = ?2)
              GROUP BY k",
             sum("input_tokens"),
@@ -1485,6 +1515,7 @@ impl Store {
             sum("attribution='stamped'"),
             sum("attribution='timeline'"),
             sum("attribution='unknown'"),
+            sum("attribution='elsewhere'"),
         );
         let labels = self.labels()?;
         let homes: BTreeMap<String, String> = self
@@ -1508,6 +1539,7 @@ impl Store {
                 stamped: n(8)?,
                 timeline: n(9)?,
                 unknown: n(10)?,
+                elsewhere: n(11)?,
                 ..Default::default()
             };
             // Thinking tokens are already inside output tokens.
@@ -1522,6 +1554,7 @@ impl Store {
         for row in &mut out {
             match by {
                 GroupBy::Account if row.key.is_empty() => row.key = "unknown".into(),
+                GroupBy::Account if row.key.starts_with("via ") => {}
                 GroupBy::Account => {
                     row.account = Some(row.key.clone());
                     row.key = account_name(&row.key, &labels);
@@ -1820,6 +1853,25 @@ mod tests {
             (rows[0].requests, rows[0].stamped, rows[0].timeline),
             (1, 1, 0)
         );
+    }
+
+    #[test]
+    fn another_backends_requests_are_never_put_on_the_homes_account() {
+        let s = Store::open_in_memory().unwrap();
+        let now = t(NOW);
+        s.upsert_home(&home("h1", "one", true), now).unwrap();
+        s.observe_login(&obs("h1", Some("v:A:"), "2026-03-01T01:00:00Z"), now)
+            .unwrap();
+        let mut r = req("h1", "r1", 1, "2026-03-01T02:00:00Z", None);
+        r.attribution = Attribution::Elsewhere;
+        r.provider = Some("router".into());
+        s.record_request(&r).unwrap();
+        let rows = s.usage(None, GroupBy::Account).unwrap();
+        assert_eq!((rows[0].key.as_str(), rows[0].elsewhere), ("via router", 1));
+        assert!(rows[0].account.is_none() && rows[0].unknown == 0);
+        let c = s.conversations(None, 5).unwrap().remove(0);
+        assert_eq!(c.account, None);
+        assert_eq!(c.account_name.as_deref(), Some("via router"));
     }
 
     #[test]

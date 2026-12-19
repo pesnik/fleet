@@ -454,14 +454,14 @@ function vUsage(){
   const bars=(rows,label)=>{const mx=Math.max(1,...rows.map(r=>r.requests));return rows.map(r=>`<div class="hb"><div><div class="t"><span>${esc(label(r))}</span><span>${num(r.output_tokens)} out</span></div><div class="bar"><i style="width:${r.requests/mx*100}%;background:var(--accent)"></i></div></div><div class="small mut" style="text-align:right">${num(r.requests)}</div></div>`).join('')};
   // Agents that sign in per provider have no accounts: show them as themselves.
   const apart=(u.agent||[]).filter(r=>perProvider(r.key)),sumOf=k=>apart.reduce((t,r)=>t+r[k],0);
-  const accs=[...u.account.map(r=>r.account?r:{...r,requests:r.requests-sumOf('requests'),output_tokens:r.output_tokens-sumOf('output_tokens')}).filter(r=>r.requests>0),...apart.map(r=>({...r,agent:r.key}))].sort((a,b)=>b.requests-a.requests);
+  const accs=[...u.account.map(r=>r.account||r.key!=='unknown'?r:{...r,requests:r.requests-sumOf('requests'),output_tokens:r.output_tokens-sumOf('output_tokens')}).filter(r=>r.requests>0),...apart.map(r=>({...r,agent:r.key}))].sort((a,b)=>b.requests-a.requests);
   const byProvider=u.provider&&perProvider(S.agent);
   if(byProvider)h+=`<h3>By provider</h3><div class="card">${u.provider.length?bars([...u.provider].sort((a,b)=>b.requests-a.requests),r=>r.key):'<div class="mut small">No usage in this range.</div>'}</div>`;
-  else h+=`<h3>By account</h3><div class="card">${accs.length?bars(accs,r=>r.agent?agentName(r.agent)+' (all providers)':r.account?(accountName(r.account)||r.key):'unknown account'):'<div class="mut small">No usage in this range.</div>'}</div>`;
+  else h+=`<h3>By account</h3><div class="card">${accs.length?bars(accs,r=>r.agent?agentName(r.agent)+' (all providers)':r.account?(accountName(r.account)||r.key):r.key==='unknown'?'unknown account':r.key):'<div class="mut small">No usage in this range.</div>'}</div>`;
   const ms=[...u.model].sort((a,b)=>b.requests-a.requests).slice(0,6);
   if(ms.length)h+=`<h3>By model</h3><div class="card">${bars(ms,r=>r.key)}</div>`;
-  const own=req-sumOf('requests'),lost=unk-sumOf('requests');
-  if(own>0&&!byProvider)h+=`<div class="small mut" style="padding:0 4px">${Math.round((own-lost)/own*100)}% of ${apart.length?'the other ':''}requests credited to an account${lost>0?`; ${num(lost)} unknown (no owner recorded)`:''}.</div>`;
+  const own=req-sumOf('requests')-sum('elsewhere'),lost=unk-sumOf('requests');
+  if(own>0&&!byProvider)h+=`<div class="small mut" style="padding:0 4px">${Math.round((own-lost)/own*100)}% of ${apart.length||sum('elsewhere')?'the other ':''}requests credited to an account${lost>0?`; ${num(lost)} unknown (no owner recorded)`:''}.</div>`;
   return h;
 }
 

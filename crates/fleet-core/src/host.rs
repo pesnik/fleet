@@ -387,6 +387,85 @@ impl Host {
         })
     }
 
+    /// Talk to a program that speaks line-delimited JSON-RPC on stdin/stdout.
+    /// Messages go in order; one with an `id` waits for its answer before the
+    /// next is sent. Returns the answers. The program is stopped afterwards.
+    #[allow(clippy::too_many_arguments)] // run's, plus the messages
+    pub fn rpc(
+        &self,
+        m: &AdapterManifest,
+        program: &str,
+        args: &[&str],
+        env: &[(&str, Option<&str>)],
+        cwd: Option<&Path>,
+        messages: &[serde_json::Value],
+        timeout: Duration,
+    ) -> Result<Vec<serde_json::Value>> {
+        use std::io::{BufRead, Write};
+        if !m.runs.iter().any(|r| r == program) {
+            bail!("refused: {} may not run {program}", m.id);
+        }
+        let mut cmd = Command::new(self.find_program(program));
+        cmd.args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        for (k, v) in env {
+            match v {
+                Some(v) => cmd.env(k, v),
+                None => cmd.env_remove(k),
+            };
+        }
+        if let Some(d) = cwd {
+            std::fs::create_dir_all(d).ok();
+            cmd.current_dir(d);
+        }
+        let mut child = cmd.spawn().with_context(|| format!("spawning {program}"))?;
+        let mut to = child.stdin.take().unwrap();
+        let from = std::io::BufReader::new(child.stdout.take().unwrap());
+        let (tx, rx) = std::sync::mpsc::channel::<serde_json::Value>();
+        std::thread::spawn(move || {
+            for line in from.lines().map_while(|l| l.ok()) {
+                if let Ok(v) = serde_json::from_str(&line) {
+                    if tx.send(v).is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+        let end = std::time::Instant::now() + timeout;
+        let mut talk = || -> Result<Vec<serde_json::Value>> {
+            let mut answers = Vec::new();
+            for msg in messages {
+                writeln!(to, "{msg}").with_context(|| format!("writing to {program}"))?;
+                to.flush()?;
+                let Some(id) = msg.get("id") else { continue };
+                loop {
+                    let left = end.saturating_duration_since(std::time::Instant::now());
+                    let v = rx.recv_timeout(left).map_err(|e| match e {
+                        std::sync::mpsc::RecvTimeoutError::Timeout => {
+                            anyhow::anyhow!("{program} timed out after {}s", timeout.as_secs())
+                        }
+                        _ => anyhow::anyhow!("{program} ended without an answer"),
+                    })?;
+                    // Its own requests carry ids too, but also a method.
+                    if v.get("id") == Some(id) && v.get("method").is_none() {
+                        answers.push(v);
+                        break;
+                    }
+                }
+            }
+            Ok(answers)
+        };
+        let result = talk();
+        drop(to); // the end of input asks it to stop
+        if !matches!(child.wait_timeout(Duration::from_secs(2)), Ok(Some(_))) {
+            child.kill().ok();
+            child.wait().ok();
+        }
+        result
+    }
+
     /// Not available without Unix pseudo-terminals.
     #[cfg(not(unix))]
     pub fn run_tty(
@@ -687,5 +766,39 @@ mod tests {
         assert!(q("SELECT nope FROM msg", &[]).unwrap().is_none());
         assert!(h.query(&m, &dir.join("b.db"), "SELECT 1", &[]).is_err());
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rpc_matches_answers_to_questions() {
+        let h = Host::with_home("/nonexistent-home");
+        let mut m = manifest();
+        m.runs = vec!["sh".into()];
+        // Answers each question, with noise and a request of its own in between.
+        let server = r#"while read -r l; do case "$l" in
+            *'"id":1'*) echo 'log line'; echo '{"method":"note"}'; echo '{"id":2,"method":"ask"}'; echo '{"id":1,"result":"a"}';;
+            *'"id":2'*) echo '{"id":2,"result":"b"}';;
+            *'"id":3'*) sleep 9;; esac; done"#;
+        let go = |msgs: &[serde_json::Value], ms| {
+            h.rpc(
+                &m,
+                "sh",
+                &["-c", server],
+                &[],
+                None,
+                msgs,
+                Duration::from_millis(ms),
+            )
+        };
+        let q = |i: i32| serde_json::json!({ "id": i });
+        let r = go(&[q(1), serde_json::json!({"method": "ready"}), q(2)], 5000).unwrap();
+        assert_eq!(
+            (&r[0]["result"], &r[1]["result"]),
+            (&"a".into(), &"b".into())
+        );
+        assert!(go(&[q(3)], 300).is_err());
+        assert!(h
+            .rpc(&m, "ls", &[], &[], None, &[], Duration::from_secs(1))
+            .is_err());
     }
 }

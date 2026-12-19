@@ -85,7 +85,7 @@ fn tools() -> Value {
             "name": "fleet_pick",
             "description": "Accounts ranked by which to use next, each with its agent, a verdict (use, ask_first, nearly_out, unknown, blocked, not_signed_in, never) and the reason. Accounts of different agents can't stand in for each other: pass your own agent. A recommendation: switching is up to the user.",
             "inputSchema": {"type": "object", "properties": {
-                "agent": {"type": "string", "description": "Only this agent's accounts: claude or grok"}}},
+                "agent": {"type": "string", "description": "Only this agent's accounts: claude, codex or grok"}}},
             "annotations": {"readOnlyHint": true}
         },
         {
@@ -94,7 +94,7 @@ fn tools() -> Value {
             "inputSchema": {"type": "object", "properties": {
                 "since": {"type": "string", "description": "Window such as 90m, 12h, 7d, 2w (default 7d)"},
                 "by": {"type": "string", "enum": ["account", "home", "project", "model", "day", "session", "provider", "agent"]},
-                "agent": {"type": "string", "description": "Only this agent's usage: claude, grok or opencode"}}},
+                "agent": {"type": "string", "description": "Only this agent's usage: claude, codex, grok or opencode"}}},
             "annotations": {"readOnlyHint": true}
         }
     ])

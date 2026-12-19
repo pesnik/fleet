@@ -411,7 +411,7 @@ pub fn usage(rows: &[UsageRow], by: &str) -> String {
     let mut o = String::new();
     writeln!(
         o,
-        "{by:<36} {:>8} {:>12} {:>12} {:>14} {:>12}  attribution (stamped/timeline/unknown)",
+        "{by:<36} {:>8} {:>12} {:>12} {:>14} {:>12}  attribution (stamped/timeline/unknown/elsewhere)",
         "requests", "input", "output", "cache read", "cache write"
     )
     .ok();
@@ -427,7 +427,7 @@ pub fn usage(rows: &[UsageRow], by: &str) -> String {
             .collect();
         writeln!(
             o,
-            "{key:<36} {:>8} {:>12} {:>12} {:>14} {:>12}  {}/{}/{}",
+            "{key:<36} {:>8} {:>12} {:>12} {:>14} {:>12}  {}/{}/{}/{}",
             r.requests,
             r.input_tokens,
             r.output_tokens,
@@ -435,7 +435,8 @@ pub fn usage(rows: &[UsageRow], by: &str) -> String {
             r.cache_write_5m_tokens + r.cache_write_1h_tokens,
             r.stamped,
             r.timeline,
-            r.unknown
+            r.unknown,
+            r.elsewhere
         )
         .ok();
     }

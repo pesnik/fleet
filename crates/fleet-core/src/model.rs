@@ -179,6 +179,10 @@ pub enum Attribution {
     Stamped,
     /// Derived from the home's login timeline at the request's time.
     Timeline,
+    /// Known to have gone to another backend (`provider`: a router, a local
+    /// model, another vendor's key), so not to the home's account. Never
+    /// resolved from the timeline.
+    Elsewhere,
     #[default]
     Unknown,
 }

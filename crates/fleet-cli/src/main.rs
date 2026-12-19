@@ -88,7 +88,7 @@ enum Cmd {
     },
     /// Which account to use next, and why (a recommendation; Fleet never switches by itself).
     Pick {
-        /// Only this agent's accounts: claude, grok. (They can't stand in for each other.)
+        /// Only this agent's accounts: claude, codex, grok. (They can't stand in for each other.)
         #[arg(long)]
         agent: Option<String>,
         #[arg(long)]
@@ -157,7 +157,7 @@ enum Cmd {
         /// account | home | project | model | day | session | provider | agent
         #[arg(long, default_value = "account")]
         by: String,
-        /// Only this agent's usage: claude, grok, opencode.
+        /// Only this agent's usage: claude, codex, grok, opencode.
         #[arg(long)]
         agent: Option<String>,
         #[arg(long)]
@@ -244,7 +244,7 @@ enum AccountCmd {
     /// Create a home, run the agent's own sign-in in it, then label the account.
     Add {
         label: String,
-        /// Which agent: claude, grok.
+        /// Which agent: claude, codex, grok.
         #[arg(long, default_value = "claude")]
         agent: String,
         /// Use this directory instead of Fleet's homes folder.
@@ -266,7 +266,7 @@ enum HomesCmd {
     /// Follow a directory the user names.
     Add {
         path: PathBuf,
-        /// Which agent keeps its state there: claude, grok, opencode.
+        /// Which agent keeps its state there: claude, codex, grok, opencode.
         #[arg(long, default_value = "claude")]
         agent: String,
     },
@@ -300,6 +300,9 @@ pub fn registry(store: &Store, extra: Option<(&str, &Path)>) -> Registry {
     ))));
     r.register(Arc::new(fleet_grok::GrokBuild::with_extra_dirs(added(
         fleet_grok::ID,
+    ))));
+    r.register(Arc::new(fleet_codex::Codex::with_extra_dirs(added(
+        fleet_codex::ID,
     ))));
     r.register(Arc::new(fleet_opencode::OpenCode::with_extra_dirs(added(
         fleet_opencode::ID,

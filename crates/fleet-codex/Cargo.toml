@@ -1,0 +1,16 @@
+[package]
+name = "fleet-codex"
+description = "Codex adapter for Fleet"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+fleet-core.workspace = true
+anyhow.workspace = true
+serde_json.workspace = true
+dirs.workspace = true
+chrono.workspace = true
+
