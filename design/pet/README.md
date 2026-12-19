@@ -61,7 +61,7 @@ Sources: Grok's local guide (`09-plugins.md`, `10-hooks.md`),
 [Codex hooks](https://learn.chatgpt.com/docs/hooks),
 [OpenCode plugins](https://opencode.ai/docs/plugins).
 
-## A brain for the pet (tried December 2026, invented data only)
+## A brain for the pet (tried December 2026)
 
 | Option | Result |
 |---|---|
