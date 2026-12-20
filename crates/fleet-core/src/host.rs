@@ -544,6 +544,46 @@ impl Host {
     }
 }
 
+/// Whether a process with this id is running.
+pub fn process_alive(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        match i32::try_from(pid) {
+            // pid 0 would signal our own process group.
+            Ok(p) if p > 0 => unsafe { libc::kill(p, 0) == 0 },
+            _ => false,
+        }
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ACCESS_DENIED};
+        use windows_sys::Win32::System::Threading::{
+            GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        // What GetExitCodeProcess reports while a process runs.
+        const STILL_ACTIVE: u32 = 259;
+        if pid == 0 {
+            return false;
+        }
+        unsafe {
+            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if h.is_null() {
+                // Another user's process exists but may not be opened.
+                return GetLastError() == ERROR_ACCESS_DENIED;
+            }
+            let mut code = 0u32;
+            let ok = GetExitCodeProcess(h, &mut code) != 0;
+            CloseHandle(h);
+            ok && code == STILL_ACTIVE
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = pid;
+        true
+    }
+}
+
 /// Terminal output as plain text: no CSI/OSC escapes, no carriage returns,
 /// no other control bytes but newline and tab.
 #[cfg(unix)]

@@ -611,8 +611,8 @@ fn continue_session_uses_transcript_cwd_when_it_exists() {
     t.write(
         ".claude/projects/-w/sw.jsonl",
         &format!(
-            "{{\"type\":\"user\"}}\n{{\"type\":\"user\",\"cwd\":\"{}\"}}\n",
-            work.display()
+            "{{\"type\":\"user\"}}\n{{\"type\":\"user\",\"cwd\":{}}}\n",
+            serde_json::to_string(&work).unwrap()
         ),
     );
     let to = a.home_at(&h, &t.0.join(".claude-work"), "user").unwrap();

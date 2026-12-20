@@ -223,21 +223,6 @@ fn is_default(home: &Home) -> bool {
         || dirs::home_dir().is_some_and(|h| canon(&h.join(".grok")) == canon(&home.path))
 }
 
-fn pid_alive(pid: u32) -> bool {
-    #[cfg(unix)]
-    {
-        match i32::try_from(pid) {
-            Ok(p) if p > 0 => unsafe { libc::kill(p, 0) == 0 },
-            _ => false,
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = pid;
-        true
-    }
-}
-
 fn parse_ts(v: &Value) -> Option<DateTime<Utc>> {
     if let Some(s) = v.as_str() {
         return DateTime::parse_from_rfc3339(s.trim())
@@ -486,7 +471,7 @@ impl AgentAdapter for GrokBuild {
                 continue;
             };
             let pid = s["pid"].as_u64().and_then(|p| u32::try_from(p).ok());
-            let alive = pid.is_some_and(pid_alive);
+            let alive = pid.is_some_and(fleet_core::host::process_alive);
             if !alive {
                 continue;
             }

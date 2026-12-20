@@ -960,7 +960,6 @@ dependencies = [
  "chrono",
  "dirs 5.0.1",
  "fleet-core",
- "libc",
  "serde",
  "serde_json",
 ]
@@ -991,6 +990,7 @@ dependencies = [
  "strsim",
  "tempfile",
  "wait-timeout",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1001,7 +1001,6 @@ dependencies = [
  "chrono",
  "dirs 5.0.1",
  "fleet-core",
- "libc",
  "serde_json",
 ]
 

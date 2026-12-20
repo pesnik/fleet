@@ -6,22 +6,6 @@ use chrono::{DateTime, Utc};
 use fleet_core::{AdapterManifest, Home, Host, Session, SessionStatus};
 use serde_json::Value;
 
-fn is_alive(pid: u32) -> bool {
-    #[cfg(unix)]
-    {
-        match i32::try_from(pid) {
-            // pid 0 would signal our own process group.
-            Ok(p) if p > 0 => unsafe { libc::kill(p, 0) == 0 },
-            _ => false,
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = pid;
-        true
-    }
-}
-
 fn millis(v: &Value, key: &str) -> Option<DateTime<Utc>> {
     DateTime::from_timestamp_millis(v.get(key)?.as_i64()?)
 }
@@ -59,7 +43,7 @@ pub(crate) fn list(m: &AdapterManifest, host: &Host, home: &Home) -> Result<Vec<
             home_id: home.id.clone(),
             session_id: s("sessionId").unwrap_or_else(|| pid.to_string()),
             pid: Some(pid),
-            alive: is_alive(pid),
+            alive: fleet_core::host::process_alive(pid),
             cwd: s("cwd").map(Into::into),
             name: s("name"),
             status: match v.get("status").and_then(Value::as_str) {

@@ -27,7 +27,7 @@ jobs:
       - run: cargo fmt --all --check
         if: runner.os == 'macOS'
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
+      - run: cargo test --workspace --no-fail-fast
       - name: Plugin manifests stay valid JSON
         if: runner.os == 'Linux'
         run: |
