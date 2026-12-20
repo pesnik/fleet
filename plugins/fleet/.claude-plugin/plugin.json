@@ -1,7 +1,7 @@
 {
   "name": "fleet",
   "displayName": "Fleet",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Account limits, sessions stopped by a limit, and moving work between accounts, for Claude Code. Adds a skill and two quiet hooks; needs the fleet CLI on PATH.",
   "author": { "name": "Fleet contributors", "url": "https://github.com/pesnik/fleet" },
   "homepage": "https://github.com/pesnik/fleet",
