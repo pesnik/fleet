@@ -80,7 +80,7 @@ Use `host.glob` / `host.exists`; never touch the filesystem directly. `home_at(p
 - `fleet status [--probe] [--check]`: one block per account (label or short key, plan, org, "signed in at: <homes>", limits with reset time, source and age). Then `Not signed in: <homes>` and, if any, `<n> homes found but not followed: run fleet homes`. `--check` exit codes as 0.1 (0 / 10 ≥ 80 % / 11 ≥ 100 % / 20 no data / 30 error).
 - `fleet accounts`; `fleet accounts label <account> <label>`.
 - `fleet account add <label> [--home <path>]`: create the home (default `data_local_dir()/fleet/homes/claude-code/<label>`), mark it followed, run the adapter's `login_command` interactively (inherit stdio, wait), sync, then label the account now signed in there. Say that sign-in happens in Claude Code's own login and Fleet never sees the token.
-- `fleet homes`; `fleet homes adopt <home…|--all>`; `fleet homes ignore <home…>`; `fleet homes add <path>`; `fleet homes history <home>`.
+- `fleet homes`; `fleet homes adopt <home…|--all>`; `fleet homes unfollow <home…>` (alias of `ignore`); `fleet homes add <path>`; `fleet homes history <home>`.
 - `fleet run <account> [-- args…]`: launch in a followed home currently signed in to that account (prefer the most recent activity); error with guidance if none.
 - `fleet continue <session-id-prefix> --as <account> [--yes]`: find the session's home and a followed home signed in to the target account; refuse if it's the same account; call `continue_session`; print the warnings; ask `Continue? [y/N]` unless `--yes`; then run the launch. Never automatic (R6).
 - `fleet sessions [--all] [--waiting]`, `fleet usage [--since 7d] [--by …]`, `fleet sync [--probe]`.

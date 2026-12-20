@@ -408,7 +408,7 @@ fn undo(o: &Opts) -> Result<u8> {
     if let Some(p) = &done.completions {
         println!("  tab completion from {}", p.display());
     }
-    println!("Followed homes stay followed (fleet homes ignore <home> to change that).");
+    println!("Followed homes stay followed (fleet homes unfollow <home> to change that).");
     if !o.yes && !confirm("Go ahead?")? {
         return Ok(1);
     }

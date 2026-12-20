@@ -342,14 +342,17 @@ enum AccountCmd {
 
 #[derive(Subcommand)]
 enum HomesCmd {
-    /// Follow proposed homes.
+    /// Follow homes: proposed ones, or ones you stopped following.
+    #[command(visible_alias = "follow")]
     Adopt {
         #[arg(add = ArgValueCompleter::new(completions::new_homes))]
         homes: Vec<String>,
         #[arg(long)]
         all: bool,
     },
-    /// Stop proposing (and reading) homes.
+    /// Stop following homes, or stop proposing them: Fleet no longer reads
+    /// them. Nothing in the folder changes; `fleet homes follow` undoes it.
+    #[command(visible_alias = "unfollow")]
     Ignore {
         #[arg(add = ArgValueCompleter::new(completions::any_home))]
         homes: Vec<String>,
@@ -1350,7 +1353,7 @@ fn homes_cmd(cmd: HomesCmd) -> Result<u8> {
             for r in &homes {
                 let h = store.resolve_home(r)?;
                 store.set_home_status(&h.id, HomeStatus::Ignored)?;
-                println!("ignoring {} ({})", h.label, h.path.display());
+                println!("not following {} ({})", h.label, h.path.display());
             }
         }
         HomesCmd::Add { path, agent } => {

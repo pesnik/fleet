@@ -45,6 +45,7 @@ fleet status --check     # exit 0 ok, 10 ≥80 %, 11 ≥100 %, 20 no data, 30 er
 
 fleet homes              # config homes Fleet follows or found; current login; accounts seen
 fleet homes adopt --all  # follow every home it found (it only follows your default home on its own)
+fleet homes unfollow <home>  # stop reading a home (nothing in it changes); `follow` undoes it
 fleet homes history <home>
 
 fleet accounts                       # accounts, with labels
