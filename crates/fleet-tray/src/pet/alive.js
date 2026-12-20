@@ -84,10 +84,20 @@ function*yawn(){to.lid=.05;to.ear=[.9,-.35];w.nod=.35;for(let i=0;i<20;i++){to.m
 function*stretch(){side();hold('bow',{tail:1.2,lid:.25,ear:[.7,-.2]});yield*wait(.6);yield*yawn();yield*wait(.4);hold('long',{lid:.5});yield*wait(1.1);hold('stand');yield*wait(.4);feel.rest-=.05}
 // A paw in front of the mouth, licked, then drawn over the ear.
 const point=(f,u,s)=>{const c=Math.cos(b.gazeYaw),n=Math.sin(b.gazeYaw);return[b.x[12]+f*c-s*n,b.x[13]+u,b.x[14]+f*n+s*c]};
+// A place on the face, pushed out to a shell just past the fur, so a paw
+// drawn over it stays on the outside: in front of the face, never in the
+// head or behind it.
+const SKULL=[-.04,.01],SHELL=.47;
+const onFace=(f,u,s)=>{const d=hyp(f-SKULL[0],u-SKULL[1],s)||1,k=Math.max(1,SHELL/d);return point(SKULL[0]+(f-SKULL[0])*k,SKULL[1]+(u-SKULL[1])*k,s*k)};
+const ease=t=>t*t*(3-2*t);
 function*wash(){hold('sit',{lid:.35,ear:[.5,0]});you(1.05);yield*wait(.7);const i=nigh(),z=i?1:-1;aim=eye(z*.25,-3.5);
   for(let k=0;k<3;k++){const t=now;while(now<t+1.2){const q=(now-t)*2*PI*2.1;w.reach[i]=point(.40,-.22+.03*Math.sin(q),z*.10);w.nod=.07*Math.sin(q);to.mouth=.10+.08*Math.sin(q);yield}to.mouth=0;
-    const t2=now;while(now<t2+.95){const u=(now-t2)/.95,a=Math.sin(u*PI);w.reach[i]=point(.16+.16*(1-a),-.15+.48*a,z*(.26+.06*a));w.tilt=-z*.35*a;w.nod=-.25*a;to.lid=.1;face.ears[i][1]=-.5*a;yield}to.lid=.35}
-  w.tilt=0;w.reach[i]=null;feel.groom=0;yield*wait(.4)}
+    // Up the side of the face to just before the ear, then down over the eye
+    // to the cheek: the head leans a little into the paw.
+    const t2=now;while(now<t2+1.1){const u=(now-t2)/1.1,up=ease(Math.min(1,u/.35)),dn=ease(Math.max(0,(u-.35)/.65)),a=Math.sin(u*PI);
+      w.reach[i]=onFace(mix(mix(.40,.30,up),.38,dn),mix(mix(-.18,.22,up),-.05,dn),z*mix(mix(.10,.26,up),.17,dn));
+      w.tilt=-z*.16*a;w.nod=.05*a;to.lid=.1;face.ears[i][1]=-.5*a;yield}to.lid=.35}
+  w.tilt=0;w.nod=0;w.reach[i]=null;feel.groom=0;yield*wait(.4)}
 function*scratch(){hold('sit',{lid:.2,ear:[.9,-.3]});you(.7);yield*wait(.6);const z=nigh(),i=2+z,s=z?1:-1;w.tilt=s*.55;w.nod=-.1;const t=now;while(now<t+1.8){w.reach[i]=point(-.12+.04*Math.sin(now*30),-.10+.04*Math.sin(now*30),s*.36);yield}w.reach[i]=null;w.tilt=0;feel.groom=0;yield*wait(.3);yield*shake()}
 function*shake(){const t=now;to.lid=.1;while(now<t+.7){const a=Math.sin((now-t)*24)*(1-(now-t)/.7)*.45;w.tilt=a*.7;face.ears[0][0]=.3+a;face.ears[1][0]=.3-a;hatV[2]+=a*.3;yield}w.tilt=0;to.lid=1}
 function*loaf(s=some(8,16)){hold('loaf',{lid:.6,sway:.05,beat:.4});you(some(.6,1));yield*wait(.8);slow=1;const t=now+s;while(now<t){aim=Math.random()<.4?person():null;to.lid=some(.25,.7);if(Math.random()<.4)slow=1;feel.rest-=.02;yield*wait(some(1.5,4))}aim=null}
