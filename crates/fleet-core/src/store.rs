@@ -97,6 +97,10 @@ CREATE TABLE IF NOT EXISTS orgs(
     org TEXT PRIMARY KEY,
     yours INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS forgotten(
+    account TEXT PRIMARY KEY,
+    at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS dismissed(
     suggestion TEXT PRIMARY KEY,
     at TEXT NOT NULL
@@ -890,6 +894,11 @@ impl Store {
     /// observation of a home included; callers compare with the previous
     /// interval to tell a change from a first sight).
     pub fn observe_login(&self, o: &LoginObservation, now: DateTime<Utc>) -> Result<bool> {
+        if let Some(a) = &o.account {
+            // Signed in again: a forgotten account is back.
+            self.conn
+                .execute("DELETE FROM forgotten WHERE account=?1", params![a])?;
+        }
         let seen = ts(o.observed_at);
         let auth = enum_str(&o.auth);
         let latest: Option<(i64, Option<String>, String, Option<String>)> = self
@@ -1042,6 +1051,30 @@ impl Store {
         Ok(())
     }
 
+    /// Leave an account out of every list and of names that fit several, once
+    /// it is signed in nowhere. Its history stays, and it is back as soon as it
+    /// is signed in somewhere again.
+    pub fn forget_account(&self, account: &str, now: DateTime<Utc>) -> Result<()> {
+        if let Some(homes) = self.signed_in_at()?.get(account) {
+            bail!(
+                "{} is signed in at {}: sign out there, or unfollow that home, first",
+                account_name(account, &self.names()?),
+                homes.join(", ")
+            );
+        }
+        self.conn.execute(
+            "INSERT OR REPLACE INTO forgotten(account, at) VALUES (?1, ?2)",
+            params![account, ts(now)],
+        )?;
+        Ok(())
+    }
+
+    pub fn forgotten(&self) -> Result<BTreeSet<AccountKey>> {
+        let mut stmt = self.conn.prepare("SELECT account FROM forgotten")?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// How `fleet pick` may use each account: "ok" (default), "ask" or "never".
     pub fn policies(&self) -> Result<BTreeMap<AccountKey, String>> {
         let mut stmt = self
@@ -1157,6 +1190,9 @@ impl Store {
             .into_iter()
             .filter(|k| id_fits(k, r))
             .collect();
+        // A forgotten account answers to its own name only.
+        let forgotten = self.forgotten()?;
+        hits.retain(|k| !forgotten.contains(k));
         for h in self.homes_named(r)? {
             if let Some(a) = self.current_login(&h.id)?.and_then(|l| l.account) {
                 hits.insert(a);
@@ -1527,7 +1563,11 @@ impl Store {
                 age_secs,
             });
         }
-        let mut out: Vec<AccountView> = views.into_values().collect();
+        let forgotten = self.forgotten()?;
+        let mut out: Vec<AccountView> = views
+            .into_values()
+            .filter(|v| !forgotten.contains(&v.account) || !v.homes_now.is_empty())
+            .collect();
         for v in &mut out {
             v.limits
                 .sort_by_key(|l| (limit_key(&l.window), l.window.scope.clone()));
@@ -2342,6 +2382,40 @@ mod tests {
         assert!(e.contains("xF3z  (signed in: .codex)"), "{e}");
         assert!(e.contains("FJOi  (signed in nowhere)"), "{e}");
         assert!(!e.contains("user-"), "no raw ids: {e}");
+    }
+
+    /// An old sign-in can be left out; one still signed in can't, and a
+    /// forgotten account signed in again is back.
+    #[test]
+    fn an_account_signed_in_nowhere_can_be_forgotten() {
+        let s = Store::open_in_memory().unwrap();
+        let now = t(NOW);
+        s.upsert_home(&home("h1", ".codex", true), now).unwrap();
+        s.set_home_status("h1", HomeStatus::Followed).unwrap();
+        let (old, new) = ("openai:user-FJOiy1Gg:o1", "openai:user-xF3zFysJ:o2");
+        s.observe_login(&obs("h1", Some(old), "2026-03-01T00:00:00Z"), now)
+            .unwrap();
+        assert!(
+            s.forget_account(old, now).is_err(),
+            "still signed in at .codex"
+        );
+        s.observe_login(&obs("h1", Some(new), "2026-03-02T00:00:00Z"), now)
+            .unwrap();
+        s.forget_account(old, now).unwrap();
+        let listed = |s: &Store| -> Vec<String> {
+            s.accounts(now)
+                .unwrap()
+                .into_iter()
+                .map(|a| a.account)
+                .collect()
+        };
+        assert_eq!(listed(&s), [new]);
+        assert_eq!(s.resolve_account("openai").unwrap(), new);
+        assert_eq!(s.resolve_account("FJOi").ok(), None);
+        // Signed in again: back.
+        s.observe_login(&obs("h1", Some(old), "2026-03-03T00:00:00Z"), now)
+            .unwrap();
+        assert!(listed(&s).contains(&old.to_string()));
     }
 
     #[test]

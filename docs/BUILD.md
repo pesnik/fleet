@@ -80,7 +80,7 @@ Use `host.glob` / `host.exists`; never touch the filesystem directly. `home_at(p
 
 **CLI** (`fleet`, clap; every listing has `--json`; plain output never shows emails unless `--show-email`, including inside org names):
 - `fleet status [--probe] [--check]`: one block per account (label or short key, plan, org, "signed in at: <homes>", limits with reset time, source and age). Then `Not signed in: <homes>` and, if any, `<n> homes found but not followed: run fleet homes`. `--check` exit codes as 0.1 (0 / 10 ≥ 80 % / 11 ≥ 100 % / 20 no data / 30 error).
-- `fleet accounts`; `fleet accounts label <account> <label>`.
+- `fleet accounts`; `fleet accounts label <account> <label>`; `fleet accounts forget <account…>` (only accounts signed in nowhere; left out of lists, pick and names that fit several; back on its next sign-in; history kept).
 - `fleet account add <label> [--home <path>]`: create the home (default `data_local_dir()/fleet/homes/claude-code/<label>`), mark it followed, run the adapter's `login_command` interactively (inherit stdio, wait), sync, then label the account now signed in there. Say that sign-in happens in Claude Code's own login and Fleet never sees the token.
 - `fleet homes`; `fleet homes adopt <home…|--all>`; `fleet homes unfollow <home…>` (alias of `ignore`); `fleet homes add <path>`; `fleet homes history <home>`.
 - `fleet run <account> [-- args…]`: launch in a followed home currently signed in to that account (prefer the most recent activity); error with guidance if none.

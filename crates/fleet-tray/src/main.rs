@@ -136,6 +136,7 @@ fn command_for(cmd: &str, args: &Value) -> Result<Vec<String>, String> {
             need("account")?,
             need("label")?,
         ],
+        "forget" => vec!["accounts".into(), "forget".into(), need("account")?],
         other => return Err(format!("unknown command {other}")),
     })
 }

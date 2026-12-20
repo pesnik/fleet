@@ -50,6 +50,7 @@ fleet homes history <home>
 
 fleet accounts                       # accounts, with labels
 fleet accounts label <account> work  # name an account
+fleet accounts forget <account>      # an old sign-in, signed in nowhere: leave it out of every list (back if it signs in again)
 fleet account add personal           # new home + Claude Code's own login; Fleet never sees the token
 fleet account add work --agent codex # a second Codex login, in its own CODEX_HOME
 fleet account add work --agent grok  # the same for Grok Build

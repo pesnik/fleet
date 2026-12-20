@@ -317,6 +317,13 @@ enum AccountsCmd {
         #[arg(long)]
         yes: bool,
     },
+    /// Leave out an account that is signed in nowhere (an old sign-in): no
+    /// longer listed or picked, nor a match for a name that fits several. Its
+    /// history stays, and it is back when it is signed in somewhere again.
+    Forget {
+        #[arg(add = ArgValueCompleter::new(completions::accounts))]
+        accounts: Vec<String>,
+    },
     /// How `fleet pick` may use an account: ok (default), ask (ask before using) or never.
     Policy {
         #[arg(add = ArgValueCompleter::new(completions::accounts))]
@@ -547,7 +554,12 @@ pub fn status_json(store: &Store, errors: &[String]) -> Result<Value> {
     if let Some(accts) = v["accounts"].as_array_mut() {
         for a in accts {
             let key = a["account"].as_str().unwrap_or_default().to_string();
-            if let Some(f) = store.refresh_failure(&key)? {
+            let still_there = |f: &Value| {
+                a["homes_now"]
+                    .as_array()
+                    .is_some_and(|hs| hs.iter().any(|h| h["label"] == f["home"]))
+            };
+            if let Some(f) = store.refresh_failure(&key)?.filter(still_there) {
                 a["refresh_error"] = json!({
                     "at": chrono::DateTime::from_timestamp(f["at"].as_i64().unwrap_or(0), 0),
                     "home": f["home"],
@@ -1493,8 +1505,28 @@ fn run(cmd: Cmd) -> Result<u8> {
         } => {
             let st = Store::open_default()?;
             let key = st.resolve_account(&account)?;
+            let was = account_name(&key, &st.names()?);
             st.set_label(&key, &label)?;
-            println!("labelled {key} as '{}'", label.trim());
+            println!("{was} is now called '{}'", label.trim());
+            Ok(0)
+        }
+        Cmd::Accounts {
+            cmd: Some(AccountsCmd::Forget { accounts }),
+            ..
+        } => {
+            if accounts.is_empty() {
+                bail!("name the accounts to forget");
+            }
+            let st = Store::open_default()?;
+            let names = st.names()?;
+            for a in &accounts {
+                let key = st.resolve_account(a)?;
+                st.forget_account(&key, Utc::now())?;
+                println!(
+                    "forgot {} (it comes back if it is signed in somewhere again)",
+                    account_name(&key, &names)
+                );
+            }
             Ok(0)
         }
         Cmd::Accounts {

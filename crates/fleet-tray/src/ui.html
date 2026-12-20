@@ -307,7 +307,9 @@ function accountCard(a){
     (editing?`<input class="edit" id="ed" value="${esc(a.label||'')}" placeholder="name this account">`:`<div class="name" title="${esc(a.name)}">${esc(aname(a))}</div>`)+
     `<span style="flex:1"></span>`+
     (editing?`<button class="ghost" data-act="savelabel" data-a="${esc(a.account)}">Save</button>`:`<button class="ghost" data-act="label" data-a="${esc(a.account)}" title="Rename" aria-label="Rename">${I.pencil}</button>`)+
-    (a.homes_now.length?`<button data-act="run" data-a="${esc(a.account)}" title="Open ${esc(agentName(a.agent))} signed in as this account">Open</button>`:'')+
+    (a.homes_now.length?`<button data-act="run" data-a="${esc(a.account)}" title="Open ${esc(agentName(a.agent))} signed in as this account">Open</button>`
+      :S.confirm===a.account?`<span class="small mut">Leave it out of every list?</span><button class="ghost small" data-act="nocancel">Cancel</button><button class="small" data-act="forget" data-a="${esc(a.account)}">Forget</button>`
+      :`<button class="ghost" data-act="askforget" data-a="${esc(a.account)}" title="An old sign-in: leave it out of every list. It comes back if it is signed in somewhere again.">Forget</button>`)+
     `</div><div class="row" style="margin-top:4px;flex-wrap:wrap;gap:5px">`+
     (a.plan?`<span class="chip">${esc(a.plan)}</span>`:'')+
     (a.org_name&&!a.org_name.includes('@')?`<span class="chip">${esc(a.org_name)}</span>`:'')+
@@ -677,6 +679,8 @@ document.addEventListener('click',async e=>{
   else if(act==='openhome'||act==='login'||act==='reveal'){const r=await call(act,{home:b.dataset.h});if(!r.ok){S.err.homes=r.error;render()}}
   else if(act==='history'){const k=b.dataset.h;if(S.hist[k]){delete S.hist[k];render();return}S.hist[k]='loading';render();const r=await call('history',{home:k});S.hist[k]=r.ok?r.data:[];if(!r.ok)S.err.homes=r.error;render()}
   else if(act==='askunfollow'){S.confirm=b.dataset.h;render()}
+  else if(act==='askforget'){S.confirm=b.dataset.a;render()}
+  else if(act==='forget'){S.confirm=null;const r=await call('forget',{account:b.dataset.a});if(!r.ok)S.err.status=r.error;load('status');load('pick')}
   else if(act==='nocancel'){S.confirm=null;render()}
   else if(act==='unfollow'){S.confirm=null;const r=await call('ignore',{home:b.dataset.h});if(!r.ok)S.err.homes=r.error;load('homes');load('status')}
   else if(act==='adopt'||act==='ignore'||act==='adoptall'){b.disabled=true;const r=await call(act,{home:b.dataset.h});if(!r.ok)S.err.homes=r.error;load('homes');load('status')}
