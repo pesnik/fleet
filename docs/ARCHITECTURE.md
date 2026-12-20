@@ -399,10 +399,15 @@ Nothing is recorded: it has a body.
   when they don't, and rights itself in the air.
 - **Fur** (`pet/fur.js`): one skin made at start from rounded shapes on the bones,
   bent by them on the graphics chip, drawn 16 times further out with thinner hairs
-  (shell fur, Lengyel et al. 2001), combed along the body. WebGL 2.
+  (shell fur, Lengyel et al. 2001), combed along the body. WebGL 2. The system may
+  take the drawing away (after sleep, a change of graphics card, or for memory);
+  the page asks for it back and builds the skin again, and reloads if it is not
+  given back within 5 s. Without that the animal vanished and left only its badge.
 - **Behaviour** (`pet/alive.js`): small programs that say what they want (go
   there, sit, put this paw there, look at that). Any can be broken off; the next
-  starts from wherever the body is.
+  starts from wherever the body is. A key going down counts as the person being there, as
+  much as the mouse moving: someone typing in a terminal is not away, and the
+  animal walks, plays and climbs then instead of lying down to sleep.
 - **Its window covers the screen and never moves.** The page moves the picture
   inside it in the same frame as it draws it. (A window that follows the animal
   always arrives a moment late, and the picture shakes: people felt sick.) The
