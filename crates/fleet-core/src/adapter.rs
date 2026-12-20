@@ -20,6 +20,11 @@ pub struct AdapterManifest {
     /// Tables it may read in SQLite files among `reads` (see `Host::query`).
     /// Any other table is refused: some agents keep credentials in the same file.
     pub db_tables: Vec<&'static str>,
+    /// Glob patterns of files whose existence, size and change time the adapter
+    /// may see, never their contents (see `Host::stamp`). This is where an agent
+    /// keeps its sign-in: Fleet can tell that someone signed in or out without
+    /// reading a secret.
+    pub watches: Vec<String>,
     /// Vendor terms this adapter was checked against.
     pub vendor_terms: Vec<&'static str>,
     /// Minimum seconds between active probes of one account.
@@ -131,6 +136,14 @@ pub trait AgentAdapter: Send + Sync {
 
     fn login_model(&self) -> LoginModel {
         LoginModel::OnDisk
+    }
+
+    /// Files that change when someone signs in or out of `home`; each must
+    /// match the manifest's `watches`. When one changes, the next active sync
+    /// asks the agent who is signed in there at once instead of waiting for
+    /// its timer. None (the default) leaves the timer alone to notice.
+    fn login_markers(&self, _home: &Home) -> Vec<PathBuf> {
+        vec![]
     }
 
     /// Whether a plan is for one person, so that its organization has no other

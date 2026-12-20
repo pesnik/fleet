@@ -205,6 +205,7 @@ Claude Code is the first agent adapter (§8.2). This section describes its data.
 - **R9 · Each agent adapter carries its vendor's rules.**
   - The rules in this section are Anthropic's. Every other agent's adapter declares, in its manifest:
     - what it reads and what it runs, and how often
+    - which files it watches: where the agent keeps a sign-in, so Fleet sees *that* someone signed in or out (whether the file is there, its size and change time) and asks the agent at once, without ever opening it
     - which vendor terms it was checked against
   - The host enforces the manifest for sandboxed plugins (§8.0).
 
@@ -984,7 +985,7 @@ for d in "$HOME"/.claude-*; do row "$d" "$d/.claude.json"; done
 - [ ] No "Claude Code" or "Anthropic" in names, logos or UI text that implies affiliation (R7).
 - [ ] Data leaves the machine only through opt-in features. New endpoints are localhost-only and authenticated, and secrets are redacted before indexing (R8).
 - [ ] Any new parsing of internal formats tolerates other versions and comes with a redacted fixture.
-- [ ] A new agent adapter ships a manifest (what it reads, runs and how often; which vendor terms it was checked against), and no agent-specific names leak into the kernel (R9).
+- [ ] A new agent adapter ships a manifest (what it reads, watches and runs, and how often; which vendor terms it was checked against), and no agent-specific names leak into the kernel (R9).
 
 ---
 

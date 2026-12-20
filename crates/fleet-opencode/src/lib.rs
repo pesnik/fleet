@@ -81,6 +81,8 @@ impl OpenCode {
                 writes: vec![],
                 runs: vec![],
                 db_tables: vec!["session", "message", "session_v2", "session_message"],
+                // Its sign-ins are per provider and Fleet doesn't read them.
+                watches: vec![],
                 vendor_terms: vec!["https://opencode.ai/legal/terms-of-service"],
                 min_probe_interval_secs: 900,
             },

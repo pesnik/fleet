@@ -25,7 +25,7 @@ fn pct(p: Option<f64>) -> String {
     p.map_or("   ?".into(), |p| format!("{p:>3.0}%"))
 }
 
-fn ago(t: DateTime<Utc>, now: DateTime<Utc>) -> String {
+pub fn ago(t: DateTime<Utc>, now: DateTime<Utc>) -> String {
     format!("{} ago", fmt_secs((now - t).num_seconds().max(0)))
 }
 
@@ -266,6 +266,15 @@ pub fn homes(
             None => {
                 writeln!(o, "  no login observed").ok();
             }
+        }
+        if let Some(p) = &h.problem {
+            writeln!(
+                o,
+                "  can't tell who is signed in: {} ({})",
+                mask_emails(&p.error, show_email),
+                ago(p.at, now)
+            )
+            .ok();
         }
         if h.accounts_seen.len() > 1 || h.login_changes > 0 {
             let seen: Vec<String> = h

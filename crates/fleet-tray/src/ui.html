@@ -528,6 +528,7 @@ function vHomes(){
       `</div><div class="small mut" style="margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(x.path)}">${S.agent?'':esc(agentName(x.agent))+' · '}${x.status==='followed'?'':esc(x.status)+' · '}${esc(x.path)}</div>`+
       `<div class="small" style="margin-top:3px">${cur?'Signed in as <b>'+esc(cur)+'</b>':`<span class="mut">${x.status!=='followed'?'Follow it to see its account':perProvider(x.agent)?'Signs in per provider':x.current?'Not signed in':'Account not read yet (↻)'}</span>`}`+
       (x.accounts_seen?.length>1?` <span class="mut">· ${x.accounts_seen.length} accounts over time</span>`:'')+`</div>`+
+      (x.problem&&x.status==='followed'?`<div class="note" style="margin:6px 0 0">Can't tell who is signed in here: ${esc(noMail(x.problem.error))}</div>`:'')+
       (x.status==='followed'?homeActions(x,cur):'')+`</div>`;
   }
   return h;

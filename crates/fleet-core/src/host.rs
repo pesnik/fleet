@@ -48,11 +48,9 @@ impl Host {
         }
     }
 
-    fn check_read(&self, m: &AdapterManifest, path: &Path) -> Result<()> {
-        if is_forbidden(path) {
-            bail!("refused: {} is a credential location (R1)", path.display());
-        }
-        let ok = m.reads.iter().any(|pat| {
+    /// Whether `path` matches one of the manifest's patterns.
+    fn listed(&self, patterns: &[String], path: &Path) -> bool {
+        patterns.iter().any(|pat| {
             glob::Pattern::new(&self.expand(pat).to_string_lossy())
                 .map(|g| {
                     g.matches_path_with(
@@ -64,7 +62,14 @@ impl Host {
                     )
                 })
                 .unwrap_or(false)
-        });
+        })
+    }
+
+    fn check_read(&self, m: &AdapterManifest, path: &Path) -> Result<()> {
+        if is_forbidden(path) {
+            bail!("refused: {} is a credential location (R1)", path.display());
+        }
+        let ok = self.listed(&m.reads, path);
         if !ok {
             bail!(
                 "refused: {} is outside the {} manifest",
@@ -135,6 +140,35 @@ impl Host {
             .collect();
         out.sort();
         Ok(out)
+    }
+
+    /// Whether a watched file is there and, if so, when it last changed: its
+    /// change time, size and (on Unix) file id, as one string to compare. The
+    /// file is never opened, so this is allowed for credential files, which is
+    /// the point: Fleet learns that a sign-in happened, not what it holds.
+    pub fn stamp(&self, m: &AdapterManifest, path: &Path) -> Result<Option<String>> {
+        if !self.listed(&m.watches, path) {
+            bail!(
+                "refused: {} is not watched by the {} manifest",
+                path.display(),
+                m.id
+            );
+        }
+        let md = match std::fs::metadata(path) {
+            Ok(md) => md,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e).with_context(|| format!("looking at {}", path.display())),
+        };
+        let changed = md
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_nanos());
+        #[cfg(unix)]
+        let id = std::os::unix::fs::MetadataExt::ino(&md);
+        #[cfg(not(unix))]
+        let id = 0u64;
+        Ok(Some(format!("{changed}:{}:{id}", md.len())))
     }
 
     pub fn metadata(&self, m: &AdapterManifest, path: &Path) -> Result<std::fs::Metadata> {
@@ -646,9 +680,30 @@ mod tests {
             writes: vec!["~/.agent-b/**".into()],
             runs: vec!["echo".into()],
             db_tables: vec![],
+            watches: vec!["~/.agent*/auth.json".into()],
             vendor_terms: vec![],
             min_probe_interval_secs: 0,
         }
+    }
+
+    #[test]
+    fn a_watched_file_is_stamped_never_read() {
+        let dir = std::env::temp_dir().join(format!("fleet-stamp-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join(".agent")).unwrap();
+        let h = Host::with_home(&dir);
+        let m = manifest();
+        let auth = dir.join(".agent/auth.json");
+        assert_eq!(h.stamp(&m, &auth).unwrap(), None, "not there yet");
+        std::fs::write(&auth, "secret").unwrap();
+        let first = h.stamp(&m, &auth).unwrap().expect("there now");
+        std::fs::write(&auth, "another secret").unwrap();
+        let second = h.stamp(&m, &auth).unwrap().expect("still there");
+        assert_ne!(first, second, "a rewrite shows");
+        assert!(!second.contains("secret"));
+        // Watching gives no read, and the stamp is only for what is watched.
+        assert!(h.read_to_string(&m, &auth).is_err());
+        assert!(h.stamp(&m, &dir.join(".agent/state.json")).is_err());
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

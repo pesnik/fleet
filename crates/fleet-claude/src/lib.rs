@@ -23,6 +23,8 @@ use std::path::{Path, PathBuf};
 
 /// Adapter id.
 pub const ID: &str = "claude-code";
+/// Where Claude Code keeps a home's sign-in on Linux and Windows (watched, never read).
+const CREDENTIALS_FILE: &str = ".credentials.json";
 /// Vendor used in account keys.
 pub const VENDOR: &str = "anthropic";
 const STATE_FILE: &str = ".claude.json";
@@ -113,6 +115,12 @@ impl ClaudeCode {
             reads.push(format!("{h}/**"));
         }
         let writes = homes.iter().map(|h| format!("{h}/projects/**")).collect();
+        // Where Claude Code keeps its sign-in on Linux and Windows (on macOS
+        // it is in the Keychain, and there is no file to watch).
+        let watches = homes
+            .iter()
+            .map(|h| format!("{h}/{CREDENTIALS_FILE}"))
+            .collect();
         Self {
             manifest: AdapterManifest {
                 id: ID,
@@ -121,6 +129,7 @@ impl ClaudeCode {
                 writes,
                 runs: vec!["claude".into()],
                 db_tables: vec![],
+                watches,
                 vendor_terms: vec![
                     "https://code.claude.com/docs/en/legal-and-compliance",
                     "https://www.anthropic.com/legal/aup",
@@ -279,6 +288,10 @@ impl AgentAdapter for ClaudeCode {
 
     fn login(&self, host: &Host, home: &Home, mode: LimitMode) -> Result<Option<LoginObservation>> {
         login::observe(&self.manifest, host, home, mode)
+    }
+
+    fn login_markers(&self, home: &Home) -> Vec<PathBuf> {
+        vec![home.path.join(CREDENTIALS_FILE)]
     }
 
     fn sessions_dir(&self, home: &Home) -> Option<PathBuf> {

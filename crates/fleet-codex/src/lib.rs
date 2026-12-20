@@ -33,6 +33,9 @@ const VENDOR: &str = "openai";
 const PROGRAM: &str = "codex";
 const CLI_TIMEOUT: Duration = Duration::from_secs(45);
 /// The login and limit reads of one refresh share one answer.
+/// Where Codex keeps a home's sign-in (with its tokens: watched, never read).
+const AUTH_FILE: &str = "auth.json";
+/// How long one answer serves the login and limit reads of a refresh.
 const REUSE: Duration = Duration::from_secs(30);
 /// Codex doesn't say which conversations are open: a log written to within this
 /// long counts as running.
@@ -106,6 +109,9 @@ impl Codex {
                 reads.push(format!("{r}/{p}"));
             }
         }
+        // Codex writes `auth.json` when someone signs in and removes it when
+        // they sign out: Fleet watches it, never opens it.
+        let watches = roots.iter().map(|r| format!("{r}/{AUTH_FILE}")).collect();
         Self {
             manifest: AdapterManifest {
                 id: ID,
@@ -114,6 +120,7 @@ impl Codex {
                 writes: vec![],
                 runs: vec![PROGRAM.into()],
                 db_tables: vec![],
+                watches,
                 vendor_terms: vec!["https://openai.com/policies/terms-of-use/"],
                 min_probe_interval_secs: 900,
             },
@@ -547,6 +554,10 @@ impl AgentAdapter for Codex {
 
     fn login_model(&self) -> LoginModel {
         LoginModel::AskCli
+    }
+
+    fn login_markers(&self, home: &Home) -> Vec<PathBuf> {
+        vec![home.path.join(AUTH_FILE)]
     }
 
     /// `Cached`: what OpenAI sent along with the latest reply, from the newest

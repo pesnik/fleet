@@ -32,6 +32,8 @@ use std::time::{Duration, Instant};
 
 /// Adapter id.
 pub const ID: &str = "grok-build";
+/// Where Grok keeps a home's sign-in, with its tokens (watched, never read).
+const AUTH_FILE: &str = "auth.json";
 /// Vendor used in account keys and as the provider of requests.
 pub const VENDOR: &str = "xai";
 const PROGRAM: &str = "grok";
@@ -103,6 +105,8 @@ impl GrokBuild {
             reads.push(r.clone());
             reads.push(format!("{r}/**"));
         }
+        // `auth.json` changes when someone signs in or out: watched, never opened.
+        let watches = roots.iter().map(|r| format!("{r}/{AUTH_FILE}")).collect();
         Self {
             manifest: AdapterManifest {
                 id: ID,
@@ -111,6 +115,7 @@ impl GrokBuild {
                 writes: vec![],
                 runs: vec![PROGRAM.into()],
                 db_tables: vec![],
+                watches,
                 vendor_terms: vec![
                     "https://x.ai/legal/terms-of-service",
                     "https://x.ai/legal/acceptable-use-policy",
@@ -451,6 +456,10 @@ impl AgentAdapter for GrokBuild {
 
     fn login_model(&self) -> LoginModel {
         LoginModel::AskCli
+    }
+
+    fn login_markers(&self, home: &Home) -> Vec<PathBuf> {
+        vec![home.path.join(AUTH_FILE)]
     }
 
     fn limits(&self, host: &Host, home: &Home, mode: LimitMode) -> Result<Vec<LimitWindow>> {

@@ -46,7 +46,8 @@ enum Cmd {
     /// Accounts with their limits, and where each is signed in.
     Status {
         /// Ask the agent for fresh numbers (its own `/usage`, no model call), for every
-        /// account whose newest reading is older than --max-age. Accounts run in parallel.
+        /// account whose newest reading is older than --max-age, and who is signed in
+        /// wherever someone signed in or out since. Accounts run in parallel.
         #[arg(long, visible_alias = "refresh")]
         probe: bool,
         /// With --refresh: seconds a reading may be old before it is refreshed (at least 30).
@@ -280,6 +281,8 @@ enum Cmd {
     },
     /// Read everything once and update the local database.
     Sync {
+        /// Also ask the agents themselves, as often as each allows; a home where
+        /// someone signed in or out since is asked at once.
         #[arg(long)]
         probe: bool,
         #[arg(long)]
@@ -832,13 +835,59 @@ fn home_for_account(store: &Store, account: &str) -> Result<HomeRecord> {
     }
     match best {
         Some((_, _, h)) => Ok(h),
-        None => bail!(
-            "no followed home is signed in to {}.\n\
-             Sign in with `fleet account add <label>`, or sign in inside one of your homes \
-             (see `fleet homes`) and run `fleet sync`.",
-            account_name(account, &store.names()?)
-        ),
+        None => bail!("{}", not_signed_in_anywhere(store, account)?),
     }
+}
+
+/// Why no home can run an account, and the one command that fixes it, from
+/// where the account was last signed in.
+fn not_signed_in_anywhere(store: &Store, account: &str) -> Result<String> {
+    let names = store.names()?;
+    let name = account_name(account, &names);
+    let homes = store.homes()?;
+    let last = store
+        .last_signed_in(account)?
+        .and_then(|(id, at)| Some((homes.iter().find(|h| h.home.id == id)?, at)));
+    let Some((h, at)) = last else {
+        return Ok(format!(
+            "{name} isn't signed in at any home Fleet follows.\n\
+             Sign it in to a new home: fleet account add <label>"
+        ));
+    };
+    let label = &h.home.label;
+    let when = render::ago(at, Utc::now());
+    if h.home.status != HomeStatus::Followed {
+        return Ok(format!(
+            "{name} was last signed in at {label} ({when}), which Fleet doesn't follow.\n\
+             Follow it again: fleet homes follow {label}"
+        ));
+    }
+    let lead = format!(
+        "{name} isn't signed in at any home Fleet follows. It was last signed in at {label} ({when})"
+    );
+    let refresh = "(Signed in there yourself? `fleet status --refresh` reads it.)";
+    Ok(
+        match (
+            &h.problem,
+            h.current.as_ref().and_then(|c| c.account.as_ref()),
+        ) {
+            // Signing in there would sign the other account out: one home per account.
+            (None, Some(other)) => format!(
+                "{lead}; {} is signed in there now.\n\
+             Sign {name} in to a home of its own: fleet account add <label>",
+                account_name(other, &names)
+            ),
+            (Some(p), _) => format!(
+                "{lead}; Fleet can't tell who is signed in there: {}.\n\
+             Sign in there again: fleet homes login {label}\n{refresh}",
+                p.error
+            ),
+            (None, None) => format!(
+                "{lead}; it is signed out there now.\n\
+             Sign in there again: fleet homes login {label}\n{refresh}"
+            ),
+        },
+    )
 }
 
 fn expand_tilde(p: &Path) -> PathBuf {

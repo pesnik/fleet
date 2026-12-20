@@ -51,6 +51,9 @@ struct Followed {
     account: Option<AccountKey>,
     login_probed: bool,
     changed: bool,
+    /// The stamps of its sign-in files, when they changed since its agent was
+    /// last asked: someone signed in or out there.
+    marks: Option<Value>,
 }
 
 /// `activity: false` skips transcript ingestion (the slow part), for callers
@@ -124,6 +127,7 @@ pub fn sync_with(
             account: None,
             login_probed: false,
             changed: false,
+            marks: None,
         };
         sync_home(host, store, &mut f, activity, now, &mut report);
         followed.push(f);
@@ -171,6 +175,67 @@ fn worth_recording(store: &Store, home_id: &str, obs: &LoginObservation) -> bool
             }
             !overruled
         }
+    }
+}
+
+/// When a home's agent was last asked who is signed in there, by any path:
+/// the timer for signed-out homes counts from it.
+fn asked_key(home_id: &str) -> String {
+    format!("login_probe:{home_id}")
+}
+
+fn asked_now(store: &Store, home_id: &str, now: DateTime<Utc>) {
+    store
+        .set_cursor(
+            FLEET,
+            &asked_key(home_id),
+            &serde_json::json!(now.timestamp()),
+        )
+        .ok();
+}
+
+fn marks_key(home_id: &str) -> String {
+    format!("login_marks:{home_id}")
+}
+
+/// The stamps of a home's sign-in files when they changed since its agent was
+/// last asked. The first time, they are only recorded: nothing to compare yet.
+fn new_marks(
+    host: &Host,
+    store: &Store,
+    home: &Home,
+    adapter: &dyn AgentAdapter,
+) -> Result<Option<Value>> {
+    let files = adapter.login_markers(home);
+    if files.is_empty() {
+        return Ok(None);
+    }
+    let stamps = files
+        .iter()
+        .map(|p| host.stamp(adapter.manifest(), p))
+        .collect::<Result<Vec<_>>>()?;
+    let marks = serde_json::json!(stamps);
+    match store.get_cursor(FLEET, &marks_key(&home.id))? {
+        None => {
+            store.set_cursor(FLEET, &marks_key(&home.id), &marks)?;
+            Ok(None)
+        }
+        Some(seen) => Ok((seen != marks).then_some(marks)),
+    }
+}
+
+/// A signed-out home whose sign-in only its agent's CLI can confirm: no file
+/// names its account, or its file still names one the CLI said was gone. A
+/// sign-in there changes nothing Fleet reads, so the CLI is asked again.
+fn only_the_cli_can_tell(store: &Store, f: &Followed) -> bool {
+    match f.adapter.login_model() {
+        LoginModel::AskCli => true,
+        LoginModel::OnDisk => store
+            .get_cursor(FLEET, &format!("login_file:{}", f.home.id))
+            .ok()
+            .flatten()
+            .is_some_and(|v| v["cli_since"] == true && !v["file"][0].is_null()),
+        LoginModel::PerProvider => false,
     }
 }
 
@@ -248,6 +313,10 @@ fn sync_home(
     let id = f.home.id.clone();
     let agent = adapter.manifest().id;
 
+    match new_marks(host, store, &f.home, &*adapter) {
+        Ok(m) => f.marks = m,
+        Err(e) => report.errors.push(format!("{id}: sign-in files: {e:#}")),
+    }
     // Fall back to the stored login when this pass can't tell.
     f.account = store
         .current_login(&id)
@@ -255,7 +324,10 @@ fn sync_home(
         .flatten()
         .and_then(|l| l.account);
     match adapter.login(host, &f.home, LimitMode::Cached) {
-        Ok(Some(obs)) => observe(store, f, &obs, now, report),
+        Ok(Some(obs)) => {
+            store.clear_home_problem(&id).ok();
+            observe(store, f, &obs, now, report)
+        }
         Ok(None) if adapter.login_model() != LoginModel::OnDisk => {} // can't tell from files
         Ok(None) => {
             // No state file. A home that was signed in has been signed out.
@@ -269,7 +341,10 @@ fn sync_home(
                 observe(store, f, &out, now, report);
             }
         }
-        Err(e) => report.errors.push(format!("{id}: login: {e:#}")),
+        Err(e) => {
+            store.set_home_problem(&id, now, &format!("{e:#}")).ok();
+            report.errors.push(format!("{id}: login: {e:#}"))
+        }
     }
 
     match adapter.limits(host, &f.home, LimitMode::Cached) {
@@ -387,6 +462,19 @@ fn probe(
     max_age: Option<i64>,
     report: &mut SyncReport,
 ) {
+    // Homes whose sign-in files changed: someone signed in or out there. Ask
+    // now, whatever the timers say, and keep the files as they were when asked
+    // (also when asking fails: the problem shows on the home, and the timers
+    // below try again).
+    for f in followed.iter_mut() {
+        let Some(marks) = f.marks.take() else {
+            continue;
+        };
+        if f.adapter.login_model() != LoginModel::PerProvider {
+            ask(host, store, f, now, report);
+        }
+        store.set_cursor(FLEET, &marks_key(&f.home.id), &marks).ok();
+    }
     let accounts: BTreeSet<AccountKey> =
         followed.iter().filter_map(|f| f.account.clone()).collect();
     // Per account due for a refresh, every home signed in to it: if the first
@@ -486,13 +574,20 @@ fn probe(
         for (idx, login, limits) in tried {
             report.probed.push(followed[idx].home.id.clone());
             followed[idx].login_probed = true;
+            let id = followed[idx].home.id.clone();
+            asked_now(store, &id, now);
             match login {
-                Ok(Some(obs)) => observe(store, &mut followed[idx], &obs, now, report),
+                Ok(Some(obs)) => {
+                    store.clear_home_problem(&id).ok();
+                    observe(store, &mut followed[idx], &obs, now, report)
+                }
                 Ok(None) => {}
-                Err(e) => report.errors.push(format!(
-                    "{}: login probe failed: {e:#}",
-                    followed[idx].home.id
-                )),
+                Err(e) => {
+                    store.set_home_problem(&id, now, &format!("{e:#}")).ok();
+                    report
+                        .errors
+                        .push(format!("{id}: login probe failed: {e:#}"))
+                }
             }
             if let Some(l) = limits {
                 let f = &followed[idx];
@@ -532,13 +627,14 @@ fn probe(
             None => {}
         }
     }
-    // Homes whose login no file records: ask the CLI, at most every 5 minutes
-    // (an account already known was asked above, when it was due).
+    // Signed-out homes whose sign-in only the CLI can confirm: ask it, at most
+    // every 5 minutes (an account already known was asked above, when it was
+    // due; a home whose sign-in files changed, at the start).
     for f in followed.iter_mut() {
-        if f.login_probed || f.account.is_some() || f.adapter.login_model() != LoginModel::AskCli {
+        if f.login_probed || f.account.is_some() || !only_the_cli_can_tell(store, f) {
             continue;
         }
-        let key = format!("login_probe:{}", f.home.id);
+        let key = asked_key(&f.home.id);
         let interval = max_age
             .unwrap_or(f.adapter.manifest().min_probe_interval_secs as i64)
             .max(300);
@@ -550,9 +646,6 @@ fn probe(
         if last.is_some_and(|t| now.timestamp() - t < interval) {
             continue;
         }
-        store
-            .set_cursor(FLEET, &key, &serde_json::json!(now.timestamp()))
-            .ok();
         ask(host, store, f, now, report);
     }
     // Homes whose login changed in this pass get the CLI's word on it too.
@@ -601,6 +694,7 @@ pub fn read_login(
             account: None,
             login_probed: false,
             changed: false,
+            marks: None,
         };
         ask(host, store, &mut f, Utc::now(), &mut report);
     }
@@ -615,12 +709,21 @@ fn probe_login(
     report: &mut SyncReport,
 ) {
     f.login_probed = true;
+    asked_now(store, &f.home.id, now);
     match f.adapter.login(host, &f.home, LimitMode::Probe) {
-        Ok(Some(obs)) => observe(store, f, &obs, now, report),
+        Ok(Some(obs)) => {
+            store.clear_home_problem(&f.home.id).ok();
+            observe(store, f, &obs, now, report)
+        }
         Ok(None) => {}
-        Err(e) => report
-            .errors
-            .push(format!("{}: login probe failed: {e:#}", f.home.id)),
+        Err(e) => {
+            store
+                .set_home_problem(&f.home.id, now, &format!("{e:#}"))
+                .ok();
+            report
+                .errors
+                .push(format!("{}: login probe failed: {e:#}", f.home.id))
+        }
     }
 }
 
@@ -629,7 +732,7 @@ mod tests {
     use super::*;
     use crate::adapter::{ActivityBatch, AdapterManifest, ContinuePlan, LaunchSpec};
     use crate::model::*;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::sync::Mutex;
 
     fn said(account: Option<&str>, source: LoginSource) -> LoginObservation {
@@ -681,9 +784,13 @@ mod tests {
         fail_sessions: bool,
         fail_probes: bool,
         /// Homes whose CLI reports no account (the state file still names one).
-        cli_signed_out: Vec<&'static str>,
+        cli_signed_out: Mutex<Vec<&'static str>>,
         /// No file says who is signed in; only the CLI does.
         only_cli: bool,
+        /// The file that changes when someone signs in (every home shares it).
+        marker: Option<PathBuf>,
+        /// Asking the CLI who is signed in fails.
+        fail_login_probes: Mutex<bool>,
     }
 
     fn fake(homes: Vec<(&'static str, bool, Option<&'static str>)>, cached: &'static str) -> Fake {
@@ -695,6 +802,7 @@ mod tests {
                 writes: vec![],
                 runs: vec![],
                 db_tables: vec![],
+                watches: vec![],
                 vendor_terms: vec![],
                 min_probe_interval_secs: 900,
             },
@@ -704,8 +812,10 @@ mod tests {
             login_probes: Mutex::new(vec![]),
             fail_sessions: false,
             fail_probes: false,
-            cli_signed_out: vec![],
+            cli_signed_out: Mutex::new(vec![]),
             only_cli: false,
+            marker: None,
+            fail_login_probes: Mutex::new(false),
         }
     }
 
@@ -748,6 +858,9 @@ mod tests {
                 LoginModel::OnDisk
             }
         }
+        fn login_markers(&self, _: &Home) -> Vec<PathBuf> {
+            self.marker.iter().cloned().collect()
+        }
         fn home_at(&self, _: &Host, p: &Path, layout: &str) -> Result<Home> {
             Ok(Home {
                 agent: "fake".into(),
@@ -764,8 +877,12 @@ mod tests {
             }
             if mode == LimitMode::Probe {
                 self.login_probes.lock().unwrap().push(h.id.clone());
+                if *self.fail_login_probes.lock().unwrap() {
+                    anyhow::bail!("the CLI isn't there");
+                }
             }
-            let acct = if mode == LimitMode::Probe && self.cli_signed_out.contains(&h.id.as_str()) {
+            let signed_out = self.cli_signed_out.lock().unwrap().contains(&h.id.as_str());
+            let acct = if mode == LimitMode::Probe && signed_out {
                 None
             } else {
                 self.account(&h.id)
@@ -784,7 +901,12 @@ mod tests {
                 plan: None,
                 provider: None,
                 login_expires_at: None,
-                source: LoginSource::StateFile,
+                // A probe is the CLI's own answer; otherwise it's the state file.
+                source: if mode == LimitMode::Probe {
+                    LoginSource::AuthStatus
+                } else {
+                    LoginSource::StateFile
+                },
                 observed_at: "2026-03-01T12:00:10Z".parse().unwrap(),
             }))
         }
@@ -866,17 +988,107 @@ mod tests {
     }
 
     fn run_on(f: &Arc<Fake>, store: &Store, mode: LimitMode) -> SyncReport {
+        run_at(f, store, mode, 0)
+    }
+
+    /// A pass `secs` seconds after [`now`].
+    fn run_at(f: &Arc<Fake>, store: &Store, mode: LimitMode, secs: i64) -> SyncReport {
         let mut reg = Registry::new();
         reg.register(f.clone());
+        let at = now() + chrono::Duration::seconds(secs);
         sync_at(
             &reg,
             &Host::with_home("/nonexistent"),
             store,
             mode,
             true,
-            now(),
+            at,
         )
         .unwrap()
+    }
+
+    fn signed_in_as(store: &Store, home: &str) -> Option<String> {
+        store.current_login(home).unwrap().and_then(|l| l.account)
+    }
+
+    /// Someone signs in where only the CLI can say who: the file that holds
+    /// the sign-in changes, and the next active pass asks at once instead of
+    /// waiting for the 5-minute timer. A file check alone never runs the agent.
+    #[test]
+    fn a_sign_in_file_that_changes_gets_the_agent_asked_at_once() {
+        let dir = std::env::temp_dir().join(format!("fleet-marks-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let auth = dir.join("auth.json");
+        std::fs::remove_file(&auth).ok();
+        let mut f = fake(vec![("/a", true, None)], "2026-03-01T00:00:00Z");
+        f.only_cli = true;
+        f.manifest.watches = vec![auth.display().to_string()];
+        f.marker = Some(auth.clone());
+        let f = Arc::new(f);
+        let store = Store::open_in_memory().unwrap();
+        let asked = |f: &Fake| f.login_probes.lock().unwrap().len();
+
+        run_at(&f, &store, LimitMode::Probe, 0);
+        assert_eq!(asked(&f), 1, "signed out: the timer asks");
+        assert_eq!(signed_in_as(&store, "/a"), None);
+
+        f.homes.lock().unwrap()[0].2 = Some("v:u1:");
+        std::fs::write(&auth, "tokens").unwrap();
+        let r = run_at(&f, &store, LimitMode::Cached, 60);
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
+        assert_eq!(asked(&f), 1, "a file check never runs the agent");
+
+        run_at(&f, &store, LimitMode::Probe, 90);
+        assert_eq!(asked(&f), 2, "the file changed: asked before the timer");
+        assert_eq!(signed_in_as(&store, "/a").as_deref(), Some("v:u1:"));
+
+        run_at(&f, &store, LimitMode::Probe, 120);
+        assert_eq!(asked(&f), 2, "nothing changed since");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The CLI said the home was signed out while its state file still named
+    /// the account. Signing in again as that account leaves the file as it
+    /// was, so the CLI is asked again on the timer.
+    #[test]
+    fn signing_in_again_as_the_same_account_is_noticed() {
+        let f = fake(vec![("/a", true, Some("v:u1:"))], "2026-03-01T00:00:00Z");
+        *f.cli_signed_out.lock().unwrap() = vec!["/a"];
+        let f = Arc::new(f);
+        let store = Store::open_in_memory().unwrap();
+        run_at(&f, &store, LimitMode::Probe, 0);
+        assert_eq!(signed_in_as(&store, "/a"), None, "the CLI's word");
+
+        f.cli_signed_out.lock().unwrap().clear();
+        run_at(&f, &store, LimitMode::Probe, 60);
+        assert_eq!(signed_in_as(&store, "/a"), None, "not due yet");
+        // Without --max-age, the adapter's own interval (15 minutes here).
+        run_at(&f, &store, LimitMode::Probe, 1000);
+        assert_eq!(signed_in_as(&store, "/a").as_deref(), Some("v:u1:"));
+    }
+
+    /// When Fleet can't tell who is signed in at a home, the home says why
+    /// until a reading works.
+    #[test]
+    fn a_failed_reading_shows_on_the_home_until_one_works() {
+        let mut f = fake(vec![("/a", true, Some("v:u1:"))], "2026-03-01T00:00:00Z");
+        f.only_cli = true;
+        *f.fail_login_probes.lock().unwrap() = true;
+        let f = Arc::new(f);
+        let store = Store::open_in_memory().unwrap();
+        let problem = |s: &Store| {
+            s.homes().unwrap()[0]
+                .problem
+                .as_ref()
+                .map(|p| p.error.clone())
+        };
+        run_at(&f, &store, LimitMode::Probe, 0);
+        assert_eq!(problem(&store).as_deref(), Some("the CLI isn't there"));
+
+        *f.fail_login_probes.lock().unwrap() = false;
+        run_at(&f, &store, LimitMode::Probe, 1000);
+        assert_eq!(problem(&store), None);
+        assert_eq!(signed_in_as(&store, "/a").as_deref(), Some("v:u1:"));
     }
 
     fn run(f: Fake, mode: LimitMode) -> (Arc<Fake>, Store, SyncReport) {
@@ -1044,7 +1256,7 @@ mod tests {
             vec![("/a", true, Some("v:u1:")), ("/b", true, Some("v:u1:"))],
             "2026-03-01T00:00:00Z",
         );
-        f.cli_signed_out = vec!["/a"];
+        f.cli_signed_out = Mutex::new(vec!["/a"]);
         let (f, _store, r) = run(f, LimitMode::Probe);
         // Within one account, homes are tried in order.
         assert_eq!(*f.login_probes.lock().unwrap(), ["/a", "/b"]);

@@ -264,6 +264,16 @@ pub struct HomeView {
     pub current: Option<CurrentLogin>,
     pub accounts_seen: Vec<AccountSeen>,
     pub login_changes: usize,
+    /// Why Fleet can't tell who is signed in here, until a reading works.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<HomeProblem>,
+}
+
+/// The last failed reading of who is signed in at a home.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct HomeProblem {
+    pub at: DateTime<Utc>,
+    pub error: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -704,6 +714,29 @@ impl Store {
 
     /// The last failed refresh of an account's limits, while it keeps failing:
     /// `{"at": unix secs, "n": failures in a row, "home": label, "error": text}`.
+    /// A home's reading of who is signed in failed: kept until one works.
+    pub fn set_home_problem(&self, home_id: &str, at: DateTime<Utc>, error: &str) -> Result<()> {
+        let p = HomeProblem {
+            at,
+            error: error.to_string(),
+        };
+        self.set_cursor(
+            "fleet",
+            &format!("home_problem:{home_id}"),
+            &serde_json::to_value(p)?,
+        )
+    }
+
+    pub fn clear_home_problem(&self, home_id: &str) -> Result<()> {
+        self.delete_cursor("fleet", &format!("home_problem:{home_id}"))
+    }
+
+    pub fn home_problem(&self, home_id: &str) -> Result<Option<HomeProblem>> {
+        Ok(self
+            .get_cursor("fleet", &format!("home_problem:{home_id}"))?
+            .and_then(|v| serde_json::from_value(v).ok()))
+    }
+
     pub fn refresh_failure(&self, account: &str) -> Result<Option<serde_json::Value>> {
         self.get_cursor("fleet", &format!("probe_fail:{account}"))
     }
@@ -1438,6 +1471,16 @@ impl Store {
 
     // ------------------------------------------------------------ projections
 
+    /// The home an account was last seen signed in at, and when.
+    pub fn last_signed_in(&self, account: &str) -> Result<Option<(String, DateTime<Utc>)>> {
+        Ok(self
+            .all_intervals()?
+            .into_iter()
+            .filter(|i| i.account.as_deref() == Some(account))
+            .max_by_key(|i| i.last_seen)
+            .map(|i| (i.home_id, i.last_seen)))
+    }
+
     fn all_intervals(&self) -> Result<Vec<LoginInterval>> {
         let labels = self.names()?;
         let mut stmt = self.conn.prepare(&format!(
@@ -1631,6 +1674,7 @@ impl Store {
             });
             out.push(HomeView {
                 login_changes: mine.len().saturating_sub(1),
+                problem: self.home_problem(&home.id)?,
                 home,
                 current,
                 accounts_seen,
