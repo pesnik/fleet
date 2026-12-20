@@ -113,11 +113,11 @@ function*play(){ // a ball of yarn, with weight of its own
   if(ball)ball.until=now+1.5;feel.play=.05;feel.rest+=.1;note('you played with a ball of yarn');aim=null;yield*sit(2)}
 function*type(s=some(10,20)){ // at a laptop on the floor, paws on the keys
   const away=kits.length?flank<0:right(),edge=away?b.walls[1]-b.at.x:b.at.x-b.walls[0];side(edge>1.7?away:!away,.42); // not in front of the kittens
-  yield*wait(.5);hold('sit',{ear:[.15,0],pupil:.7,tail:null});yield*wait(.7);const d=b.yaw,c=Math.cos(d),n=Math.sin(d);laptop={x:b.at.x+c*1.02,y:b.at.y,z:b.at.z+n*1.02,yaw:d,k:0};const t=now+s;
+  yield*wait(.5);hold('sit',{ear:[.15,0],pupil:.7,tail:null});yield*wait(.7);const d=b.yaw,c=Math.cos(d),n=Math.sin(d);laptop={x:b.at.x+c*.74,y:b.at.y,z:b.at.z+n*.74,yaw:d,k:0}/* close: its keys, from .48 to .84 ahead, under the paws */;const t=now+s;
   aim=[laptop.x+c*.3,b.at.y+.35,laptop.z+n*.3];let look=now+some(3,6),ph=0,amp=.04,lt=now;
   while(now<t){const q=typing();ph+=(now-lt)*(q?13:9);amp+=((q?.06:.04)-amp)*.1;lt=now;if(now>look){look=now+some(4,8);aim=person();slow=1;w.reach[0]=w.reach[1]=null;yield*wait(1.3);aim=[laptop.x+c*.3,b.at.y+.35,laptop.z+n*.3]}
     for(const i of[0,1]){const z=(i?1:-1)*.13,u=Math.max(0,Math.sin(ph+i*PI))*amp, // paws in turn, an even rhythm: a little quicker while they type, never a jump per key
-        f=.66+.03*Math.sin(now*3+i);w.reach[i]=[b.at.x+c*f-n*z,b.at.y+.08+u,b.at.z+n*f+c*z]}w.nod=.03*Math.sin(now*5);yield}
+        f=.64+.03*Math.sin(now*3+i);w.reach[i]=[b.at.x+c*f-n*z,b.at.y+.10+u,b.at.z+n*f+c*z]}w.nod=.03*Math.sin(now*5);yield}
   w.reach=[null,null,null,null];aim=null;laptop.until=now+.4;yield*wait(.4)}
 function*climb(){ // up to a window, or down from it
   const here=on(),all=b.floors.filter(f=>f!==here&&Math.abs(f.y-b.at.y)<6.2&&f.b-f.a>1.8);if(!all.length)return yield*walk();
