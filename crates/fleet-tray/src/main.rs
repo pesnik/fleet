@@ -349,7 +349,7 @@ fn mark() -> Vec<u8> {
 }
 
 /// Corner radius of the panel, matching macOS 26/27 popover panels.
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(target_os = "macos")]
 const RADIUS: f64 = 20.0;
 
 /// The content view wry made, as a window handle for window-vibrancy: the
