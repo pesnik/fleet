@@ -25,7 +25,10 @@ fn agent(wait: Duration) -> Agent {
     Agent::config_builder()
         .tls_config(tls.build())
         .timeout_global(Some(wait))
-        .timeout_connect(Some(wait.min(Duration::from_secs(10))))
+        // Shorter than the whole wait, so a server that never answers the
+        // knock is told apart from one that is slow to reply. Windows keeps
+        // knocking on a closed port instead of being refused at once.
+        .timeout_connect(Some((wait / 2).min(Duration::from_secs(10))))
         .http_status_as_error(false)
         // A key goes to the address the person gave, nowhere else.
         .max_redirects(0)
@@ -60,6 +63,9 @@ fn understood(
     let host = p.host();
     let mut r = match r {
         Ok(r) => r,
+        Err(ureq::Error::Timeout(ureq::Timeout::Connect)) if p.local() => {
+            return other(format!("nothing answers at {host}; is it running?"))
+        }
         Err(ureq::Error::Timeout(_)) => return other(format!("{host} took too long to answer")),
         Err(e) if p.local() => {
             return other(format!("nothing answers at {host}; is it running? ({e})"))
