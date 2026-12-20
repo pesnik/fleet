@@ -403,6 +403,9 @@ Nothing is recorded: it has a body.
   take the drawing away (after sleep, a change of graphics card, or for memory);
   the page asks for it back and builds the skin again, and reloads if it is not
   given back within 5 s. Without that the animal vanished and left only its badge.
+  Whatever goes wrong in one frame, the next still comes: the error is sent to
+  the app's log once, and a body whose numbers came apart is stood up again where
+  it last stood.
 - **Behaviour** (`pet/alive.js`): small programs that say what they want (go
   there, sit, put this paw there, look at that). Any can be broken off; the next
   starts from wherever the body is. A key going down counts as the person being there, as

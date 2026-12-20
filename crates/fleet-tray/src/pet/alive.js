@@ -234,11 +234,21 @@ let every=0;
 function again(){const lively=b.pin||b.mode!=='ground'||b.speed>.3||b.motion>.2||ball||mouse.near||name==='purr'||name==='type'||kits.some(c=>c.run||c.b.mode!=='ground');
   every=lively?0:CALM||away()?.45:asleep?1/15:1/30;
   if(every>.2)timer=setTimeout(()=>{raf=requestAnimationFrame(frame)},every*1000);else raf=requestAnimationFrame(frame)}
+/* Whatever goes wrong in one frame, the next one comes: an animal that stops
+   for good leaves only its badge, hanging where its head was. What went wrong is
+   told once, and a body that came apart is stood up again where it last was. */
+let said=new Set,good=null;
+function trouble(m){if(said.size<20&&!said.has(m)){said.add(m);host.fault?.(m)}}
 function frame(){
   const t=clock();let dt=t-lastT;if(dt<Math.max(.004,every-.006)){raf=requestAnimationFrame(frame);return}lastT=t;if(!placed)return;dt=Math.min(dt,.6);now=t;
+  try{live(dt)}catch(e){trouble(String(e?.message||e)+' '+(e?.stack||'').slice(0,400))}
+  if(!b.x.every(Number.isFinite)){trouble('the body came apart while '+name);name='';deed=null;b.put(...(good||[0,0]),Number.isFinite(b.yaw)?b.yaw:.95);fr=null;base=null;wake()}
+  else if(b.mode==='ground')good=[b.at.x,b.at.y];
+  again()}
+function live(dt){
   think(dt);const n=Math.max(1,Math.ceil(Math.min(dt,.12)/.034));for(let i=0;i<n;i++)b.step(Math.min(dt,.12)/n);b.vyHead=b.x[13]-(b.lastHead??b.x[13]);b.vyHead/=Math.max(dt,.001);b.lastHead=b.x[13];
   feature(dt);props(Math.min(dt,.05));if(b.mode==='ground'&&!b.pin){const mid=(b.walls[0]+b.walls[1])/2,away=b.at.x-mid;if(away*flank>3.2)flank=-flank}
-  kits.forEach((c,i)=>kitten(c,i,Math.min(dt,.12)));host.moved(spot(),{up:b.mode!=='ground',speed:b.speed});render();again()} // placed first, then drawn there
+  kits.forEach((c,i)=>kitten(c,i,Math.min(dt,.12)));host.moved(spot(),{up:b.mode!=='ground',speed:b.speed});render()} // placed first, then drawn there
 function think(dt){need(dt);
   const m=mouse;m.play=Math.max(0,m.play-dt*.5);const d=hyp(X(m.x)-b.x[6],Y(m.y)-b.x[7]);m.near=d<1.7&&now-m.at<4;m.d=d;
   if(b.pin){w.posture='hang';w.speed=0;aim=person();return}
@@ -252,8 +262,8 @@ function think(dt){need(dt);
    stands further forward draws lower. The edge is put at the front of what is on it,
    its paws or a laptop before it, so nothing hangs over the edge, or below the screen. */
 let fr=null;
-function edgeZ(){let z=b.at.z+.14;if(laptop&&!(laptop.until<now))z=Math.max(z,laptop.z+.34*Math.abs(Math.sin(laptop.yaw))+.46*Math.abs(Math.cos(laptop.yaw)));if(ball)z=Math.max(z,ball.z+.12);
-  fr=fr==null||b.mode!=='ground'?z:fr+(z-fr)*.06;return fr}
+function edgeZ(){let z=b.at.z+.14;if(laptop&&!(laptop.until<now))z=Math.max(z,laptop.z+.34*Math.abs(Math.sin(laptop.yaw))+.46*Math.abs(Math.cos(laptop.yaw)));if(ball)z=Math.max(z,.1+.22);/* the yarn rolls at depth .1 */
+  fr=fr==null||!Number.isFinite(fr)||b.mode!=='ground'?z:fr+(z-fr)*.06;return fr}
 function render(){
   const c=b.com(),o=host.origin(),g=base??b.at.y,oy=g+(Y(o[1])-g-edgeZ()*Math.sin(.20))/Math.cos(.20);// o: the world point in the middle of the canvas, in points. The camera looks down a little: the line it stands on, at its own depth, is put exactly on the edge
   loose+=((b.pin?.25:b.limp>0?1:0)-loose)*.2;
