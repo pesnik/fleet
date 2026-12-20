@@ -7,11 +7,12 @@
 
 use crate::adapter::{AgentAdapter, LimitMode, LoginModel, Registry};
 use crate::host::Host;
-use crate::model::{AccountKey, Event, Home, LimitWindow, LoginObservation};
+use crate::model::{AccountKey, Event, Home, LimitWindow, LoginObservation, LoginSource};
 use crate::store::{HomeStatus, Store};
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -135,6 +136,44 @@ pub fn sync_with(
 }
 
 /// Record a login observation; reports a change when the home had a previous one.
+/// Whether a login reading is the one to record. The agent's own CLI answers
+/// for the moment it is asked and outranks its state file, which can keep a
+/// login the CLI no longer has (an expired or removed sign-in). So once the CLI
+/// has spoken, the file is taken again only when it names someone new.
+fn worth_recording(store: &Store, home_id: &str, obs: &LoginObservation) -> bool {
+    let key = format!("login_file:{home_id}");
+    let seen = store.get_cursor(FLEET, &key).ok().flatten();
+    let claim = serde_json::json!([obs.account, obs.auth]);
+    match obs.source {
+        LoginSource::AuthStatus => {
+            let file = seen.as_ref().map_or(Value::Null, |v| v["file"].clone());
+            store
+                .set_cursor(
+                    FLEET,
+                    &key,
+                    &serde_json::json!({"file": file, "cli_since": true}),
+                )
+                .ok();
+            true
+        }
+        LoginSource::StateFile => {
+            let overruled = seen
+                .as_ref()
+                .is_some_and(|v| v["file"] == claim && v["cli_since"] == true);
+            if !overruled {
+                store
+                    .set_cursor(
+                        FLEET,
+                        &key,
+                        &serde_json::json!({"file": claim, "cli_since": false}),
+                    )
+                    .ok();
+            }
+            !overruled
+        }
+    }
+}
+
 fn observe(
     store: &Store,
     f: &mut Followed,
@@ -142,6 +181,14 @@ fn observe(
     now: DateTime<Utc>,
     report: &mut SyncReport,
 ) {
+    if !worth_recording(store, &f.home.id, obs) {
+        // The CLI's word stands: what this home is signed in as is what the
+        // timeline already says.
+        if let Ok(Some(cur)) = store.current_login(&f.home.id) {
+            f.account = cur.account;
+        }
+        return;
+    }
     let result = store.current_login(&f.home.id).and_then(|prev| {
         let changed = store.observe_login(obs, now)?;
         Ok((prev, changed))
@@ -584,6 +631,45 @@ mod tests {
     use crate::model::*;
     use std::path::Path;
     use std::sync::Mutex;
+
+    fn said(account: Option<&str>, source: LoginSource) -> LoginObservation {
+        LoginObservation {
+            agent: "fake".into(),
+            home_id: "h".into(),
+            auth: if account.is_some() {
+                AuthKind::Subscription
+            } else {
+                AuthKind::None
+            },
+            account: account.map(Into::into),
+            org_name: None,
+            email: None,
+            plan: None,
+            provider: None,
+            login_expires_at: None,
+            source,
+            observed_at: "2026-03-01T12:00:00Z".parse().unwrap(),
+        }
+    }
+
+    /// A state file that keeps a sign-in its CLI no longer has doesn't flip
+    /// the home back and forth; a file naming someone new is taken at once.
+    #[test]
+    fn the_cli_outranks_a_file_it_overruled() {
+        use LoginSource::{AuthStatus, StateFile};
+        let s = Store::open_in_memory().unwrap();
+        assert!(worth_recording(&s, "h", &said(Some("a:1"), StateFile)));
+        assert!(worth_recording(&s, "h", &said(None, AuthStatus)));
+        // The same file, read again between the CLI's answers.
+        assert!(!worth_recording(&s, "h", &said(Some("a:1"), StateFile)));
+        assert!(worth_recording(&s, "h", &said(None, AuthStatus)));
+        assert!(!worth_recording(&s, "h", &said(Some("a:1"), StateFile)));
+        // A new sign-in writes the file anew.
+        assert!(worth_recording(&s, "h", &said(Some("a:2"), StateFile)));
+        assert!(worth_recording(&s, "h", &said(Some("a:2"), StateFile)));
+        // Other homes are their own.
+        assert!(worth_recording(&s, "g", &said(Some("a:1"), StateFile)));
+    }
 
     /// (home id, auto, account now). Accounts can be switched between syncs.
     struct Fake {

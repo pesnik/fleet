@@ -229,7 +229,9 @@ const ago=t=>t?dur((Date.now()-Date.parse(t))/1000)+' ago':'';
 function num(n){n=n||0;if(n>=1e9)return(n/1e9).toFixed(1)+'B';if(n>=1e6)return(n/1e6).toFixed(1)+'M';if(n>=1e3)return(n/1e3).toFixed(1)+'k';return String(n)}
 const col=p=>p>=100?'var(--bad)':p>=80?'var(--warn)':'var(--ok)';
 const KIND={five_hour:'5-hour',seven_day:'Week',monthly:'Month',weekly:'Week',daily:'Day',seven_day_opus:'Week · Opus',seven_day_sonnet:'Week · Sonnet'};
-const kname=l=>(KIND[l.native_kind]||l.native_kind)+(l.scope?' · '+l.scope:'');
+// The words Fleet uses everywhere come with each limit; the table is for an older fleet.
+const cap=s=>s.charAt(0).toUpperCase()+s.slice(1);
+const kname=l=>l.name?cap(l.name):(KIND[l.native_kind]||l.native_kind)+(l.scope?' · '+l.scope:'');
 const fresh=l=>!l.reset_passed&&l.percent!=null;
 // Seconds since a reading was taken; older than LIVE it is shown as a floor (≥).
 const LIVE=300;
@@ -452,7 +454,7 @@ function vSessions(){
     const home=(s.home_id||'').split('/').pop();
     const acct=accountName(s.account)||s.account_name||'unknown account';
     const cont=contSelect(s.session_id,s.home_id,s.status==='limited');
-    h+=`<div class="sess"><div class="dot ${s.status==='limited'?'limited':s.status==='waiting'?'waiting':(s.status==='busy'||s.status==='working')?'busy':'idle'}"></div><div style="flex:1;min-width:0"><div class="row"><div class="name" style="font-size:12.5px">${esc(s.name||proj)}</div><span style="flex:1"></span><span class="small mut" style="white-space:nowrap">${s.status==='limited'?'hit '+esc((s.limit_kind||'usage').replace('seven_day','weekly').replace('five_hour','5-hour'))+' limit'+(s.limit_resets_at?' · resets in '+dur((Date.parse(s.limit_resets_at)-Date.now())/1000):''):esc(s.status||'')+(s.status_updated_at?' · '+ago(s.status_updated_at):'')}</span></div><div class="small mut" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${agentText(s.agent)}${esc(proj)} · ${esc(acct)} · ${esc(home)}</div>${cont}</div></div>`;
+    h+=`<div class="sess"><div class="dot ${s.status==='limited'?'limited':s.status==='waiting'?'waiting':(s.status==='busy'||s.status==='working')?'busy':'idle'}"></div><div style="flex:1;min-width:0"><div class="row"><div class="name" style="font-size:12.5px">${esc(s.name||proj)}</div><span style="flex:1"></span><span class="small mut" style="white-space:nowrap">${s.status==='limited'?'hit '+esc(s.limit_name||(s.limit_kind||'usage').replace('seven_day','weekly').replace('five_hour','5-hour'))+' limit'+(s.limit_resets_at?' · resets in '+dur((Date.parse(s.limit_resets_at)-Date.now())/1000):''):esc(s.status||'')+(s.status_updated_at?' · '+ago(s.status_updated_at):'')}</span></div><div class="small mut" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${agentText(s.agent)}${esc(proj)} · ${esc(acct)} · ${esc(home)}</div>${cont}</div></div>`;
   }
   return h+`</div>`;
 }

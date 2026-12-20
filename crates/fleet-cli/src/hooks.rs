@@ -97,14 +97,6 @@ fn dur(secs: i64) -> String {
     }
 }
 
-fn window_name(native: &str) -> &str {
-    match native {
-        "five_hour" => "5-hour",
-        "seven_day" => "weekly",
-        other => other,
-    }
-}
-
 /// The context line for SessionStart, or None when nothing is worth saying.
 fn session_start_text(h: &Here, input: &Value) -> Option<String> {
     let mut said = Vec::new();
@@ -114,7 +106,7 @@ fn session_start_text(h: &Here, input: &Value) -> Option<String> {
         .filter(|(_, p, _)| *p >= 80.0)
         .map(|(w, p, r)| {
             let r = r.map_or(String::new(), |r| format!(", resets in {}", dur(r)));
-            format!("{} {p:.0}%{r}", window_name(w))
+            format!("{} {p:.0}%{r}", fleet_core::model::window_name(w))
         })
         .collect();
     if !hot.is_empty() {

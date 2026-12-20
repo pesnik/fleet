@@ -92,16 +92,6 @@ pub fn dur(secs: i64) -> String {
     }
 }
 
-/// What people call a limit the agent names like this.
-pub fn limit_name(kind: &str) -> String {
-    match kind {
-        "five_hour" => "5-hour".into(),
-        "monthly" => "monthly".into(),
-        k if k.starts_with("seven_day") => "weekly".into(),
-        k => k.replace('_', " "),
-    }
-}
-
 /// What people call this piece of work.
 pub fn title(v: &SessionView) -> String {
     let project = || {
@@ -183,7 +173,10 @@ pub fn decide(
             }
             (SessionStatus::Limited, Some(reset)) => {
                 let left = (reset - now).num_seconds();
-                let kind = s.limit_kind.as_deref().map_or("usage".into(), limit_name);
+                let kind = s
+                    .limit_kind
+                    .as_deref()
+                    .map_or("usage".into(), crate::model::window_name);
                 let mut why = format!("{from} is at its {kind} limit for another {}.", dur(left));
                 let mut choices = vec![Choice {
                     step: Step::Wait,
@@ -263,7 +256,7 @@ pub fn decide(
         if left.is_some_and(|s| s <= SOON) {
             continue; // it resets before it matters
         }
-        let kind = limit_name(&l.window.native_kind);
+        let kind = l.window.name();
         let mut why = format!("{} has {:.0}% of its {kind} limit left", a.name, 100.0 - p);
         if let Some(s) = left {
             why.push_str(&format!(" for {}", dur(s)));
@@ -315,6 +308,7 @@ mod tests {
 
     fn session(status: SessionStatus, account: &str, resets_in: Option<i64>) -> SessionView {
         SessionView {
+            limit_name: None,
             session: Session {
                 agent: "a".into(),
                 home_id: "h".into(),

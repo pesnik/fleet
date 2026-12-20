@@ -95,10 +95,7 @@ pub fn status(data: &StatusData, show_email: bool, now: DateTime<Utc>) -> String
         }
         for l in &a.limits {
             let w = &l.window;
-            let name = match &w.scope {
-                Some(s) => format!("{} ({s})", w.native_kind),
-                None => w.native_kind.clone(),
-            };
+            let name = w.name();
             let resets = if l.reset_passed {
                 "reset".to_string()
             } else {
@@ -553,6 +550,7 @@ mod tests {
             limits: pcts
                 .iter()
                 .map(|p| LimitView {
+                    name: "5-hour".into(),
                     window: LimitWindow {
                         agent: "a".into(),
                         home_id: "h".into(),

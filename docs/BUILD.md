@@ -37,6 +37,8 @@ Use `host.glob` / `host.exists`; never touch the filesystem directly. `home_at(p
 
 **login(Probe):** the Cached observation, then run `claude auth status --json` (timeout 30 s; env as for the probe below) and override: `loggedIn:false` → `auth: None`, account None; `authMethod` `"claude.ai"` → Subscription, values containing `console` → ConsoleProfile, containing `api` → ApiKey, `"none"` → None; `apiProvider` `"firstParty"` → provider `anthropic`, `bedrock`/`vertex`/`foundry` → that name with `auth: ThirdPartyProvider`; `subscriptionType` → plan; `loginExpiresAt` → login_expires_at; `source: AuthStatus`. Its output has no account UUID: keep the state file's, but drop it if `orgId` disagrees with the state file's org. Never log the JSON (it contains the email).
 
+**Which reading counts (sync, every agent):** the agent's CLI (`source: AuthStatus`) answers for the moment it is asked and outranks its state file, which can keep a sign-in the CLI no longer has. Once the CLI has spoken for a home, a state-file reading that repeats the claim it overruled is not recorded; a file that names someone new is recorded at once. (Kept per home as the `fleet` cursor `login_file:<home>`; no schema change.)
+
 **limits:** as 0.1 (cached `cachedUsageUtilization`; probe `claude -p /usage --output-format stream-json --verbose --no-session-persistence`, cwd `host.cache_dir()/probe`, 60 s, fallback to cached). New field names: `home_id`; leave `account` None (the kernel fills it). Probe env: the default home removes `CLAUDE_CONFIG_DIR`; others set it to the home path.
 
 **sessions:** as 0.1 with `home_id`.

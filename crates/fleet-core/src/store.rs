@@ -197,6 +197,9 @@ pub struct LoginInterval {
 pub struct LimitView {
     #[serde(flatten)]
     pub window: LimitWindow,
+    /// What people call it ([`LimitWindow::name`]), so every view says the same.
+    #[serde(default)]
+    pub name: String,
     /// True when `resets_at` is in the past; `window.percent` is then 0.
     pub reset_passed: bool,
     pub age_secs: i64,
@@ -268,6 +271,9 @@ pub struct SessionView {
     /// "stamped" (latest stamped request), "login" (the home's current login) or
     /// "elsewhere" (another backend: no account, and the name says which).
     pub account_source: Option<String>,
+    /// What people call the limit it stopped at (see [`crate::model::window_name`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_name: Option<String>,
 }
 
 /// A conversation seen in the request history, alive or not.
@@ -1515,6 +1521,7 @@ impl Store {
             }
             let age_secs = (now - w.observed_at).num_seconds().max(0);
             v.limits.push(LimitView {
+                name: w.name(),
                 window: w,
                 reset_passed,
                 age_secs,
@@ -1644,6 +1651,7 @@ impl Store {
                     },
                 };
                 out.push(SessionView {
+                    limit_name: s.limit_kind.as_deref().map(crate::model::window_name),
                     account_name: account
                         .as_ref()
                         .map(|a| account_name(a, &labels))

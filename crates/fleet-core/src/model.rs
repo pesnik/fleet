@@ -137,6 +137,35 @@ pub struct LimitWindow {
     pub observed_at: DateTime<Utc>,
 }
 
+impl LimitWindow {
+    /// What people call this window, with its scope: "5-hour", "weekly",
+    /// "weekly (fable)". Machine output keeps `native_kind` and `scope`.
+    pub fn name(&self) -> String {
+        let name = window_name(&self.native_kind);
+        match self.scope.as_deref() {
+            Some(s) if !name.contains('(') => format!("{name} ({s})"),
+            _ => name,
+        }
+    }
+}
+
+/// What people call a window an agent names like this: the words the agents'
+/// own screens use ("5-hour limit", "weekly limit"), the same in every view.
+pub fn window_name(native: &str) -> String {
+    let (base, rest) = match native {
+        "five_hour" => return "5-hour".into(),
+        n if n.starts_with("seven_day") => ("weekly", &n["seven_day".len()..]),
+        n if n.starts_with("weekly") => ("weekly", &n["weekly".len()..]),
+        n if n.starts_with("monthly") => ("monthly", &n["monthly".len()..]),
+        n if n.starts_with("daily") => ("daily", &n["daily".len()..]),
+        n => return n.replace('_', " "),
+    };
+    match rest.trim_start_matches('_') {
+        "" | "all" => base.into(),
+        more => format!("{base} ({})", more.replace('_', " ")),
+    }
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionStatus {
@@ -249,4 +278,24 @@ pub struct SessionDigest {
     pub cut_off: Option<String>,
     /// Agent arguments that keep the conversation's model, effort and mode.
     pub settings: Vec<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::window_name;
+
+    #[test]
+    fn windows_are_called_what_the_agents_call_them() {
+        for (native, name) in [
+            ("five_hour", "5-hour"),
+            ("seven_day", "weekly"),
+            ("weekly_all", "weekly"),
+            ("seven_day_opus", "weekly (opus)"),
+            ("monthly", "monthly"),
+            ("daily", "daily"),
+            ("extra_usage", "extra usage"),
+        ] {
+            assert_eq!(window_name(native), name);
+        }
+    }
 }

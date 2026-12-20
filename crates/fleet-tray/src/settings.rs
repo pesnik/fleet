@@ -237,14 +237,12 @@ pub fn alerts(seen: &mut Alerted, status: &Value) -> Vec<String> {
             if !raise {
                 continue;
             }
-            let mut what = match kind.as_str() {
-                "five_hour" => "5-hour".to_string(),
-                "seven_day" => "weekly".to_string(),
-                k => k.replace('_', " "),
+            // The words Fleet uses everywhere; an older fleet gives none.
+            let what = match l["name"].as_str() {
+                Some(n) if !n.is_empty() => n.to_string(),
+                _ if scope.is_empty() => kind.replace('_', " "),
+                _ => format!("{} ({scope})", kind.replace('_', " ")),
             };
-            if !scope.is_empty() {
-                what = format!("{what} {scope}");
-            }
             let reset = l["resets_at"]
                 .as_str()
                 .and_then(|r| chrono::DateTime::parse_from_rfc3339(r).ok())
@@ -298,11 +296,11 @@ mod tests {
     fn status(p5: f64, pw: f64) -> Value {
         json!({"accounts": [
             {"account": "a", "label": "Work", "homes_now": [{"label": "w"}], "limits": [
-                {"native_kind": "five_hour", "percent": p5},
-                {"native_kind": "seven_day", "percent": pw},
+                {"native_kind": "five_hour", "name": "5-hour", "percent": p5},
+                {"native_kind": "seven_day", "name": "weekly", "percent": pw},
             ]},
             {"account": "b", "name": "b", "homes_now": [], "limits": [
-                {"native_kind": "seven_day", "percent": 100.0},
+                {"native_kind": "seven_day", "name": "weekly", "percent": 100.0},
             ]},
         ]})
     }
@@ -351,7 +349,7 @@ mod tests {
         // One account: weekly at 100%, weekly for one model at 0%. Every
         // status used to look like 0 → 100 and alert each minute.
         let s = json!({"accounts": [{"account": "a", "name": "a", "homes_now": [], "limits": [
-            {"native_kind": "seven_day", "percent": 100.0},
+            {"native_kind": "seven_day", "name": "weekly", "percent": 100.0},
             {"native_kind": "seven_day", "scope": "fable", "percent": 0.0},
         ]}]});
         let mut seen = Alerted::default();

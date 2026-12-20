@@ -12,7 +12,7 @@ use fleet_brain::{try_out, Act, Brains, Key, Provider, Question, Step, Turn, Wis
 use fleet_core::model::SessionStatus;
 use fleet_core::pick::Verdict;
 use fleet_core::store::{GroupBy, Store};
-use fleet_core::stuck::{dur, limit_name, title};
+use fleet_core::stuck::{dur, title};
 use fleet_core::LimitMode;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -486,7 +486,7 @@ fn facts(store: &Store, now: DateTime<Utc>) -> Result<(String, Vec<Offer>)> {
             if l.reset_passed || full {
                 continue;
             }
-            let mut name = format!("{} limit", limit_name(&l.window.native_kind));
+            let mut name = format!("{} limit", l.window.name());
             if let Some(s) = &l.window.scope {
                 name = format!("{name} for {s}");
             }

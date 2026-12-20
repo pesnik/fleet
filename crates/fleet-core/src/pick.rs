@@ -124,8 +124,8 @@ pub fn rank(
             let policy = policies.get(&a.account).map(String::as_str).unwrap_or("ok");
             let mut parts = Vec::new();
             for (name, used, resets) in [
-                ("week", p.week, p.week_resets_at),
-                ("month", p.month, p.month_resets_at),
+                ("weekly", p.week, p.week_resets_at),
+                ("monthly", p.month, p.month_resets_at),
             ] {
                 let Some(u) = used else { continue };
                 let r = resets.map_or(String::new(), |t| {
@@ -205,6 +205,7 @@ mod tests {
 
     fn lim(kind: &str, pct: f64, resets_h: i64, now: DateTime<Utc>) -> LimitView {
         LimitView {
+            name: crate::model::window_name(kind),
             window: LimitWindow {
                 agent: "a".into(),
                 home_id: "h".into(),
@@ -295,7 +296,7 @@ mod tests {
                 ("paid", Verdict::Never),
             ]
         );
-        assert!(r[0].reason.contains("week 54% used"));
+        assert!(r[0].reason.contains("weekly 54% used"));
         assert!(r[4].available_at.is_some());
     }
 
@@ -357,7 +358,7 @@ mod tests {
             ]
         );
         assert!(
-            r[1].reason.starts_with("month 83% used, resets in 16d"),
+            r[1].reason.starts_with("monthly 83% used, resets in 16d"),
             "{}",
             r[1].reason
         );

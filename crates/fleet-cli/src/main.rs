@@ -1153,7 +1153,7 @@ fn continue_as(o: &ContinueOpts) -> Result<u8> {
             .filter_map(|l| {
                 l.window
                     .percent
-                    .map(|p| format!("{} {p:.0}%", l.window.native_kind))
+                    .map(|p| format!("{} {p:.0}%", l.window.name()))
             })
             .collect();
         if !parts.is_empty() {
