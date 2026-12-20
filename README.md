@@ -14,6 +14,7 @@ People run several accounts in many ways: one config folder per account, signing
 
 - Limits, usage and cost belong to an account (and its organization), never to a folder.
 - Each config folder ("home") has a **login history**. When it's signed in to another account, Fleet records the change; it never rewrites the past.
+- A sign-in or sign-out shows up within a minute while the menu bar app runs (unless its refresh is set to never), or at once with `fleet status --refresh`. Each agent's adapter names the file where that agent keeps its sign-in; Fleet only sees that the file appeared, changed or went away, never what's in it, and then asks the agent who is signed in. Where there is no such file (Claude Code on macOS keeps its sign-in in the Keychain), Fleet asks again every few minutes.
 - Each request is credited to the account that served it, from Claude Code's own records in the transcript, then from the home's login history. If neither is known, it's shown as unknown rather than guessed.
 - A conversation copied between homes is counted once.
 
@@ -39,11 +40,11 @@ It shows each change and asks first: follow the config homes it found, teach the
 
 ```sh
 fleet status             # each account's limits, and where it's signed in
-fleet status --probe     # refresh via `claude -p /usage` (no model call), at most every 15 min per account
+fleet status --refresh   # ask each agent for fresh numbers (its own /usage, no model call); --max-age sets how old is too old
 fleet completions        # tab completion for zsh, bash or fish: accounts with their room, folders, sessions by title
 fleet status --check     # exit 0 ok, 10 ≥80 %, 11 ≥100 %, 20 no data, 30 error
 
-fleet homes              # config homes Fleet follows or found; current login; accounts seen
+fleet homes              # config homes Fleet follows or found; current login; accounts seen; why, if Fleet can't tell who is signed in
 fleet homes adopt --all  # follow every home it found (it only follows your default home on its own)
 fleet homes unfollow <home>  # stop reading a home (nothing in it changes); `follow` undoes it
 fleet homes history <home>
@@ -95,7 +96,7 @@ Accounts and folders are different things: signing in again in a folder changes 
 - **A folder goes by its real name** (`.claude-work`) or path. The short form (`work`) also works while no account has that name.
 - Every name Fleet shows works in its commands. Scripts should use the account key in `--json` output, which never changes.
 
-`fleet run` and `fleet continue` say so when the account is at its limit, and which one has room.
+`fleet run` and `fleet continue` say so when the account is at its limit, and which one has room. When an account is signed in nowhere, `fleet run` says where it was last signed in and the one command that fixes it: `fleet homes login <home>` to sign in there again, or `fleet account add <label>` when another account holds that home now.
 
 ### Continuing on another account
 
@@ -120,16 +121,17 @@ Fleet is the capacity layer, not the orchestrator: it says which account has roo
 
 ```
 adapters (one per agent) ──► Host (capability broker: refuses credential files and settings.json,
-          │                        enforces each adapter's declared reads, writes and programs)
+          │                        enforces each adapter's declared reads, writes and programs,
+          │                        and the sign-in files it watches: seen, never opened)
           ▼
 sync ──► append-only event log + login timelines (SQLite) ──► projections ──► CLI · HTTP API · MCP
 ```
 
 - `crates/fleet-core`: domain model, adapter trait, Host, store, sync. Knows nothing about any specific agent.
-- `crates/fleet-claude`: the Claude Code adapter.
+- `crates/fleet-claude`: the Claude Code adapter. On Linux and Windows it watches `.credentials.json` for sign-ins; on macOS the sign-in is in the Keychain, and Claude Code's state file names the account.
 - `crates/fleet-brain`: the optional model Fleet talks with: any server that speaks the OpenAI protocol. Off until you add one, and the only part that uses the network. Keys are kept in the macOS Keychain (elsewhere in a file only you can read), or read from a variable or command you name.
-- `crates/fleet-codex`: the Codex adapter. It reads the session logs in `~/.codex` (or `CODEX_HOME`; more homes with `FLEET_CODEX_DIRS`), never `auth.json` or `config.toml`, and on refresh asks `codex app-server` for the account and its limits. Each request is credited to the account its log names; requests Codex sent to another provider (a router, a local model) are kept apart.
-- `crates/fleet-grok`: the Grok Build adapter. It reads `~/.grok` (or `GROK_HOME`; more homes with `FLEET_GROK_DIRS`), and on refresh asks `grok whoami` and `grok usage --json`, always in a pseudo-terminal: without one, Grok takes them as a prompt.
+- `crates/fleet-codex`: the Codex adapter. It reads the session logs in `~/.codex` (or `CODEX_HOME`; more homes with `FLEET_CODEX_DIRS`), never `auth.json` or `config.toml` (it watches `auth.json`, so a sign-in is noticed at once), and on refresh asks `codex app-server` for the account and its limits. Each request is credited to the account its log names; requests Codex sent to another provider (a router, a local model) are kept apart.
+- `crates/fleet-grok`: the Grok Build adapter. It reads `~/.grok` (or `GROK_HOME`; more homes with `FLEET_GROK_DIRS`), and on refresh asks `grok whoami` and `grok usage --json`, always in a pseudo-terminal: without one, Grok takes them as a prompt. It watches `auth.json` for sign-ins, never opening it.
 - `crates/fleet-opencode`: the OpenCode adapter. It reads `opencode.db` in `~/.local/share/opencode` (or `$XDG_DATA_HOME/opencode`). OpenCode keeps its API keys in that same file, so SQLite is told to refuse every table but the four with sessions and messages, and only counts, ids and names are read from those. It runs nothing.
 - `crates/fleet-cli`: the `fleet` binary.
 - `crates/fleet-tray`: the menu bar app.
