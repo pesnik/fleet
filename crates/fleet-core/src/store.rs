@@ -456,6 +456,38 @@ fn one_home(reference: &str, mut hits: Vec<HomeRecord>) -> Result<HomeRecord> {
     }
 }
 
+/// The part of an account id Fleet shows and takes: ids like `user-AbCd…`
+/// start with what they are, not whose.
+fn shown_id(id: &str) -> &str {
+    id.strip_prefix("user-").unwrap_or(id)
+}
+
+/// The fewest characters of an id a reference may give, as with git's short
+/// hashes: fewer would match by accident.
+const SHORT_ID: usize = 4;
+
+/// Whether `r` picks out `account` by its id: the start of the id Fleet shows
+/// (`xF3z`), the same after its vendor (`openai:xF3z`), the start of the whole
+/// key, or the vendor alone (`openai`), which picks out each of its accounts.
+fn id_fits(account: &str, r: &str) -> bool {
+    let mut parts = account.splitn(3, ':');
+    let vendor = parts.next().unwrap_or("");
+    let id = parts.next().unwrap_or("");
+    let starts = |id: &str, short: &str| {
+        short.chars().count() >= SHORT_ID
+            && id
+                .get(..short.len())
+                .is_some_and(|head| head.eq_ignore_ascii_case(short))
+    };
+    match r.split_once(':') {
+        Some((v, short)) => {
+            v.eq_ignore_ascii_case(vendor) && (starts(shown_id(id), short) || starts(id, short))
+                || (r.len() > vendor.len() + SHORT_ID && account.starts_with(r))
+        }
+        None => r.eq_ignore_ascii_case(vendor) || starts(shown_id(id), r) || starts(id, r),
+    }
+}
+
 /// The name in `labels` (see [`Store::names`]), else
 /// `vendor:<first 8 of id>` (plus `/<first 4 of org>`).
 pub fn account_name(account: &str, labels: &BTreeMap<String, String>) -> String {
@@ -947,10 +979,10 @@ impl Store {
         for k in self.known_accounts()? {
             let mut parts = k.splitn(3, ':');
             let vendor = parts.next().unwrap_or("");
-            // Ids like `user-AbCd…` start with what they are, not whose.
-            let id = parts.next().unwrap_or("");
-            let id = id.strip_prefix("user-").unwrap_or(id);
-            let id: String = id.chars().take(4).collect();
+            let id: String = shown_id(parts.next().unwrap_or(""))
+                .chars()
+                .take(SHORT_ID)
+                .collect();
             let group = match orgs.get(&k).map(|o| o.trim()) {
                 // A personal organization is named after its owner's email.
                 Some(o) if o.contains('@') => "Personal",
@@ -1101,9 +1133,10 @@ impl Store {
         Ok(out)
     }
 
-    /// An account from the name Fleet shows for it, an account-key prefix, or a
-    /// home (that home's current account). A name wins; otherwise key prefixes
-    /// and homes are pooled and ambiguity is an error listing the candidates.
+    /// An account from the name Fleet shows for it, its id (see [`id_fits`]),
+    /// or a home (that home's current account). A name wins; otherwise ids and
+    /// homes are pooled, and more than one is an error naming each, never a
+    /// guess.
     pub fn resolve_account(&self, reference: &str) -> Result<AccountKey> {
         let r = reference.trim();
         if r.is_empty() {
@@ -1116,11 +1149,7 @@ impl Store {
         let mut hits: BTreeSet<AccountKey> = self
             .known_accounts()?
             .into_iter()
-            .filter(|k| {
-                k.starts_with(r)
-                    || k.split_once(':')
-                        .is_some_and(|(_, rest)| rest.starts_with(r))
-            })
+            .filter(|k| id_fits(k, r))
             .collect();
         for h in self.homes_named(r)? {
             if let Some(a) = self.current_login(&h.id)?.and_then(|l| l.account) {
@@ -1135,14 +1164,42 @@ impl Store {
                 let hint = did_you_mean(r, known);
                 bail!("no account matches '{reference}'{hint} (see: fleet accounts)")
             }
-            _ => bail!(
-                "'{reference}' is ambiguous: {}",
-                hits.iter()
-                    .map(|k| format!("{} ({k})", account_name(k, &labels)))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
+            _ => {
+                let at = self.signed_in_at()?;
+                let each: Vec<String> = hits
+                    .iter()
+                    .map(|k| {
+                        let name = account_name(k, &labels);
+                        match at.get(k) {
+                            Some(homes) => format!("  {name}  (signed in: {})", homes.join(", ")),
+                            None => format!("  {name}  (signed in nowhere)"),
+                        }
+                    })
+                    .collect();
+                bail!(
+                    "'{reference}' fits more than one account:\n{}\n\
+                     Give one of these names, or name an account yourself: \
+                     fleet accounts label <account> <name>",
+                    each.join("\n")
+                )
+            }
         }
+    }
+
+    /// The followed homes each account is signed in to now, by folder name.
+    fn signed_in_at(&self) -> Result<BTreeMap<AccountKey, Vec<String>>> {
+        let followed: BTreeMap<String, String> = self
+            .home_records(Some(HomeStatus::Followed))?
+            .into_iter()
+            .map(|h| (h.id, h.label))
+            .collect();
+        let mut at: BTreeMap<AccountKey, Vec<String>> = BTreeMap::new();
+        for i in self.current_logins()?.into_values() {
+            if let (Some(a), Some(home)) = (i.account, followed.get(&i.home_id)) {
+                at.entry(a).or_default().push(home.clone());
+            }
+        }
+        Ok(at)
     }
 
     // ------------------------------------------------------------ requests
@@ -2236,13 +2293,47 @@ mod tests {
         assert_eq!(s.resolve_account("play").unwrap(), "anthropic:1111bbbb:o2");
         let e = s.resolve_account("1111").unwrap_err().to_string();
         assert!(
-            e.contains("ambiguous") && e.contains("Acme") && e.contains("Side"),
+            e.contains("more than one") && e.contains("Acme") && e.contains("Side"),
             "{e}"
         );
+        assert!(!e.contains("anthropic:1111"), "names, not keys: {e}");
+        // Fewer than four characters of an id match nothing by accident.
+        assert!(s.resolve_account("111").is_err());
+        // A vendor alone means each of its accounts.
+        assert!(s
+            .resolve_account("anthropic")
+            .unwrap_err()
+            .to_string()
+            .contains("more than one"));
         assert!(s.resolve_account("zzz").is_err());
         assert_eq!(s.resolve_home("work").unwrap().id, "h1");
         assert_eq!(s.resolve_home("/h/play").unwrap().id, "h2");
         assert!(s.resolve_home("nope").is_err());
+    }
+
+    /// One home signs in to one account, then to another: both stay known, the
+    /// code Fleet shows for each can be typed, and the vendor alone is a choice
+    /// to make, told with where each is signed in.
+    #[test]
+    fn the_code_fleet_shows_is_a_reference() {
+        let s = Store::open_in_memory().unwrap();
+        let now = t(NOW);
+        s.upsert_home(&home("h1", ".codex", true), now).unwrap();
+        s.set_home_status("h1", HomeStatus::Followed).unwrap();
+        let (old, new) = ("openai:user-FJOiy1Gg:o1", "openai:user-xF3zFysJ:o2");
+        s.observe_login(&obs("h1", Some(old), "2026-03-01T00:00:00Z"), now)
+            .unwrap();
+        s.observe_login(&obs("h1", Some(new), "2026-03-02T00:00:00Z"), now)
+            .unwrap();
+        assert_eq!(s.resolve_account("xF3z").unwrap(), new);
+        assert_eq!(s.resolve_account("fjoi").unwrap(), old);
+        assert_eq!(s.resolve_account("openai:xF3z").unwrap(), new);
+        assert_eq!(s.resolve_account("openai:user-FJOi").unwrap(), old);
+        let e = s.resolve_account("openai").unwrap_err().to_string();
+        assert!(e.contains("more than one"), "{e}");
+        assert!(e.contains("xF3z  (signed in: .codex)"), "{e}");
+        assert!(e.contains("FJOi  (signed in nowhere)"), "{e}");
+        assert!(!e.contains("user-"), "no raw ids: {e}");
     }
 
     #[test]

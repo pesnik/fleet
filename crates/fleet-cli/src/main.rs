@@ -296,7 +296,7 @@ enum Cmd {
 
 #[derive(Subcommand)]
 enum AccountsCmd {
-    /// Name an account (by label, key prefix, or the label of a home it is in).
+    /// Name an account (by its name, the code in that name, or a home it is in).
     Label {
         #[arg(add = ArgValueCompleter::new(completions::accounts))]
         account: String,
