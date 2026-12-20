@@ -612,10 +612,15 @@ fn main() {
         *flow = ControlFlow::Wait;
         match event {
             Event::NewEvents(StartCause::Init) => {
-                tray = TrayIconBuilder::new()
+                let builder = TrayIconBuilder::new()
                     .with_menu(Box::new(menu.clone()))
-                    .with_menu_on_left_click(false)
-                    .with_icon_templated(icon())
+                    .with_menu_on_left_click(false);
+                // macOS recolours a template icon to suit the menu bar.
+                #[cfg(target_os = "macos")]
+                let builder = builder.with_icon_templated(icon());
+                #[cfg(not(target_os = "macos"))]
+                let builder = builder.with_icon(icon());
+                tray = builder
                     .with_title("Fleet")
                     .with_tooltip("Fleet")
                     .build()
