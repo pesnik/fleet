@@ -305,7 +305,7 @@ impl Host {
                 &mut slave,
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
-                &mut size,
+                std::ptr::addr_of_mut!(size),
             )
         };
         if rc != 0 {
@@ -546,6 +546,7 @@ impl Host {
 
 /// Terminal output as plain text: no CSI/OSC escapes, no carriage returns,
 /// no other control bytes but newline and tab.
+#[cfg(unix)]
 fn plain_text(b: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
@@ -712,6 +713,7 @@ mod tests {
             .is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn escapes_are_removed() {
         assert_eq!(
