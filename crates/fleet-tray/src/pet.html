@@ -58,9 +58,9 @@ const petEl=$('#pet'),hit=$('#hit'),bubble=$('#bubble'),more=$('#more'),over1=$(
 /* Where things are. The app moves the window so that a square of side f, with the
    animal's feet near its bottom, is at p on the screen; inside the window that
    square stays at (ox, oy). The animal itself lives in `pet/alive.js`. */
-let f=0,ox=0,oy=0,CW=0,CH=0,at=null,left=false,below=false,scr={x:0,y:0,w:0,h:0},win={x:0,y:0},o=null,cap=false,showCrew=true,ready=false;
+let think=false,f=0,ox=0,oy=0,CW=0,CH=0,at=null,left=false,below=false,scr={x:0,y:0,w:0,h:0},win={x:0,y:0},o=null,cap=false,showCrew=true,ready=false;
 const p={x:0,y:0},MID=.47,FEET=.93,TALL=1.6,RISE=.45; // of f: middle, feet, the picture's height, and its middle above the feet. The picture ends .35 below the feet, inside the window
-const it=Alive({canvas:petEl,kind:KIND,keep,fault:m=>send('fault',{m:String(m).slice(0,600)}),cap:()=>cap,talking:()=>open||listening,emote,moved,origin:()=>at?[win.x+at.x,win.y+at.y]:[p.x+f*MID,p.y+f*(FEET-RISE)]});
+const it=Alive({canvas:petEl,kind:KIND,keep,fault:m=>send('fault',{m:String(m).slice(0,600)}),think:v=>send('think',v),cap:()=>cap,talking:()=>open||listening,emote,moved,origin:()=>at?[win.x+at.x,win.y+at.y]:[p.x+f*MID,p.y+f*(FEET-RISE)]});
 
 let sent='',sentAt=0,far=0;
 /* It moved. Its window stays where it is; the picture goes to it in the same
@@ -183,12 +183,13 @@ window.pet={
     at=null;if(f!==v.f){f=v.f;CW=Math.round(f*5.4);CH=Math.round(f*TALL);it.size(f/2.4,CW,CH);petEl.style.width=CW+'px';petEl.style.height=CH+'px';over1.style.fontSize=f*.15+'px'}
     if(!ready){ready=true;p.x=v.x;p.y=v.y;left=v.x+f*MID<scr.x+scr.w/2;it.put(v.x+f*MID,v.y+f*FEET,left);muster();lookAround()}
     sent='';card();it.wake()},
-  prefs(v){showCrew=v.crew;cap=v.cap;it.roam(v.roam);muster()},
+  prefs(v){showCrew=v.crew;cap=v.cap;think=!!v.think;it.roam(v.roam);it.thinks(think&&mind);muster()},
+  plan(v){it.plan(v.ok?v.data:null)},
   bounds(v){Object.assign(scr,v);it.screen(scr)},
   around(v){it.saving(v.saving);it.windows(v.windows)},
   key(){it.key()},
   cursor(x,y){it.cursor(x,y)},
-  mind(v){if(mind!==v){mind=v;card()}},
+  mind(v){if(mind!==v){mind=v;card()}it.thinks(think&&mind)},
   type(){input.focus()},
   answer(r){if(!chat)return;const d=r.data||{};spoke=now();
     if(r.ok){chat.say=d.say;chat.step=d.step;turns.push({you:chat.you,pet:d.say});perform(d.act)}

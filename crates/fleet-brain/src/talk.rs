@@ -182,7 +182,7 @@ impl Question<'_> {
 }
 
 /// One line, not too long, without characters that don't show.
-fn plain(s: &str) -> String {
+pub(crate) fn plain(s: &str) -> String {
     let words: Vec<&str> = s
         .split(|c: char| c.is_whitespace() || c.is_control())
         .filter(|w| !w.is_empty())

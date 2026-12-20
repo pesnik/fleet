@@ -27,6 +27,8 @@ const REFRESH: Duration = Duration::from_secs(60);
 const PET: u64 = u64::MAX;
 /// What the pet's brain said.
 const BRAIN: u64 = u64::MAX - 1;
+/// What the pet decided to do by itself.
+const THINK: u64 = u64::MAX - 2;
 const WIDTH: f64 = 400.0;
 const HEIGHT: f64 = 600.0;
 const HTML: &str = include_str!("ui.html");
@@ -731,6 +733,19 @@ fn main() {
                             tell_fleet(&argv, Some(said.to_string()))
                         });
                     }
+                    "think" => {
+                        // Only if the person lets it, and a few times an hour at most.
+                        if prefs_now.pet_think && p.may_think() {
+                            let said = json!({
+                                "soul": m["soul"], "around": m["around"], "places": m["places"],
+                            });
+                            spawn(&proxy, THINK, move || {
+                                tell_fleet(&["think".to_string()], Some(said.to_string()))
+                            });
+                        } else {
+                            p.plan(&json!({"ok": false, "error": "not now"}));
+                        }
+                    }
                     "offer" => {
                         let (o, f) = (overview.clone(), offer.clone());
                         spawn(&proxy, PET, move || take_offer(&o, &f));
@@ -939,6 +954,14 @@ fn main() {
                 if let (Some(p), false) = (&the_pet, reply["ok"] == true) {
                     let e = reply["error"].as_str().unwrap_or("Something went wrong.");
                     p.say("That didn't work", e);
+                }
+            }
+            Event::UserEvent(UserEvent::Reply(THINK, reply)) => {
+                if reply["ok"] != true {
+                    eprintln!("pet: no plan: {}", reply["error"].as_str().unwrap_or("?"));
+                }
+                if let Some(p) = &the_pet {
+                    p.plan(&reply);
                 }
             }
             Event::UserEvent(UserEvent::Reply(BRAIN, reply)) => {

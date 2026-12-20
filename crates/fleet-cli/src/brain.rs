@@ -8,7 +8,7 @@ use chrono::{DateTime, Local, Utc};
 use clap::Subcommand;
 use clap_complete::engine::ArgValueCompleter;
 use fleet_brain::provider::save_key;
-use fleet_brain::{try_out, Act, Brains, Key, Provider, Question, Step, Turn};
+use fleet_brain::{try_out, Act, Brains, Key, Provider, Question, Step, Turn, Wish};
 use fleet_core::model::SessionStatus;
 use fleet_core::pick::Verdict;
 use fleet_core::store::{GroupBy, Store};
@@ -217,7 +217,8 @@ pub fn what_it_sees(p: &Provider) -> String {
     format!(
         "Your question goes to {} with the last few before it, account names and limits, and \
          titles and folder names of open sessions. The pet adds its name and what it remembers of \
-         you, where it sits, what it just did, and the names of your open apps. Whoever runs it can read that. Never emails, \
+         you, where it sits, what it just did, and the names of your open apps; when it thinks for itself, \
+         it sends that alone a few times an hour. Whoever runs it can read that. Never emails, \
          keys, code, or your conversations with agents.",
         p.host()
     )
@@ -317,6 +318,54 @@ pub fn ask(question: &str, show: bool, as_json: bool, stdin: bool) -> Result<u8>
                 None => println!("\n→ {}", o.step.label),
             }
         }
+    }
+    Ok(0)
+}
+
+/// What the pet sends when it may think for itself.
+#[derive(Deserialize)]
+struct Mind {
+    /// Who it is.
+    #[serde(default)]
+    soul: String,
+    /// What it senses.
+    #[serde(default)]
+    around: String,
+    /// Where it can go, by name.
+    #[serde(default)]
+    places: Vec<String>,
+}
+
+/// Its own will: one thought and a few moves, never anything that is run.
+pub fn think(show: bool) -> Result<u8> {
+    let dir = data_dir();
+    let brains = Brains::load(&dir)?;
+    let mind: Mind = serde_json::from_reader(std::io::stdin())?;
+    let facts = without_emails(&format!("{}\n\n{}", mind.soul, mind.around));
+    let places: Vec<String> = mind
+        .places
+        .iter()
+        .map(|p| without_emails(p))
+        .filter(|p| !p.is_empty())
+        .take(24)
+        .collect();
+    let w = Wish {
+        facts: &facts,
+        places: &places,
+    };
+    if show {
+        for m in w.messages() {
+            let part = |k: &str| m[k].as_str().unwrap_or("").to_string();
+            println!("[{}]\n{}\n", part("role"), part("content"));
+        }
+        return Ok(0);
+    }
+    let p = current(&brains)?;
+    match w.ask(p, &dir)? {
+        Some(plan) => crate::print_json(
+            &json!({"thought": plan.thought, "moves": plan.moves, "brain": p.name}),
+        ),
+        None => bail!("{} had no plan that its body can do", p.model),
     }
     Ok(0)
 }

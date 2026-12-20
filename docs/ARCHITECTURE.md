@@ -370,6 +370,35 @@ is told to be that cat and never to make up a memory. It is kept in
 `pet-soul.json` in Fleet's data folder, on this computer only; deleting the file
 starts a new cat.
 
+### Its will
+
+Without a brain it lives by habits: about thirty deeds, chosen by its needs and
+temperament with some chance. With a brain, and "Thinks for itself" on in
+Settings (off by default), it also decides for itself (`fleet-brain/src/will.rs`).
+It works the way an animal does, in three layers:
+
+- **Reflexes** stay in the page and run every frame: balance, footing, flinching
+  when poked, eyes on the pointer. A model takes seconds; a body can't wait.
+- **Skills** are words the body knows: go somewhere (walk, trot, creep, run),
+  jump onto a place, look at something, take a posture, pat or pounce, show a
+  mood, wait, or do one of its deeds (wash, nap, play, type…). The body carries
+  each out with its own physics, and finds its way up to a high window one jump
+  at a time, from the end nearest it.
+- **Will**: now and then (every few minutes while the person is there, sooner
+  after something happens: they come back, stroke it, a new window opens) the
+  page sends its soul, its senses, and the places it can reach, by name: the
+  bottom of the screen and the tops of windows, named by app. The model answers
+  with one thought and up to 8 moves. A move that isn't one of the words, or goes
+  to a place that wasn't listed, is dropped. Nothing it writes is ever run.
+
+Its thoughts are kept in its soul (the last 6), so it can tell later why it did
+something. Anything that happens to its body, a hand, a fall, the person
+leaving, breaks a plan off as it would a deed; the pointer passing by does not.
+The app holds it to 24 thoughts an hour and 45 s between two, whatever the page
+asks, so a brain that costs money never costs much; nothing is asked while the
+person is away. It sends what a conversation sends, without the question:
+its soul, where it is, the names of open apps, never window titles.
+
 ### What it looks like
 
 Its own character, not another company's mascot: a kitten-proportioned cat, in

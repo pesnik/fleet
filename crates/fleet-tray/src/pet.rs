@@ -9,7 +9,7 @@ use std::io::BufRead;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use tao::event_loop::{EventLoopProxy, EventLoopWindowTarget};
@@ -182,7 +182,25 @@ pub struct Pet {
     windows: Vec<shell::Place>,
     /// The person's last key press it heard of, in seconds before now.
     key: f64,
+    /// When it last asked its brain what to do: a few times an hour at most.
+    thoughts: Vec<Instant>,
     _follower: Option<Follower>,
+}
+
+/// At most this many thoughts an hour, and this long between two.
+pub const THOUGHTS_AN_HOUR: usize = 24;
+pub const BETWEEN_THOUGHTS: Duration = Duration::from_secs(45);
+
+fn may_think(past: &mut Vec<Instant>, now: Instant) -> bool {
+    past.retain(|t| now.duration_since(*t) < Duration::from_secs(3600));
+    let soon = past
+        .last()
+        .is_some_and(|t| now.duration_since(*t) < BETWEEN_THOUGHTS);
+    if soon || past.len() >= THOUGHTS_AN_HOUR {
+        return false;
+    }
+    past.push(now);
+    true
 }
 
 /// The character's height on a screen with this much usable height: 10% of it,
@@ -258,6 +276,7 @@ impl Pet {
             size: prefs.pet_size.clone(),
             hot: vec![],
             grabbed: false,
+            thoughts: vec![],
             cursor: (f64::NAN, 0.0),
             windows: vec![],
             key: f64::INFINITY,
@@ -299,7 +318,7 @@ impl Pet {
     pub fn prefer(&self, s: &Settings) {
         self.js(&format!(
             "pet.prefs({})",
-            json!({"crew": s.pet_crew, "roam": s.pet_roam, "cap": s.pet_cap})
+            json!({"crew": s.pet_crew, "roam": s.pet_roam, "cap": s.pet_cap, "think": s.pet_think})
         ));
     }
 
@@ -343,6 +362,18 @@ impl Pet {
         let text = std::fs::read_to_string(crate::settings::data_dir().join("brain.json"));
         let v: Value = serde_json::from_str(&text.unwrap_or_default()).unwrap_or(Value::Null);
         self.js(&format!("pet.mind({})", v["use"].is_string()));
+    }
+
+    /// Whether it may ask its brain what to do now. The page asks only when it
+    /// should; this holds it to a few times an hour whatever the page does, so a
+    /// brain that costs money never costs much.
+    pub fn may_think(&mut self) -> bool {
+        may_think(&mut self.thoughts, Instant::now())
+    }
+
+    /// What it decided to do, or why it could not.
+    pub fn plan(&self, reply: &Value) {
+        self.js(&format!("pet.plan({reply})"));
     }
 
     pub fn answer(&self, reply: &Value) {
@@ -510,6 +541,24 @@ fn app_of(program: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn it_thinks_a_few_times_an_hour_at_most() {
+        let (mut past, t) = (vec![], Instant::now());
+        assert!(may_think(&mut past, t));
+        assert!(!may_think(&mut past, t + Duration::from_secs(10)));
+        let mut n = 1;
+        for k in 1..200 {
+            n += may_think(&mut past, t + Duration::from_secs(k * 46)) as usize;
+        }
+        // 200 tries over two and a half hours: never more than the hour allows.
+        assert!(n <= THOUGHTS_AN_HOUR * 3, "{n}");
+        let in_an_hour = past
+            .iter()
+            .filter(|p| p.duration_since(t) < Duration::from_secs(3600))
+            .count();
+        assert!(in_an_hour <= THOUGHTS_AN_HOUR);
+    }
 
     #[test]
     fn the_animal_fits_in_its_window() {

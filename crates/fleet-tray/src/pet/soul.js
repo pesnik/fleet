@@ -73,6 +73,12 @@ const Soul = (() => {
   }
 
   // It is being kept: its feelings now, and when.
+  /* What it thought by itself, when it may think: the last few, in its words. */
+  function thought(s, text, t = Date.now()) {
+    if (!s || !text) return;
+    s.thoughts = (s.thoughts || []).concat({ t, s: String(text).slice(0, 160) }).slice(-6);
+  }
+
   function save(s, feel, t = Date.now()) {
     s.seen = t;
     s.feel = Object.fromEntries(Object.entries(feel).map(([k, v]) => [k, r4(v)]));
@@ -102,9 +108,10 @@ const Soul = (() => {
       `- you have lived on their screen ${days < 1 ? 'since today' : days === 1 ? 'for a day' : `for ${days} days`}; ${closeness(s.bond)}`,
       `- you remember: ${s.moments.slice(-6).map(m => `${m.s} (${date(m.t, t)})`).join('; ')}`,
       s.said.length > 1 && `- what they said to you before: ${s.said.slice(0, -1).map(q => `"${q.s}"`).join(', ')}`,
+      s.thoughts?.length && `- what you thought lately: ${s.thoughts.slice(-3).map(q => `"${q.s}" (${date(q.t, t)})`).join('; ')}`,
     ].filter(Boolean).join('\n');
   }
 
-  return { born, felt, since, save, words, temperament, TRAITS };
+  return { born, felt, since, save, words, thought, temperament, TRAITS };
 })();
 if (typeof module !== 'undefined') module.exports = Soul;

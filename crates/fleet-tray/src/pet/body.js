@@ -272,7 +272,9 @@ function tick(dt){
     const go=b.speed>.2||hyp(fit.ex,fit.ez)>.22||Math.abs(fit.yaw)>.35?.06:0;b.at.x+=fit.ex*go;b.at.z+=fit.ez*go;b.yaw+=fit.yaw*go;
     foot.forEach((f,i)=>{if(f.t<1||f.r>.1)return;const j=(LEG[i]+3)*3;f.x+=(x[j]-f.x)*go*.7;f.z+=(x[j+2]-f.z)*go*.7});
     turnPlan(fit.yaw*go);
-    const gy3=ground(b.at.x,b.at.y+.6);b.at.y+=clamp((gy3<b.at.y-1?b.at.y:gy3)-b.at.y,-6*dt,6*dt);
+    // The floor under its body, even one above where it thought it stood: after a
+    // missed landing the body can rest on a window its steady path never reached.
+    const gy3=ground(b.at.x,Math.max(b.at.y+.6,comY+.1));b.at.y+=clamp((gy3<b.at.y-1?b.at.y:gy3)-b.at.y,-6*dt,6*dt);
     if(!down){air+=dt;if(air>(b.speed>3?.34:.16)){b.mode='air'}}else air=0;
     if(gy3<b.at.y-.4&&paws<3&&!down)b.mode='air';
   }else{

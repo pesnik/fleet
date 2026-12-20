@@ -250,6 +250,14 @@ enum Cmd {
         #[arg(long, hide = true, conflicts_with = "question")]
         stdin: bool,
     },
+    /// For the pet: what it wants to do next, from what it senses and who it is,
+    /// as JSON on standard input. Needs a brain.
+    #[command(hide = true)]
+    Think {
+        /// Print everything that would be sent, without sending it.
+        #[arg(long)]
+        show: bool,
+    },
     /// The model Fleet talks with: your own server, a service, or a program on
     /// this computer. Off until you add one.
     Brain {
@@ -1591,6 +1599,7 @@ fn run(cmd: Cmd) -> Result<u8> {
             json,
             stdin,
         } => brain::ask(&question.join(" "), show, json, stdin),
+        Cmd::Think { show } => brain::think(show),
         Cmd::Brain { cmd: None, json } => brain::list(json),
         Cmd::Brain { cmd: Some(c), .. } => brain::run(c),
         Cmd::Pick { agent, json } => {

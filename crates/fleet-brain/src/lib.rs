@@ -9,10 +9,12 @@ pub mod catalog;
 pub mod provider;
 mod signin;
 pub mod talk;
+pub mod will;
 mod wire;
 
 pub use catalog::{choose, models, Model, Trial};
 pub use provider::{Brains, Key, Preset, Provider, PRESETS};
 pub use signin::sign_in;
 pub use talk::{Act, Question, Reply, Step, Turn};
+pub use will::{Move, Plan, Wish};
 pub use wire::try_out;

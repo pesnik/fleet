@@ -12,6 +12,7 @@ use ureq::Agent;
 use crate::catalog::Trial;
 use crate::provider::{Form, Key, NeedsKey, Provider, Quiet};
 use crate::talk::{Question, Reply, Step};
+use crate::will::{Plan, Wish};
 
 /// Someone is waiting for an answer.
 const PATIENCE: Duration = Duration::from_secs(45);
@@ -133,8 +134,14 @@ pub(crate) fn key_for(url: &str, code: &Value) -> Result<String> {
     }
 }
 
-fn body(p: &Provider, q: &Question, quiet: Quiet, form: Form, again: &[Value]) -> Value {
-    let mut messages = q.messages();
+fn body(
+    p: &Provider,
+    ask: (Vec<Value>, Value),
+    quiet: Quiet,
+    form: Form,
+    again: &[Value],
+) -> Value {
+    let (mut messages, schema) = ask;
     messages.extend_from_slice(again);
     let mut b = json!({
         "model": p.model, "messages": messages, "stream": false,
@@ -149,7 +156,7 @@ fn body(p: &Provider, q: &Question, quiet: Quiet, form: Form, again: &[Value]) -
     }
     match form {
         Form::Schema => {
-            let schema = json!({"name": "reply", "strict": true, "schema": q.schema()});
+            let schema = json!({"name": "reply", "strict": true, "schema": schema});
             b["response_format"] = json!({"type": "json_schema", "json_schema": schema});
         }
         Form::Json => b["response_format"] = json!({"type": "json_object"}),
@@ -172,30 +179,64 @@ fn post(p: &Provider, key: Option<&str>, b: &Value) -> Result<String, Trouble> {
     Ok(text.unwrap_or("").to_string())
 }
 
+/// Ask, and give one second chance: a reply that can't be read, or that `wrong`
+/// finds fault with, goes back once with what is wrong; after that it is not used.
+/// `None`: the model answered, but nothing that can be used.
+fn exchange<T>(
+    p: &Provider,
+    dir: &Path,
+    ask: (Vec<Value>, Value),
+    read: impl Fn(&str) -> Option<T>,
+    wrong: impl Fn(&T) -> Option<String>,
+) -> Result<Option<T>> {
+    let key = p.secret(dir)?;
+    let mut again = vec![];
+    for _ in 0..2 {
+        let b = body(p, ask.clone(), p.quiet, p.form, &again);
+        let text = post(p, key.as_deref(), &b)?;
+        let complaint = match read(&text) {
+            None => "That wasn't the JSON asked for. Reply with it and nothing else.".into(),
+            Some(r) => match wrong(&r) {
+                None => return Ok(Some(r)),
+                Some(m) => m,
+            },
+        };
+        let of = |role: &str, text: &str| json!({"role": role, "content": text});
+        again = vec![of("assistant", &text), of("user", &complaint)];
+    }
+    Ok(None)
+}
+
 impl Question<'_> {
-    /// Ask. A reply with a number nobody told it goes back once; after that it is
-    /// not used. `None`: the model answered, but nothing that can be said.
+    /// Ask. A reply with a number nobody told it goes back once.
     pub fn ask(&self, p: &Provider, dir: &Path) -> Result<Option<Reply>> {
-        let key = p.secret(dir)?;
-        let mut again = vec![];
-        for _ in 0..2 {
-            let b = body(p, self, p.quiet, p.form, &again);
-            let text = post(p, key.as_deref(), &b)?;
-            let complaint = match self.read(&text) {
-                None => "That wasn't the JSON asked for. Reply with it and nothing else.".into(),
-                Some(r) => match self.made_up(&r) {
-                    n if n.is_empty() => return Ok(Some(r)),
-                    n => format!(
-                        "{} isn't in the facts. Say it again, using only numbers that are there, \
-                         or none.",
-                        n.join(", ")
-                    ),
-                },
-            };
-            let of = |role: &str, text: &str| json!({"role": role, "content": text});
-            again = vec![of("assistant", &text), of("user", &complaint)];
-        }
-        Ok(None)
+        let wrong = |r: &Reply| match self.made_up(r) {
+            n if n.is_empty() => None,
+            n => Some(format!(
+                "{} isn't in the facts. Say it again, using only numbers that are there, or none.",
+                n.join(", ")
+            )),
+        };
+        exchange(
+            p,
+            dir,
+            (self.messages(), self.schema()),
+            |t| self.read(t),
+            wrong,
+        )
+    }
+}
+
+impl Wish<'_> {
+    /// What it wants to do next, in moves its body knows.
+    pub fn ask(&self, p: &Provider, dir: &Path) -> Result<Option<Plan>> {
+        exchange(
+            p,
+            dir,
+            (self.messages(), self.schema()),
+            |t| self.read(t),
+            |_| None,
+        )
     }
 }
 
@@ -224,7 +265,11 @@ pub fn try_out(p: &Provider, dir: &Path) -> Result<Trial> {
     for quiet in order {
         for form in [Form::Schema, Form::Json, Form::Free] {
             let start = Instant::now();
-            match post(p, key.as_deref(), &body(p, &q, quiet, form, &[])) {
+            match post(
+                p,
+                key.as_deref(),
+                &body(p, (q.messages(), q.schema()), quiet, form, &[]),
+            ) {
                 // It spent all its room on thinking: the switch did nothing.
                 Ok(text) if text.trim().is_empty() => break,
                 Ok(text) => {

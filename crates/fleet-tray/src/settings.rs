@@ -36,6 +36,8 @@ pub struct Settings {
     pub pet_roam: bool,
     /// It wears a captain's cap.
     pub pet_cap: bool,
+    /// With a brain, it decides what to do next itself, now and then.
+    pub pet_think: bool,
     pub pet_size: String,
     pub pet_at: Option<(f64, f64)>,
 }
@@ -52,6 +54,7 @@ impl Default for Settings {
             pet_crew: true,
             pet_roam: true,
             pet_cap: false,
+            pet_think: false,
             pet_size: "auto".into(),
             pet_at: None,
         }
@@ -107,6 +110,7 @@ impl Settings {
             "pet_crew": self.pet_crew,
             "pet_roam": self.pet_roam,
             "pet_cap": self.pet_cap,
+            "pet_think": self.pet_think,
             "pet_size": self.pet_size,
             "pet_at": self.pet_at,
         })
@@ -133,6 +137,7 @@ impl Settings {
             "pet_crew" => self.pet_crew = v.as_bool().ok_or_else(bad)?,
             "pet_roam" => self.pet_roam = v.as_bool().ok_or_else(bad)?,
             "pet_cap" => self.pet_cap = v.as_bool().ok_or_else(bad)?,
+            "pet_think" => self.pet_think = v.as_bool().ok_or_else(bad)?,
             "pet_kind" => {
                 let s = v
                     .as_str()
