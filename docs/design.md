@@ -42,7 +42,7 @@ use the panel's tokens. Its size follows the screen, its text doesn't
 
 | | |
 |---|---|
-| Name | **Fleet** (working name: a rename changes the word, not the mark) |
+| Name | **Fleet** |
 | Mark | An **F whose middle arm is a meter**, half full: [`brand/mark.svg`](brand/mark.svg). The letter is the name; the meter is what Fleet does: how much room each account has. It is drawn with the same capsules as the meters in the app. |
 | App icon | The mark in white on Fleet violet, on the macOS icon grid: [`brand/icon.svg`](brand/icon.svg). It heads the panel and the About section of Settings. |
 | Fleet violet | `#8E7DFF` → `#4F3FE0` (icon); accent `#6B5BFF` light, `#9285FF` dark |

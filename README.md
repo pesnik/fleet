@@ -1,6 +1,6 @@
-<img src="docs/brand/icon.svg" width="88" align="right" alt="">
+<p align="center"><img src="docs/brand/icon.svg" width="96" alt=""></p>
 
-# Fleet (working name)
+<h1 align="center">Fleet</h1>
 
 A local-first, open-source hub for coding-agent usage. It shows each of your **accounts'** usage limits, the sessions running on your machine and the tokens they use, and exposes them through a CLI, a localhost API and an MCP server, so status bars, dashboards and agents can ask "which account has room left?".
 

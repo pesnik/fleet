@@ -1,6 +1,6 @@
-# Fleet (working name): research for an open-source, local-first platform for Claude Code users, built to support any coding agent
+# Fleet: research for an open-source, local-first platform for Claude Code users, built to support any coding agent
 
-*Researched 2026-12-18 against Claude Code 2.1.352. "Fleet" is a placeholder; §12.4 explains the naming constraints. Evidence labels: **doc** = Anthropic documentation · **tested** = verified on a real install during this research · **internal** = an undocumented on-disk format that can change in any release · **community** = third-party sources.*
+*Researched 2026-12-18 against Claude Code 2.1.352. "Fleet" started as a placeholder and was kept; §12.4 explains the naming constraints. Evidence labels: **doc** = Anthropic documentation · **tested** = verified on a real install during this research · **internal** = an undocumented on-disk format that can change in any release · **community** = third-party sources.*
 
 Contents: 1 TL;DR · 2 Who it's for · 3 What Claude Code exposes · 4 Rules → non-negotiables · 5 Inference pool · 6 Community practice · 7 Landscape · 8 Architecture · 9 Features · 10 UIs · 11 Query contract · 12 Stack, distribution, licence, governance · 13 Roadmap · 14 Risks and open questions · Appendices · Sources
 
