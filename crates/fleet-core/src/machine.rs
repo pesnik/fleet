@@ -20,6 +20,8 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const MARK: &str = "fleet-report ";
 /// Said when there is no Fleet where the machine looks for programs.
 pub const MISSING: &str = "fleet-missing";
+/// Followed by the programs that are there, of those that were asked for.
+pub const HAS: &str = "fleet-has";
 /// Asked every minute; silent for longer than this, what it said is old.
 pub const LATE: i64 = 5 * 60;
 const EVERY: i64 = 60;
@@ -124,7 +126,8 @@ impl Way {
             s.push('\n');
         }
         s.push_str(
-            "PATH=\"$PATH:$HOME/.local/bin:$HOME/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin\"; export PATH\n",
+            "PATH=\"$PATH:$HOME/.local/bin:$HOME/bin:$HOME/.cargo/bin:$HOME/.grok/bin:$HOME/.opencode/bin:\
+             /opt/homebrew/bin:/usr/local/bin\"; export PATH\n",
         );
         let f = match self.fleet.as_deref() {
             None => "fleet".into(),
@@ -140,12 +143,16 @@ impl Way {
     /// What is sent to `sh -s` there for a report. It ends by itself, so a
     /// lost connection leaves nothing running.
     /// `max_age`: also let the agents there read limits older than this many
-    /// seconds again, with their own usage command.
-    pub fn report_script(&self, max_age: Option<i64>) -> String {
+    /// seconds again, with their own usage command. `programs`: say which of
+    /// these are there.
+    pub fn report_script(&self, max_age: Option<i64>, programs: &[&str]) -> String {
         let fresh = max_age.map_or(String::new(), |s| format!(" --refresh --max-age {s}"));
         format!(
             r#"{{
-{prelude}command -v "$F" >/dev/null 2>&1 || {{ echo {MISSING}; exit 0; }}
+{prelude}has=
+for p in {programs}; do command -v "$p" >/dev/null 2>&1 && has="$has $p"; done
+echo "{HAS}$has"
+command -v "$F" >/dev/null 2>&1 || {{ echo {MISSING}; exit 0; }}
 "$F" report{fresh} 2>/dev/null && exit 0
 cores=$(getconf _NPROCESSORS_ONLN 2>/dev/null); load=$(uptime | sed 's/.*averages*: *//; s/[, ].*//')
 printf '\n{MARK}0\n{{"clock":"%s","machine":{{"fleet":"%s","system":"%s","cores":"%s","load":"%s"}}}}\n' \
@@ -153,7 +160,8 @@ printf '\n{MARK}0\n{{"clock":"%s","machine":{{"fleet":"%s","system":"%s","cores"
 "$F" status --json{fresh}; "$F" homes --json; "$F" sessions --json
 }} </dev/null
 "#,
-            prelude = self.prelude()
+            prelude = self.prelude(),
+            programs = programs.join(" "),
         )
     }
 }
@@ -229,6 +237,9 @@ pub struct About {
     /// The report's format: 0 means a Fleet older than this feature.
     #[serde(default)]
     pub format: u32,
+    /// Which of the programs asked for are there; `None` from before it was asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has: Option<Vec<String>>,
 }
 
 /// What a machine said, cleaned, with its times moved to this computer's clock.
@@ -252,12 +263,16 @@ fn items<T: DeserializeOwned>(v: &Value) -> Vec<T> {
 /// login's own output.
 pub fn read_report(said: &str, now: DateTime<Utc>) -> Result<Report> {
     let mut at = None;
+    let mut has = None;
     let mut from = 0;
     for line in said.split_inclusive('\n') {
         from += line.len();
         let l = line.trim_end();
         if l == MISSING {
             bail!("no fleet there");
+        }
+        if let (Some(p), None) = (l.strip_prefix(HAS), &has) {
+            has = Some(p.split_whitespace().take(20).map(clean_text).collect());
         }
         if let Some(n) = l.strip_prefix(MARK) {
             at = n.trim().parse::<u32>().ok().map(|n| (n, from));
@@ -292,6 +307,7 @@ pub fn read_report(said: &str, now: DateTime<Utc>) -> Result<Report> {
             cores: number("cores").filter(|n| *n >= 1.0).map(|n| n as u32),
             load: number("load"),
             format,
+            has,
         },
         accounts: items(&accounts),
         homes: items(&homes),
@@ -882,12 +898,13 @@ mod tests {
             c.stdin
                 .take()
                 .unwrap()
-                .write_all(way.report_script(Some(60)).as_bytes())
+                .write_all(way.report_script(Some(60), &["sh", "no-such"]).as_bytes())
                 .unwrap();
             String::from_utf8(c.wait_with_output().unwrap().stdout).unwrap()
         };
         let r = read_report(&ask(bin.display().to_string()), Utc::now()).unwrap();
         assert_eq!((r.machine.fleet.as_str(), r.machine.format), ("0.4.0", 0));
+        assert_eq!(r.machine.has, Some(vec!["sh".to_string()]));
         assert!(
             r.machine.cores.is_some() && r.machine.load.is_some(),
             "{:?}",

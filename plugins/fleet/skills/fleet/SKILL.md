@@ -78,6 +78,9 @@ ask). Fleet does the ssh: don't open connections yourself.
   with `machine` is there, one without is here. `as_of` on a session means its machine
   hasn't answered since: don't report it as how things are now.
 - `fleet pick --on <machine> --json`: the accounts that can work there.
+- In `fleet machines --json`, `tmux: false` means that `--detach` can't work there, and
+  `missing_agents` aren't installed. Installing anything there, Fleet too
+  (`fleet machines add <name> --install`), needs the person's yes.
 - `fleet run <account> --on <machine> --in <folder there> --detach -- "<task>"` starts an
   agent there in the background. Same rule as for any other agent: propose it, and start
   it only after a yes. The code has to be there already; use git to bring it.

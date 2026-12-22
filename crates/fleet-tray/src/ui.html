@@ -350,24 +350,8 @@ function providerCard(g){
   return h+`</div>`;
 }
 function addAccount(){
-  const f=S.add;
-  if(!f)return `<div class="row" style="justify-content:center;margin:2px 0 8px"><button data-act="addopen">Add account…</button><button data-act="machines">${S.machines.length?'Machines…':'Add a machine…'}</button></div>`;
-  const ids=Object.entries(S.status?.agents||{});
-  return `<div class="card"><div class="row"><div class="name">Add account</div><span style="flex:1"></span>${ids.length>1?`<div class="seg">${ids.map(([id,n])=>`<button data-addagent="${esc(id)}" class="${f.agent===id?'on':''}">${esc(n)}</button>`).join('')}</div>`:''}</div>`+
-    (perProvider(f.agent)?`<div class="small mut" style="margin:8px 0">${esc(agentName(f.agent))} keeps all its accounts in one folder, one or more per provider. Its own picker opens in Terminal. Fleet never sees your keys.</div><div class="row"><span style="flex:1"></span><button data-act="addcancel">Cancel</button><button class="pri" data-act="addgo">Connect…</button></div></div>`:
-    `<div class="row" style="margin-top:8px"><input class="edit" id="addname" value="${esc(f.label)}" placeholder="name it, e.g. work" style="flex:1"><button data-act="addcancel">Cancel</button><button class="pri" data-act="addgo">Sign in…</button></div>`+
-    `<div class="small mut" style="margin-top:6px">Opens ${esc(agentName(f.agent))}’s own login in Terminal, in a new folder. Fleet never sees your password.</div></div>`);
-}
-async function addGo(){
-  const f=S.add;if(!f)return;
-  if(perProvider(f.agent)){
-    const home=(S.homes||[]).find(x=>x.agent===f.agent&&x.status==='followed'&&!x.machine);
-    const r=home?await call('login',{home:home.id}):{ok:false,error:`Follow ${agentName(f.agent)}'s folder first (Homes)`};
-    if(r.ok)S.add=null;else S.err.probe=r.error;render();return;
-  }
-  if(!f.label.trim())return;
-  const r=await call('addaccount',{label:f.label.trim(),agent:f.agent});
-  if(r.ok)S.add=null;else S.err.probe=r.error;render();
+  return S.mf?.is==='signin'&&!S.mf.m?`<div class="card"><div class="name">Add accounts</div>${mForm()}</div>`:
+    `<div class="row" style="justify-content:center;margin:2px 0 8px"><button data-act="addopen">Add accounts…</button><button data-act="machines">${S.machines.length?'Machines…':'Add a machine…'}</button></div>`;
 }
 
 const HEAD={needs_you:'Needs you',stopped:'Stopped',running_low:'Running low',can_go_on:'Can go on'};
@@ -623,36 +607,44 @@ function openMachines(){if(!['settings','machines'].includes(S.tab))S.prev=S.tab
   // Straight to the form when there is nothing to list yet.
   load('machines').then(()=>{if(S.tab==='machines'&&!S.machines.length&&!S.mf){S.mf={is:'add'};render()}})}
 const mfield=(k,ph,more='')=>`<input class="field" data-mf="${k}" value="${esc(S.mf[k]||'')}" placeholder="${esc(ph)}" aria-label="${esc(ph)}" spellcheck="false" autocomplete="off" ${more}>`;
+const notmux=n=>S.machines.find(m=>m.name===n)?.tmux===false;
+// What the form asks for, as [agent, name] pairs; an agent with one folder for all has no name.
+const wanted=f=>Object.keys(S.status?.agents||{}).flatMap(id=>{const v=f['n:'+id];return !v?[]:v===true?[[id,'']]:v.split(',').map(x=>x.trim()).filter(Boolean).map(x=>[id,x])});
 function mForm(){
   const f=S.mf,err=f.err?`<div class="err">${esc(f.err)}</div>`:'';
   const go=(l,a,off)=>f.busy?`<span class="small mut"><span class="spin"></span> ${esc(f.busy)}</span>`:`<button data-act="mcancel">Cancel</button><button class="pri" data-act="${a}" ${off?'disabled':''}>${l}</button>`;
   if(f.is==='add'){
     const names=(S.found||[]).slice(0,12);
-    return `<div class="card"><div class="name">Add a machine</div><div class="small mut" style="margin:3px 0 9px">Fleet uses your own ssh, and needs Fleet installed there. It keeps no password or key.</div>`+
+    return `<div class="card"><div class="name">Add a machine</div><div class="small mut" style="margin:3px 0 9px">Fleet uses your own ssh and keeps no password or key. If Fleet isn’t installed there, it offers to do that.</div>`+
       `<div class="row">${mfield('name','its name in ssh, e.g. build')}</div>`+
       (names.length?`<div class="small mut" style="margin:9px 0 5px">From your ssh config</div><div class="row" style="flex-wrap:wrap;gap:5px">${names.map(n=>`<button class="small" data-act="mname" data-n="${esc(n)}">${esc(n)}</button>`).join('')}</div>`:'')+
       (f.more?`<div class="small mut" style="margin:10px 0 5px">Only if it needs them</div><div style="display:grid;gap:6px">${mfield('first','run first there, e.g. . /data/env.sh')}${mfield('via','go through this machine')}${mfield('fleet','where Fleet is there, e.g. ~/bin/fleet')}</div>`:'')+
       err+`<div class="row" style="margin-top:10px">${f.more||f.busy?'':'<button class="ghost small" data-act="mmore">More…</button>'}<span class="sp"></span>${go('Add','madd')}</div></div>`;
   }
+  if(f.is==='offer')return `<div class="card"><div class="name">Fleet isn’t installed on ${esc(f.name)}</div><div class="small mut" style="margin:4px 0 2px">Install it there now? It goes in your home folder (${esc(f.place)}) and needs no sudo. Fleet downloads it from its own release and checks it first.</div>`+
+    err+`<div class="row" style="margin-top:10px">${f.busy?'':'<button class="ghost small" data-act="mhave">It’s already there…</button>'}<span class="sp"></span>${go('Install and add','minstall')}</div></div>`;
   if(f.is==='signin'){
-    const ids=Object.entries(S.status?.agents||{}).filter(([id])=>!perProvider(id)),out=(S.homes||[]).find(h=>h.machine===f.m&&h.agent===f.agent&&h.status==='followed'&&h.current&&!h.current.account);
-    return `<div style="margin-top:10px"><div class="seg" style="margin-bottom:8px">${ids.map(([id,n])=>`<button data-act="magent" data-n="${esc(id)}" class="${f.agent===id?'on':''}">${esc(n)}</button>`).join('')}</div>`+
-      (out?`<div class="small mut">In ${esc(out.label)}, where nobody is signed in yet.</div>`:`<div class="row">${mfield('label','name it, e.g. work')}</div>`)+
-      `<div class="small mut" style="margin-top:6px">Opens ${esc(agentName(f.agent))}’s own login for ${esc(f.m)} in Terminal. It shows a link or a code that you open here. Fleet never sees your password.</div>`+
-      err+`<div class="row" style="margin-top:8px"><span class="sp"></span>${go('Sign in…','msignin')}</div></div>`;
+    const mc=S.machines.find(m=>m.name===f.m),gone=mc?.missing_agents||[],n=wanted(f).length;
+    return `<div style="margin-top:10px;display:grid;gap:7px">`+Object.entries(S.status?.agents||{}).map(([id,name])=>{
+      const no=gone.includes(id)?`<div class="small mut" style="margin:2px 0 0 96px">Not installed there. Its own installer is offered first.</div>`:'';
+      const ctl=perProvider(id)?`<label class="small" style="flex:1;display:flex;align-items:center;gap:6px"><input type="checkbox" data-mc="n:${esc(id)}" ${f['n:'+id]?'checked':''}> connect a provider</label>`:mfield('n:'+id,'names, e.g. work, personal');
+      return `<div><div class="row"><span class="small" style="width:88px;flex:none">${esc(name)}</span>${ctl}</div>${no}</div>`}).join('')+`</div>`+
+      `<div class="small mut" style="margin-top:8px">For several accounts, put commas between the names. One Terminal goes through them, each with the agent’s own login${f.m?`; it shows a link or a code that you open here`:''}. Fleet never sees your password.</div>`+
+      err+`<div class="row" style="margin-top:8px"><span class="sp"></span>${go(n>1?`Sign in ${n}…`:'Sign in…','msignin',!n)}</div>`;
   }
   const accts=(S.status?.accounts||[]).filter(a=>a.homes_now.some(h=>h.machine===f.m)),dirs=[...new Set((S.sessions||[]).filter(s=>s.machine===f.m).map(s=>s.cwd).filter(Boolean))];
   return `<div style="margin-top:10px;display:grid;gap:6px"><span class="pop"><select data-mf="account" aria-label="Account">${accts.map(a=>`<option value="${esc(a.account)}" ${f.account===a.account?'selected':''}>${esc(aname(a))} · ${esc(agentName(a.agent))}</option>`).join('')}</select>${I.chev}</span>`+
     `<div class="row">${mfield('folder','folder there, e.g. ~/work/shop','list="mdirs"')}</div><datalist id="mdirs">${dirs.map(d=>`<option value="${esc(d)}">`).join('')}</datalist>`+
-    `<div class="row">${mfield('task','what to do (to start in the background)')}</div></div>`+err+
-    `<div class="row" style="margin-top:8px"><span class="sp"></span>${f.busy?go():`<button data-act="mcancel">Cancel</button><button data-act="mopen">Open in Terminal</button><button class="pri" data-act="mstart" ${f.task?.trim()?'':'disabled'}>Start in background</button>`}</div>`+
-    `<div class="small mut" style="margin-top:6px">Either way it runs in tmux there and goes on when you close this computer.</div>`;
+    `<div class="row">${notmux(f.m)?'':mfield('task','what to do (to start in the background)')}</div></div>`+err+
+    `<div class="row" style="margin-top:8px"><span class="sp"></span>${f.busy?go():`<button data-act="mcancel">Cancel</button><button data-act="mopen">Open in Terminal</button>${notmux(f.m)?'':`<button class="pri" data-act="mstart" ${f.task?.trim()?'':'disabled'}>Start in background</button>`}`}</div>`+
+    `<div class="small mut" style="margin-top:6px">${notmux(f.m)?`There’s no tmux on ${esc(f.m)}, so the work stops when the connection does. Installing tmux there usually takes an admin.`:'Either way it runs in tmux there and goes on when you close this computer.'}</div>`;
 }
+const adding=()=>['add','offer'].includes(S.mf?.is);
 function vMachines(){
-  let h=`<div class="row" style="margin:0 6px 8px"><b style="flex:1;font-size:13px">Machines</b>${S.mf?.is==='add'||!S.machines.length?'':'<button class="small" data-act="mnew">Add…</button>'}<button class="small" data-act="closeset">Done</button></div>`;
+  let h=`<div class="row" style="margin:0 6px 8px"><b style="flex:1;font-size:13px">Machines</b>${adding()||!S.machines.length?'':'<button class="small" data-act="mnew">Add…</button>'}<button class="small" data-act="closeset">Done</button></div>`;
   if(S.err.machines)h+=`<div class="err">${esc(S.err.machines)}</div>`;
   if(S.mnote)h+=`<div class="note">${esc(S.mnote)}</div>`;
-  if(S.mf?.is==='add')h+=mForm();
+  if(adding())h+=mForm();
   for(const m of S.machines){
     const n=esc(m.name),ok=m.state==='ok'||m.state==='late',busy=S.busy['m:'+m.name],mine=S.mf&&S.mf.m===m.name;
     const accts=(S.status?.accounts||[]).filter(a=>a.homes_now.some(x=>x.machine===m.name)),homes=(S.homes||[]).filter(x=>x.machine===m.name);
@@ -660,6 +652,7 @@ function vMachines(){
       (m.state==='paused'?`<button class="small" data-act="mresume" data-m="${n}">${busy?'<span class="spin"></span>':'Resume'}</button>`:`<button class="small" data-act="mcheck" data-m="${n}">${busy?'<span class="spin"></span>':ok?'Check':'Try again'}</button>`)+`</div>`+
       `<div class="small" style="margin-top:4px">${mstate(m)}${m.state==='ok'?` <span class="mut">· answered ${ago(m.last_seen)}</span>`:''}</div>`+
       `<div class="small mut" style="margin-top:2px">${[`ssh ${esc(m.ssh)}${m.via?' through '+esc(m.via):''}`,m.fleet?'Fleet '+esc(m.fleet):'',m.cores?`load ${m.load==null?'?':m.load.toFixed(1)} on ${m.cores} cores`:''].filter(Boolean).join(' · ')}</div>`;
+    if(m.tmux===false&&m.state!=='paused')h+=`<div class="small mut" style="margin-top:2px">No tmux there: work stops when the connection does.</div>`;
     if(m.state!=='paused'){
       let rows='';
       for(const a of accts){const p=peak(a);rows+=`<div class="row" style="padding:5px 0"><div style="flex:1;min-width:0"><div class="name" style="font-size:12.5px">${esc(aname(a))}</div><div class="small mut">${esc(agentName(a.agent))}${p>=0?` · ${Math.round(p)}% used`:' · no limits read yet'}</div></div><button class="small" data-act="mwork" data-a="${esc(a.account)}"${onM(m.name)||` data-m="${n}"`}>Start work…</button></div>`}
@@ -669,7 +662,7 @@ function vMachines(){
     }
     if(mine)h+=mForm();
     else h+=`<div class="row" style="margin-top:8px;gap:4px;flex-wrap:wrap">`+
-      (m.state==='paused'?'':`<button class="ghost small" data-act="msign"${onM(m.name)}>Add account…</button><button class="ghost small" data-act="mshell" data-m="${n}">Shell</button><button class="ghost small" data-act="mpause" data-m="${n}" title="Fleet stops asking it and leaves it out of every list">Pause</button>`)+`<span class="sp"></span>`+
+      (m.state==='paused'?'':`<button class="ghost small" data-act="msign"${onM(m.name)}>Add accounts…</button>${m.outdated||m.state==='no_fleet'?`<button class="ghost small" data-act="mupdate" data-m="${n}">${m.outdated?'Update':'Install'} Fleet</button>`:''}<button class="ghost small" data-act="mshell" data-m="${n}">Shell</button><button class="ghost small" data-act="mpause" data-m="${n}" title="Fleet stops asking it and leaves it out of every list">Pause</button>`)+`<span class="sp"></span>`+
       (S.confirm==='m:'+m.name?`<span class="small mut">Nothing changes on it.</span><button class="ghost small" data-act="nocancel">Cancel</button><button class="small" style="color:var(--bad-text)" data-act="mremove" data-m="${n}">Remove</button>`:`<button class="ghost small" data-act="maskremove" data-m="${n}">Remove</button>`)+`</div>`;
     h+=`</div>`;
   }
@@ -677,14 +670,15 @@ function vMachines(){
 }
 const mreload=()=>{load('machines');load('status');load('homes');load('sessions');load('pick');load('stuck')};
 async function mask(m,cmd){S.busy['m:'+m]=true;render();const r=await call(cmd,{machine:m});S.busy['m:'+m]=false;S.err.machines=r.ok?null:r.error;if(r.ok)mreload();else render()}
-async function madd(){
+async function madd(install){
   const f=S.mf;if(!f.name?.trim()||f.busy)return;
-  f.busy='Asking it, a few seconds…';f.err=null;render();
-  const name=f.name.trim(),plain=/^[\w.-]+$/.test(name)?name:name.split('@').pop().replace(/[^\w.-]/g,'-');
-  const r=await call('machineadd',{name:plain,ssh:name,via:f.via,first:f.first,fleet:f.fleet});
+  f.busy=install?'Installing it there, up to a few minutes…':'Asking it, a few seconds…';f.err=null;render();
+  const said=f.name.trim(),plain=/^[\w.-]+$/.test(said)?said:said.split('@').pop().replace(/[^\w.-]/g,'-');
+  const r=await call('machineadd',{name:plain,ssh:said,via:f.via,first:f.first,fleet:f.fleet,install});
   f.busy=null;if(S.mf!==f)return;
-  if(!r.ok){f.err=r.error;f.more=true;render();return}
-  S.mf=null;S.mnote=r.data?.note||null;mreload();load('found');
+  if(!r.ok){f.err=r.error;if(!install)f.more=true;render();return}
+  if(r.data?.needs==='fleet'){f.is='offer';f.place=r.data.place;render();return}
+  S.mf=null;S.mnote=[install?`Fleet is installed on ${plain}.`:'',r.data?.note||''].filter(Boolean).join(' ')||null;mreload();load('found');
 }
 // What a click on the machines page does; false when it is another page's.
 async function mdo(act,b){
@@ -695,6 +689,9 @@ async function mdo(act,b){
   else if(act==='mname'){f.name=b.dataset.n;render()}
   else if(act==='mcancel'){S.mf=null;render()}
   else if(act==='madd')madd();
+  else if(act==='minstall')madd(true);
+  else if(act==='mhave'){f.is='add';f.more=true;f.err=null;render();$('[data-mf=fleet]')?.focus()}
+  else if(act==='mupdate')mask(m,'machineupdate');
   else if(act==='mcheck')mask(m,'machinecheck');
   else if(act==='mresume')mask(m,'machineresume');
   else if(act==='mpause')mask(m,'machinepause');
@@ -702,12 +699,9 @@ async function mdo(act,b){
   else if(act==='maskremove'){S.confirm='m:'+m;render()}
   else if(act==='mshell'){const r=await call('machineshell',{machine:m});if(!r.ok){S.err.machines=r.error;render()}}
   else if(act==='mwork')set({is:'work',m,account:b.dataset.a,folder:'',task:''});
-  else if(act==='msign')set({is:'signin',m,agent:Object.keys(S.status?.agents||{}).find(a=>!perProvider(a))||'',label:''});
-  else if(act==='magent'){f.agent=b.dataset.n;render()}
+  else if(act==='msign')set({is:'signin',m});
   else if(act==='msignin'){
-    const out=(S.homes||[]).find(h=>h.machine===f.m&&h.agent===f.agent&&h.status==='followed'&&h.current&&!h.current.account);
-    if(!out&&!f.label?.trim()){f.err='Give it a name first.';render();return true}
-    const r=out?await call('login',{home:out.id,machine:f.m}):await call('addaccount',{label:f.label.trim(),agent:f.agent,machine:f.m});
+    const r=await call('addaccounts',{names:wanted(f),machine:f.m});
     if(r.ok)S.mf=null;else f.err=r.error;render()}
   else if(act==='mopen'){const r=await call('run',{account:f.account,machine:f.m,folder:f.folder});if(r.ok)S.mf=null;else f.err=r.error;render()}
   else if(act==='mstart'){f.busy='Starting it there…';f.err=null;render();const r=await call('startthere',{account:f.account,machine:f.m,folder:f.folder,task:f.task});f.busy=null;
@@ -770,7 +764,6 @@ function render(){
   // What you type in the brain's fields outlives a redraw; the key and the search are what you came for.
   const bf=B&&S.tab==='brain'&&$('#b-'+(at||(B.step==='key'?'key':'q')));if(bf){bf.focus();if(sel!=null)bf.setSelectionRange(sel,sel)}
   const mi=mf&&S.mf&&$(`[data-mf="${mf}"]`);if(mi){mi.focus();if(msel!=null&&mi.setSelectionRange)mi.setSelectionRange(msel,msel)}
-  const an=$('#addname');if(an&&document.activeElement!==an){an.focus();an.setSelectionRange(an.value.length,an.value.length)}
   const ed=$('#ed');if(ed&&document.activeElement!==ed){ed.focus();ed.select();ed.onkeydown=e=>{if(e.key==='Enter')saveLabel(S.edit);if(e.key==='Escape'){S.edit=null;render()}}}
 }
 async function saveLabel(acct){const v=$('#ed').value.trim();S.edit=null;if(v){const r=await call('label',{account:acct,label:v});if(!r.ok)S.err.status=r.error}load('status')}
@@ -790,14 +783,11 @@ document.addEventListener('click',async e=>{
   if(b.id==='gear'){S.tab==='settings'||S.tab==='machines'?closeSettings():openSettings();return}
   if(b.dataset.setv){const [k,v]=b.dataset.setv.split(':');setPref(k,v);return}
   if(b.dataset.agent!=null){S.agent=b.dataset.agent||null;if(S.tab==='usage')load('usage');render();$('#main').scrollTop=0;return}
-  if(b.dataset.addagent){S.add.agent=b.dataset.addagent;render();return}
   const act=b.dataset.act;
   if(act&&await mdo(act,b))return;
   if(act==='brain')return openBrain();
   if(act==='brainmodel'){const n=S.settings.brain.use;openBrain();B.change=true;return bconnect(n)}
-  if(act==='addopen'){S.add={agent:S.agent||Object.keys(S.status?.agents||{})[0]||'',label:''};render();return}
-  if(act==='addcancel'){S.add=null;render();return}
-  if(act==='addgo'){addGo();return}
+  if(act==='addopen'){S.mf={is:'signin'};render();$('[data-mf]')?.focus();return}
   if(act==='closeset')closeSettings();
   else if(act==='quit')call('quit');
   else if(act==='setup'||act==='datadir'||act==='repo'){const r=await call(act);if(!r.ok){S.err.settings=r.error;render()}}
@@ -815,6 +805,7 @@ document.addEventListener('click',async e=>{
   else if(act==='adopt'||act==='ignore'||act==='adoptall'){b.disabled=true;const r=await call(act,{home:b.dataset.h,machine:b.dataset.m});if(!r.ok)S.err.homes=S.err.machines=r.error;load('homes');load('status')}
 });
 document.addEventListener('change',async e=>{
+  if(e.target.dataset.mc&&S.mf){S.mf[e.target.dataset.mc]=e.target.checked;render();return}
   if(e.target.dataset.mf&&S.mf){S.mf[e.target.dataset.mf]=e.target.value;return}
   const st=e.target.closest('[data-set]');
   if(st){const k=st.dataset.set;
@@ -831,13 +822,11 @@ document.addEventListener('change',async e=>{
   const r=await call('continue',{session:sel.dataset.s,home,fresh,machine:sel.dataset.m});
   if(!r.ok){S.err.sessions=r.error;render()}else sel.value='';
 });
-document.addEventListener('input',e=>{const mk=e.target.dataset.mf;if(mk&&S.mf){const had=!!S.mf.task?.trim();S.mf[mk]=e.target.value;if(mk==='task'&&had!==!!S.mf.task.trim())render();return}const bf=e.target.dataset.bfield;if(bf){B[bf]=e.target.value;if(bf==='q')render();return}
-  if(e.target.id==='addname'&&S.add)S.add.label=e.target.value});
+document.addEventListener('input',e=>{const mk=e.target.dataset.mf;if(mk&&S.mf){const f=S.mf,sum=()=>`${!!f.task?.trim()} ${wanted(f).length}`,was=sum();f[mk]=e.target.value;if(was!==sum())render();return}const bf=e.target.dataset.bfield;if(bf){B[bf]=e.target.value;if(bf==='q')render();return}});
 document.addEventListener('keydown',e=>{
   const bf=e.target.dataset?.bfield;
   if(bf){if(e.key==='Enter'&&bf!=='q')bdo(bf);if(e.key==='Escape')closeBrain();return}
-  if(e.target.dataset?.mf&&S.mf){if(e.key==='Enter'){const a={add:'madd',signin:'msignin',work:S.mf.task?.trim()?'mstart':'mopen'}[S.mf.is];mdo(a,e.target)}if(e.key==='Escape'){S.mf=null;render()}return}
-  if(e.target.id==='addname'){if(e.key==='Enter'){addGo();return}if(e.key==='Escape'){S.add=null;render();return}}
+  if(e.target.dataset?.mf&&S.mf){if(e.key==='Enter'){const a={add:'madd',offer:'minstall',signin:'msignin',work:S.mf.task?.trim()?'mstart':'mopen'}[S.mf.is];mdo(a,e.target)}if(e.key==='Escape'){S.mf=null;render()}return}
   if(e.metaKey&&e.key===','){e.preventDefault();S.tab==='settings'?closeSettings():openSettings();return}
   if(e.key==='Escape'&&!S.edit){if(S.tab==='settings'||S.tab==='machines')closeSettings();else call('hide')}});
 if(window.__fleetStartTab&&window.__fleetStartTab!=='accounts')fleet.tab(window.__fleetStartTab);

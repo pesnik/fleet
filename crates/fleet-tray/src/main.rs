@@ -76,6 +76,19 @@ fn on(args: &Value) -> Option<String> {
     arg(args, "machine").map(|m| format!("--on={m}"))
 }
 
+/// The accounts to sign in, each as `agent:name`, from `{"names": [[agent, name], …]}`.
+fn accounts_asked(args: &Value) -> Option<Vec<String>> {
+    let all = args["names"].as_array()?;
+    let one = |x: &Value| {
+        let (agent, name) = (x[0].as_str()?, x[1].as_str()?.trim());
+        let known = |c: char| c.is_ascii_alphanumeric() || c == '-';
+        let ok = !agent.is_empty() && !agent.starts_with('-') && agent.chars().all(known);
+        (ok && name.len() < 200).then(|| format!("{agent}:{name}"))
+    };
+    let names: Option<Vec<String>> = all.iter().take(20).map(one).collect();
+    names.filter(|n| !n.is_empty())
+}
+
 /// The fleet commands the panel may run.
 fn command_for(cmd: &str, args: &Value) -> Result<Vec<String>, String> {
     let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
@@ -89,7 +102,10 @@ fn command_for(cmd: &str, args: &Value) -> Result<Vec<String>, String> {
         "machines" => v(&["machines", "--json"]),
         "found" => v(&["machines", "found", "--json"]),
         "machineadd" => {
-            let mut a = v(&["machines", "add", "--json"]);
+            let mut a = v(&["machines", "add", "--json", "--offer"]);
+            if args["install"] == true {
+                a.push("--install".into());
+            }
             for k in ["ssh", "via", "first", "fleet"] {
                 if let Some(x) = arg(args, k) {
                     a.push(format!("--{k}={x}"));
@@ -104,6 +120,14 @@ fn command_for(cmd: &str, args: &Value) -> Result<Vec<String>, String> {
         "machinecheck" => vec![
             "machines".into(),
             "check".into(),
+            "--json".into(),
+            need("machine")?,
+        ],
+        // The person pressed the button that says so.
+        "machineupdate" => vec![
+            "machines".into(),
+            "install".into(),
+            "--yes".into(),
             "--json".into(),
             need("machine")?,
         ],
@@ -991,18 +1015,20 @@ fn main() {
                             || json!({"ok": false, "error": "missing account"}),
                         ),
                     },
-                    "addaccount" => match (arg(&args, "label"), arg(&args, "agent")) {
-                        (Some(l), Some(a)) => {
+                    "addaccounts" => match accounts_asked(&args) {
+                        Some(names) => {
                             window.set_visible(false);
                             let there = on(&args);
                             spawn(&proxy, id, move || {
-                                open_there(&["account", "add", &l, "--agent", &a], there)
+                                let mut a = vec!["account", "add"];
+                                a.extend(names.iter().map(String::as_str));
+                                open_there(&a, there)
                             });
                         }
-                        _ => spawn(
+                        None => spawn(
                             &proxy,
                             id,
-                            || json!({"ok": false, "error": "name the account first"}),
+                            || json!({"ok": false, "error": "name the accounts first"}),
                         ),
                     },
                     "openhome" | "login" => match arg(&args, "home") {
@@ -1147,6 +1173,7 @@ mod tests {
             "machines",
             "add",
             "--json",
+            "--offer",
             "--via=gate",
             "--first=. /x; y",
             "build",
@@ -1159,6 +1186,16 @@ mod tests {
             ["run", "--detach", "--on=build", "v:a:o", "--", "--help me"]
         );
         assert!(command_for("startthere", &json!({"account": "a"})).is_err());
+        let put = json!({"name": "build", "install": true});
+        assert!(command_for("machineadd", &put)
+            .unwrap()
+            .contains(&"--install".to_string()));
+        assert_eq!(
+            accounts_asked(&json!({"names": [["codex", " work "], ["opencode", ""]]})),
+            Some(vec!["codex:work".to_string(), "opencode:".into()])
+        );
+        assert_eq!(accounts_asked(&json!({"names": []})), None);
+        assert_eq!(accounts_asked(&json!({"names": [["--x", "a"]]})), None);
     }
 
     #[test]

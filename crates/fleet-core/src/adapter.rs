@@ -31,6 +31,16 @@ pub struct AdapterManifest {
     pub min_probe_interval_secs: u64,
 }
 
+/// An agent's program, for a machine that may not have it yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Program {
+    /// Its name on the PATH.
+    pub name: &'static str,
+    /// Its maker's own installer for macOS and Linux, as one line of shell. It
+    /// must install for one user, without sudo.
+    pub install: &'static str,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LimitMode {
     /// Only what is already on disk; never runs anything.
@@ -181,6 +191,11 @@ pub trait AgentAdapter: Send + Sync {
         home: &Home,
         cursor: Option<&serde_json::Value>,
     ) -> anyhow::Result<ActivityBatch>;
+
+    /// The program people start it with, and how its maker installs it.
+    fn program(&self) -> Option<Program> {
+        None
+    }
 
     /// Arguments of the agent's own sign-in. `browser`: whether one can open
     /// where this runs; without it, the agent's way that needs none.

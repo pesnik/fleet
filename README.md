@@ -121,18 +121,22 @@ Fleet is the capacity layer, not the orchestrator: it says which account has roo
 
 If you also work on a server or a second computer you reach with ssh, Fleet can show
 its accounts, limits and sessions next to this computer's, and start work there.
-Fleet has to be installed there; it uses your own ssh and keeps no password or key.
+It uses your own ssh and keeps no password or key. If Fleet isn't installed there, it
+offers to put it in your home folder, without sudo.
 
 ```sh
 fleet machines add build                      # a name from your ssh config, or --ssh user@host
-fleet account add work --agent claude --on build   # the agent's own sign-in; needs no browser there
+fleet account add claude:work claude:personal codex:work-codex --on build   # one sign-in after another; needs no browser there
 fleet run work --on build --in ~/shop         # start an agent there; it goes on if you disconnect
 fleet run work --on build --in ~/shop --detach -- "fix the failing tests"   # in the background
 fleet show <session>                          # open a running session's screen (--print reads it)
 fleet status                                  # one list; --on build narrows it
 ```
 
-In the menu bar app it is under Settings → Machines. Work runs in tmux there. A machine
+In the menu bar app it is under Settings → Machines. Work runs in tmux there; if there is
+no tmux, it stops when the connection does, and Fleet tells you. An agent that isn't
+installed there is offered with its maker's own installer. `fleet machines install build`
+updates Fleet there. A machine
 is asked once a minute while the menu bar app, `fleet watch` or `fleet stuck --follow` runs;
 nothing of Fleet's stays running on it. If a plain shell there doesn't find Fleet, add
 `--first '<line that sets it up>'` or `--fleet <path>`. When a machine doesn't answer,

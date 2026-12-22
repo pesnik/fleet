@@ -324,6 +324,13 @@ impl AgentAdapter for OpenCode {
         fleet_core::shared_skills_dir()
     }
 
+    fn program(&self) -> Option<fleet_core::adapter::Program> {
+        Some(fleet_core::adapter::Program {
+            name: "opencode",
+            install: "curl -fsSL https://opencode.ai/install | bash",
+        })
+    }
+
     fn login_args(&self, _browser: bool) -> Vec<String> {
         vec!["auth".into(), "login".into()]
     }

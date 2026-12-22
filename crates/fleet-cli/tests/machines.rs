@@ -241,3 +241,157 @@ fn a_machine_that_does_not_answer_says_what_to_do() {
         .err(&["accounts", "label", "a", "b", "--on", "down"])
         .contains("without --on"));
 }
+
+/// A download site: `curl -o FILE URL` finds what was published for this
+/// version, or nothing if `reached` is false.
+fn curl(bin: &Path, site: &Path, reached: bool) {
+    let get = r#"while [ $# -gt 1 ]; do [ "$1" = -o ] && out=$2; shift; done"#;
+    let from = format!(
+        r#"case "$1" in */v{}/*) cp '{}'/"${{1##*/}}" "$out";; *) exit 22;; esac"#,
+        env!("CARGO_PKG_VERSION"),
+        site.display()
+    );
+    let body = if reached {
+        format!("{get}\n{from}")
+    } else {
+        "exit 6".into()
+    };
+    exe(&bin.join("curl"), &body);
+    exe(&bin.join("wget"), "exit 4");
+}
+
+fn sh(script: &str) -> String {
+    let o = Command::new("sh").args(["-c", script]).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    String::from_utf8(o.stdout).unwrap().trim().to_string()
+}
+
+/// The release archive for this system, as it is published.
+fn publish(site: &Path) {
+    let target = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", a) => format!("{a}-apple-darwin"),
+        (_, a) => format!("{a}-unknown-linux-gnu"),
+    };
+    let (dir, file) = (format!("fleet-{target}"), format!("fleet-{target}.tar.xz"));
+    // Stands for the program, which would take long to pack.
+    let run = format!("exec '{}' \"$@\"", env!("CARGO_BIN_EXE_fleet"));
+    exe(&site.join("fleet"), &run);
+    sh(&format!(
+        "cd '{0}' && mkdir {dir} && cp fleet {dir}/fleet && tar -cJf {file} {dir} && rm -r {dir} && \
+         {{ sha256sum {file} 2>/dev/null || shasum -a 256 {file}; }} >{file}.sha256",
+        site.display(),
+    ));
+}
+
+#[test]
+#[cfg(any(target_os = "macos", target_arch = "x86_64"))]
+fn fleet_is_installed_where_it_is_missing() {
+    let t = Two::new();
+    let (bin, site) = (t.there.join(".local/bin"), t.here.join("site"));
+    let fleet = bin.join("fleet");
+    std::fs::create_dir_all(&site).unwrap();
+    std::fs::remove_file(&fleet).unwrap();
+    // `there` keeps its other programs where an install doesn't go.
+    curl(&bin, &site, true);
+
+    let e = t.err(&["machines", "add", "box"]);
+    assert!(e.contains("Add --install") && !fleet.exists(), "{e}");
+    let offer = t.json(&["machines", "add", "box", "--json", "--offer"]);
+    assert_eq!(
+        (&offer["added"], &offer["needs"]),
+        (&false.into(), &"fleet".into())
+    );
+    assert!(t
+        .json(&["machines", "--json"])
+        .as_array()
+        .unwrap()
+        .is_empty());
+
+    // Nothing to download anywhere, then a download that was changed.
+    curl(&t.here.join("bin"), &site, false);
+    let e = t.err(&["machines", "add", "box", "--install"]);
+    assert!(e.contains("nor this computer could get"), "{e}");
+    publish(&site);
+    let sums = sh(&format!("ls '{}'/*.sha256", site.display()));
+    let right = std::fs::read(&sums).unwrap();
+    std::fs::write(&sums, "0000  x").unwrap();
+    let e = t.err(&["machines", "add", "box", "--install"]);
+    assert!(
+        e.contains("doesn't match its checksum") && !fleet.exists(),
+        "{e}"
+    );
+    std::fs::write(&sums, right).unwrap();
+
+    let added = t.json(&["machines", "add", "box", "--install", "--json"]);
+    assert_eq!(
+        (&added["state"], &added["tmux"], &added["outdated"]),
+        (&"ok".into(), &true.into(), &false.into())
+    );
+    let gone = added["missing_agents"].to_string();
+    assert!(gone.contains("codex") && !gone.contains("claude"), "{gone}");
+    let left = |t: &Two| {
+        let all = std::fs::read_dir(t.there.join(".local/bin")).unwrap();
+        all.filter(|f| {
+            f.as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".fleet-")
+        })
+        .count()
+    };
+    assert_eq!(left(&t), 0, "nothing is left of the download");
+
+    // Without internet there, this computer sends it.
+    std::fs::remove_file(&fleet).unwrap();
+    curl(&bin, &site, false);
+    curl(&t.here.join("bin"), &site, true);
+    let said = t.ok(&["machines", "install", "box", "--yes"]);
+    assert!(said.contains("sending it") && fleet.exists(), "{said}");
+    assert_eq!(left(&t), 0);
+
+    // One that something else put there is left alone, and so is a working one
+    // when what comes doesn't run.
+    let broken = t.here.join("broken");
+    exe(&broken, "echo no >&2; exit 1");
+    let b = broken.to_str().unwrap();
+    let e = t.err(&["machines", "install", "box", "--yes", "--file", b]);
+    assert!(e.contains("doesn't start there: no"), "{e}");
+    assert!(t.ok(&["machines", "check", "box"]).contains("no sessions"));
+    std::fs::remove_file(&fleet).unwrap();
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_fleet"), &fleet).unwrap();
+    let e = t.err(&["machines", "install", "box", "--yes"]);
+    assert!(e.contains("put there by something else"), "{e}");
+
+    // Without tmux nothing can stay, and Fleet says so before it starts.
+    std::fs::remove_file(bin.join("tmux")).unwrap();
+    // This computer may have a real one in a place that is always looked in.
+    t.ok(&["machines", "check", "box"]);
+    if t.json(&["machines", "--json"])[0]["tmux"] == false {
+        let account = t.json(&["accounts", "--on", "box", "--json"])[0]["account"].clone();
+        let run = ["run", account.as_str().unwrap(), "--on", "box", "--detach"];
+        let e = t.err(&[&run[..], &["--", "x"]].concat());
+        assert!(e.contains("tmux isn't installed on box"), "{e}");
+    }
+}
+
+#[test]
+fn several_accounts_are_signed_in_one_after_another() {
+    let t = Two::new();
+    let e = t.err(&["account", "add", "claude:a", "codex:A"]);
+    assert!(e.contains("there twice"), "{e}");
+    // An agent whose sign-in is the account its folder is named after.
+    exe(
+        &t.here.join("bin/claude"),
+        r#"case "$CLAUDE_CONFIG_DIR" in *no) exit 1;; esac
+[ "$1 $2" = "auth login" ] || exit 0
+n=${CLAUDE_CONFIG_DIR##*/}
+printf '{"oauthAccount":{"accountUuid":"u-%s","organizationUuid":"o-%s","organizationName":"Org","emailAddress":"u@example.invalid","organizationType":"claude_max"}}' "$n" "$n" > "$CLAUDE_CONFIG_DIR/.claude.json""#,
+    );
+    let o = t.run(&["account", "add", "claude:work", "claude:no", "claude:home"]);
+    let said = String::from_utf8(o.stdout).unwrap();
+    assert!(!o.status.success() && said.contains("[3 of 3] Claude Code: home"));
+    assert!(said.contains("Not signed in: claude:no"), "{said}");
+    let names = t.json(&["accounts", "--json"]).to_string();
+    assert!(names.contains(r#""name":"work""#) && names.contains(r#""name":"home""#));
+}

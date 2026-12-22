@@ -329,6 +329,13 @@ impl AgentAdapter for ClaudeCode {
         activity::scan(&self.manifest, host, home, cursor)
     }
 
+    fn program(&self) -> Option<fleet_core::adapter::Program> {
+        Some(fleet_core::adapter::Program {
+            name: "claude",
+            install: "curl -fsSL https://claude.ai/install.sh | bash",
+        })
+    }
+
     /// The same everywhere: without a browser it takes a pasted code.
     fn login_args(&self, _browser: bool) -> Vec<String> {
         vec!["auth".into(), "login".into()]

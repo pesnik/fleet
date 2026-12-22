@@ -4,6 +4,7 @@ mod brain;
 mod brain_add;
 mod completions;
 mod hooks;
+mod install;
 mod machines;
 mod mcp;
 mod render;
@@ -382,9 +383,14 @@ enum AccountsCmd {
 #[derive(Subcommand)]
 enum AccountCmd {
     /// Create a home, run the agent's own sign-in in it, then label the account.
+    ///
+    /// Several at once are signed in one after another. Say which agent each is
+    /// for: `fleet account add claude:work claude:personal codex:work-codex`.
     Add {
-        label: String,
-        /// Which agent. Can be left out if you use only one.
+        /// What to call it: `work`, or `codex:work` to say which agent.
+        #[arg(required = true, value_name = "NAME")]
+        labels: Vec<String>,
+        /// Which agent, for names that don't say. Can be left out if you use only one.
         #[arg(long, add = ArgValueCompleter::new(completions::agents))]
         agent: Option<String>,
         /// Use this directory instead of Fleet's homes folder.
@@ -435,6 +441,11 @@ enum HomesCmd {
 }
 
 /// The registry, with the homes the user added made readable (manifest).
+/// The agents Fleet knows, whatever folders were added for them.
+pub fn bare_registry() -> Registry {
+    registry_with(|_| vec![])
+}
+
 pub fn registry(store: &Store, extra: Option<(&str, &Path)>) -> Registry {
     let added = |agent: &str| -> Vec<PathBuf> {
         store
@@ -446,6 +457,10 @@ pub fn registry(store: &Store, extra: Option<(&str, &Path)>) -> Registry {
             .chain(extra.filter(|(a, _)| *a == agent).map(|(_, p)| p.into()))
             .collect()
     };
+    registry_with(added)
+}
+
+fn registry_with(added: impl Fn(&str) -> Vec<PathBuf>) -> Registry {
     let mut r = Registry::new();
     r.register(Arc::new(fleet_claude::ClaudeCode::with_extra_dirs(added(
         fleet_claude::ID,
@@ -1021,6 +1036,75 @@ fn agent_or_only(
         "which agent? Add one of: --agent {}",
         names.join(", --agent ")
     )
+}
+
+/// An account to sign in: for which agent, and what to call it.
+pub(crate) struct Wanted {
+    pub agent: Arc<dyn fleet_core::AgentAdapter>,
+    pub label: String,
+}
+
+/// Read `codex:work` and plain names. Anything wrong with one is said before
+/// the first sign-in opens.
+pub(crate) fn accounts_wanted(
+    store: &Store,
+    names: &[String],
+    agent: Option<&str>,
+    home: Option<&Path>,
+) -> Result<Vec<Wanted>> {
+    if home.is_some() && names.len() > 1 {
+        bail!("one folder holds one account: --home goes with one name");
+    }
+    let reg = registry(store, None);
+    let mut out: Vec<Wanted> = vec![];
+    for n in names {
+        let prefixed = n
+            .split_once(':')
+            .and_then(|(a, l)| Some((agent_named(&reg, a).ok()?, l)));
+        let (agent, label) = match prefixed {
+            Some(x) => x,
+            None => (agent_or_only(store, &reg, agent)?, n.as_str()),
+        };
+        let label = label.trim().to_string();
+        if label.is_empty() && agent.login_model() != LoginModel::PerProvider {
+            bail!("give the account a name, e.g. `fleet account add work`");
+        }
+        if !label.is_empty() && out.iter().any(|w| w.label.eq_ignore_ascii_case(&label)) {
+            bail!("'{label}' is there twice; every account needs its own name");
+        }
+        out.push(Wanted { agent, label });
+    }
+    Ok(out)
+}
+
+/// Sign them in one after another. One that fails doesn't hold up the rest.
+pub(crate) fn one_by_one(wanted: &[Wanted], sign_in: impl Fn(&Wanted) -> Result<u8>) -> Result<u8> {
+    let [one] = wanted else {
+        let mut left = vec![];
+        for (i, w) in wanted.iter().enumerate() {
+            let called = w.agent.manifest().name;
+            println!("\n[{} of {}] {called}: {}", i + 1, wanted.len(), w.label);
+            match sign_in(w) {
+                Ok(0) => {}
+                Ok(_) => left.push(w),
+                Err(e) => {
+                    eprintln!("fleet: {e:#}");
+                    left.push(w);
+                }
+            }
+        }
+        if left.is_empty() {
+            println!("\nAll {} are signed in.", wanted.len());
+            return Ok(0);
+        }
+        let list: Vec<String> = left
+            .iter()
+            .map(|w| format!("{}:{}", w.agent.manifest().short(), w.label))
+            .collect();
+        println!("\nNot signed in: {}", list.join(", "));
+        return Ok(1);
+    };
+    sign_in(one)
 }
 
 fn account_add(label: &str, agent: Option<&str>, home: Option<PathBuf>) -> Result<u8> {
@@ -1822,8 +1906,23 @@ fn run(cmd: Cmd, on: Option<&str>) -> Result<u8> {
             Ok(0)
         }
         Cmd::Account {
-            cmd: AccountCmd::Add { label, agent, home },
-        } => account_add(&label, agent.as_deref(), home),
+            cmd:
+                AccountCmd::Add {
+                    labels,
+                    agent,
+                    home,
+                },
+        } => {
+            let st = Store::open_default()?;
+            let wanted = accounts_wanted(&st, &labels, agent.as_deref(), home.as_deref())?;
+            one_by_one(&wanted, |w| {
+                let id = w.agent.manifest().id;
+                if w.agent.login_model() == LoginModel::PerProvider && w.label.is_empty() {
+                    return homes_cmd(HomesCmd::Login { home: id.into() });
+                }
+                account_add(&w.label, Some(id), home.clone())
+            })
+        }
         Cmd::Homes { cmd: Some(cmd), .. } => homes_cmd(cmd),
         Cmd::Homes {
             cmd: None,
