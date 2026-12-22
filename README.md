@@ -66,6 +66,7 @@ fleet ask --show "what needs me?"    # everything that would be sent, without se
 fleet pick                           # which account to use next, and why (never switches by itself)
 fleet where                          # where to start work on this project: computer, folder and account, and why
 fleet projects                       # your agents' work by project, on every computer
+fleet move <session> --to build      # go on with a conversation on another computer, with its project (--to here: back)
 fleet accounts mine work             # you alone run its organization: no warnings about admins (--all for every account)
 fleet accounts policy personal ask   # pick may suggest it only with "ask first" (or: never, ok)
 fleet continue <session> --as personal   # resume a conversation under another account or in another home (asks first)
@@ -146,6 +147,15 @@ is asked once a minute while the menu bar app, `fleet watch` or `fleet stuck --f
 nothing of Fleet's stays running on it. If a plain shell there doesn't find Fleet, add
 `--first '<line that sets it up>'` or `--fleet <path>`. When a machine doesn't answer,
 Fleet says since when, instead of telling you that nothing needs you.
+
+To go on with a conversation on another computer, use `fleet move <session> --to build`,
+or **Continue elsewhere…** on a session in the app. `--to here` brings it back. Fleet finds
+the project there or clones it from where it is pushed, copies the conversation and starts
+the agent, which is told where the project is now. First it shows you what would stay
+behind: files that aren't committed, commits that aren't pushed. The conversation can hold
+secrets the agent has read, and that computer then has a copy. Only Claude Code can take a
+whole conversation along; other agents start with a brief, as does `--fresh`. Fleet never
+overwrites a copy that went on by itself. Both computers need this version of Fleet.
 
 ## How it works
 

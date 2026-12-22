@@ -566,9 +566,10 @@ fn a_conversation_goes_on_on_another_computer_and_comes_back() {
     git(&ours, &["remote", "set-url", "origin", url]);
     git(&ours, &["commit", "-q", "--allow-empty", "-m", "two"]);
     std::fs::write(ours.join("notes.md"), "x").unwrap();
-    // There, the same address leads to the same place.
+    // There, only the second of its addresses works.
     let config = format!(
-        "[url \"{}\"]\n\tinsteadOf = https://example.invalid/me/shop.git\n[safe]\n\tdirectory = *\n",
+        "[url \"{}\"]\n\tinsteadOf = git@example.invalid:me/shop.git\n\
+         [url \"/nowhere\"]\n\tinsteadOf = https://example.invalid/\n[safe]\n\tdirectory = *\n",
         hub.display()
     );
     std::fs::write(t.there.join(".gitconfig"), config).unwrap();

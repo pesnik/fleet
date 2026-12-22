@@ -90,6 +90,11 @@ ask). Fleet does the ssh: don't open connections yourself.
   it only after a yes. The code has to be there already; use git to bring it.
 - `fleet show <session> --on <machine> --print` reads its screen. If it asks something,
   tell the person: never answer another agent's question for them.
+- `fleet move <session> --to <machine> --plan` shows, as JSON, what moving a conversation
+  with its project to another computer would do (`--to here` brings one back). Show the
+  person `stays_behind` and `notes`; offer to commit and push first. After their yes:
+  the same with `--yes --detach --prompt "<what to do there>"` instead of `--plan`. To
+  move your own conversation, finish your turn first: it can't go while you work.
 - `fleet continue <session> --as <account> --fresh --on <machine>` moves it to another
   account signed in on that same machine.
 

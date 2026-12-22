@@ -497,24 +497,18 @@ fn clone(from: &[String], folder: &str, branch: Option<&str>) -> Result<()> {
         std::fs::create_dir_all(d)?;
     }
     let person = std::io::stdin().is_terminal();
-    let branch = branch.filter(|b| !b.starts_with('-') && !b.chars().any(char::is_control));
-    // A branch that was never pushed isn't there: then the usual one.
-    let tries = from.iter().filter(|u| can_clone(u)).flat_map(|u| {
-        let with = branch.map(|b| (u, Some(b)));
-        with.into_iter().chain([(u, None)])
-    });
+    let from: Vec<&String> = from.iter().filter(|u| can_clone(u)).collect();
+    // Every address without a question first: one may simply work. Only then
+    // may git ask a person for a password or about a new host.
+    let quiet = from.iter().map(|u| (u, false));
+    let asking = from.iter().map(|u| (u, true)).filter(|_| person);
     let mut said = vec![];
-    for (url, b) in tries {
-        eprintln!(
-            "Cloning {url}{}",
-            b.map_or(String::new(), |b| format!(" ({b})"))
-        );
+    for (url, ask) in quiet.chain(asking) {
+        eprintln!("Cloning {url}");
         let mut c = Command::new("git");
-        c.args(["-c", "core.hooksPath=/dev/null", "clone"]);
-        c.args(b.map(|b| format!("--branch={b}")));
-        c.arg("--").arg(url).arg(&to);
-        // Nobody could answer; and no login page is worth a hang.
-        if !person {
+        c.args(["-c", "core.hooksPath=/dev/null", "clone", "--"]);
+        c.arg(url).arg(&to);
+        if !ask {
             c.env("GIT_TERMINAL_PROMPT", "0")
                 .env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes")
                 .stdin(Stdio::null());
@@ -526,6 +520,12 @@ fn clone(from: &[String], folder: &str, branch: Option<&str>) -> Result<()> {
             c.output()?
         };
         if o.status.success() {
+            // One that was never pushed isn't there: then it stays on the usual
+            // one, and that is said.
+            let plain = |b: &&str| !b.starts_with('-') && !b.chars().any(char::is_control);
+            if let Some(b) = branch.filter(plain) {
+                git(&to, &["switch", "-q", b]);
+            }
             return Ok(());
         }
         let err = String::from_utf8_lossy(&o.stderr);
