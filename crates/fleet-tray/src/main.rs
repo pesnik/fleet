@@ -19,6 +19,7 @@ use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuIt
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use wry::{WebView, WebViewBuilder};
 
+mod front;
 mod pet;
 mod settings;
 
@@ -323,12 +324,19 @@ fn open_there(args: &[&str], there: Option<String>) -> Value {
     if !args.iter().all(|a| safe(a)) || there.iter().any(|m| m.chars().any(char::is_control)) {
         return json!({"ok": false, "error": "unexpected name"});
     }
-    let quote = |a: &str| format!("'{}'", a.replace('\'', "'\\''"));
-    let mut line = quote(&fleet_bin().display().to_string());
-    for a in there.as_deref().iter().chain(args) {
-        line.push(' ');
-        line.push_str(&quote(a));
-    }
+    let bin = fleet_bin().display().to_string();
+    let words = std::iter::once(bin.as_str()).chain(there.as_deref());
+    let words: Vec<String> = words
+        .chain(args.iter().copied())
+        .map(str::to_string)
+        .collect();
+    in_terminal(&words)
+}
+
+/// Run a command in a new terminal window, each word quoted for the shell.
+fn in_terminal(words: &[String]) -> Value {
+    let quote = |a: &String| format!("'{}'", a.replace('\'', "'\\''"));
+    let mut line = words.iter().map(quote).collect::<Vec<_>>().join(" ");
     if line.len() > 900 {
         match as_script(&line) {
             Ok(l) => line = l,
@@ -383,8 +391,14 @@ fn show_here(session: &str) -> Value {
             .find(|s| s["session_id"] == session && s["machine"].is_null())
             .and_then(|s| u32::try_from(s["pid"].as_u64()?).ok())
     });
-    match pid.map(pet::bring_forward) {
-        Some(Ok(())) => json!({"ok": true}),
+    bring_forward(pid)
+}
+
+/// Turn to a session on this computer: its pane or tab, and its window.
+fn bring_forward(pid: Option<u32>) -> Value {
+    match pid.map(front::show) {
+        Some(Ok(front::Shown::Yes)) => json!({"ok": true}),
+        Some(Ok(front::Shown::Attach(command))) => in_terminal(&command),
         Some(Err(e)) => json!({"ok": false, "error": e}),
         None => json!({"ok": false, "error": "It isn't running any more."}),
     }
@@ -429,13 +443,7 @@ fn take_step(overview: &Value, id: &str, step: &str) -> Value {
                 _ => json!({"ok": false, "error": "unexpected command"}),
             }
         }
-        "show" => match s["pid"].as_u64().and_then(|p| u32::try_from(p).ok()) {
-            Some(pid) => match pet::bring_forward(pid) {
-                Ok(()) => json!({"ok": true}),
-                Err(e) => json!({"ok": false, "error": e}),
-            },
-            None => json!({"ok": false, "error": "It isn't running any more."}),
-        },
+        "show" => bring_forward(s["pid"].as_u64().and_then(|p| u32::try_from(p).ok())),
         "wait" => run_fleet(&["stuck".into(), "--dismiss".into(), id.into()]),
         _ => json!({"ok": false, "error": "unknown step"}),
     }
