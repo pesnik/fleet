@@ -324,9 +324,14 @@ impl AgentAdapter for OpenCode {
         fleet_core::shared_skills_dir()
     }
 
+    fn login_args(&self, _browser: bool) -> Vec<String> {
+        vec!["auth".into(), "login".into()]
+    }
+
+    /// Signing in needs no server, so not the flag that starts one of its own.
     fn login_command(&self, home: &Home) -> LaunchSpec {
         let mut l = self.launch_command(home, &[]);
-        l.args = vec!["auth".into(), "login".into()];
+        l.args = self.login_args(true);
         l
     }
 

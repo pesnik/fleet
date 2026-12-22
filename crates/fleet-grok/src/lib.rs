@@ -576,8 +576,14 @@ impl AgentAdapter for GrokBuild {
         fleet_core::shared_skills_dir()
     }
 
-    fn login_command(&self, home: &Home) -> LaunchSpec {
-        self.launch_command(home, &["login".into()])
+    /// Its browser login waits for an answer on this computer's own port, which
+    /// a browser elsewhere can't give; the device login shows a code instead.
+    fn login_args(&self, browser: bool) -> Vec<String> {
+        let mut a = vec!["login".to_string()];
+        if !browser {
+            a.push("--device-auth".into());
+        }
+        a
     }
 
     fn launch_command(&self, home: &Home, args: &[String]) -> LaunchSpec {

@@ -123,6 +123,26 @@ fn short_title(t: &str) -> String {
     }
 }
 
+pub fn machines(typed: &OsStr) -> Vec<CompletionCandidate> {
+    let all = store().and_then(|s| s.machines().ok()).unwrap_or_default();
+    all.into_iter()
+        .filter_map(|m| offer(&m.name, m.way.reach, typed))
+        .collect()
+}
+
+/// Sessions running now, here and on other machines.
+pub fn running(typed: &OsStr) -> Vec<CompletionCandidate> {
+    let all = store().and_then(|s| crate::machines::sessions(&s, true, false).ok());
+    let all = all.unwrap_or_default().into_iter();
+    all.filter_map(|s| {
+        let id: String = s.session.session_id.chars().take(8).collect();
+        let title = short_title(&fleet_core::stuck::title(&s));
+        let on = s.machine.map_or(String::new(), |m| format!(" on {m}"));
+        offer(&id, format!("{title}{on}"), typed)
+    })
+    .collect()
+}
+
 pub fn agents(typed: &OsStr) -> Vec<CompletionCandidate> {
     let Some(store) = store() else {
         return vec![];

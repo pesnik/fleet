@@ -182,8 +182,14 @@ pub trait AgentAdapter: Send + Sync {
         cursor: Option<&serde_json::Value>,
     ) -> anyhow::Result<ActivityBatch>;
 
+    /// Arguments of the agent's own sign-in. `browser`: whether one can open
+    /// where this runs; without it, the agent's way that needs none.
+    fn login_args(&self, browser: bool) -> Vec<String>;
+
     /// The agent's own sign-in command for this home.
-    fn login_command(&self, home: &Home) -> LaunchSpec;
+    fn login_command(&self, home: &Home) -> LaunchSpec {
+        self.launch_command(home, &self.login_args(browser_here()))
+    }
 
     /// Start the agent in this home, passing `args` through.
     fn launch_command(&self, home: &Home, args: &[String]) -> LaunchSpec;
@@ -227,6 +233,22 @@ pub trait AgentAdapter: Send + Sync {
     }
 }
 
+/// Whether a sign-in could open a browser for the person at this terminal: not
+/// over ssh, where it would open on the wrong side or not at all, and not on a
+/// Linux without a desktop.
+pub fn browser_here() -> bool {
+    could_open_browser(
+        |k| std::env::var_os(k).is_some_and(|v| !v.is_empty()),
+        cfg!(target_os = "linux"),
+    )
+}
+
+fn could_open_browser(set: impl Fn(&str) -> bool, linux: bool) -> bool {
+    let ssh = set("SSH_CONNECTION") || set("SSH_TTY");
+    let desktop = !linux || set("DISPLAY") || set("WAYLAND_DISPLAY") || set("WSL_DISTRO_NAME");
+    !ssh && desktop
+}
+
 /// Where the Agent Skills convention keeps a person's skills, for agents that
 /// follow it.
 pub fn shared_skills_dir() -> Option<PathBuf> {
@@ -253,5 +275,20 @@ impl Registry {
     }
     pub fn get(&self, id: &str) -> Option<&Arc<dyn AgentAdapter>> {
         self.adapters.iter().find(|a| a.manifest().id == id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::could_open_browser;
+
+    #[test]
+    fn a_browser_opens_only_where_the_person_sits() {
+        let with = |vars: &'static [&'static str]| move |k: &str| vars.contains(&k);
+        assert!(could_open_browser(with(&[]), false));
+        assert!(!could_open_browser(with(&["SSH_CONNECTION"]), false));
+        assert!(!could_open_browser(with(&[]), true));
+        assert!(could_open_browser(with(&["DISPLAY"]), true));
+        assert!(!could_open_browser(with(&["DISPLAY", "SSH_TTY"]), true));
     }
 }

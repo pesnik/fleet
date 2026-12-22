@@ -972,7 +972,7 @@ mod tests {
                 cursor: serde_json::json!(n + 1),
             })
         }
-        fn login_command(&self, _: &Home) -> LaunchSpec {
+        fn login_args(&self, _: bool) -> Vec<String> {
             unimplemented!()
         }
         fn launch_command(&self, _: &Home, _: &[String]) -> LaunchSpec {

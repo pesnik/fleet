@@ -3,6 +3,7 @@
 
 pub mod adapter;
 pub mod host;
+pub mod machine;
 pub mod model;
 pub mod pick;
 pub mod store;
@@ -10,8 +11,8 @@ pub mod stuck;
 pub mod sync;
 
 pub use adapter::{
-    shared_skills_dir, ActivityBatch, AdapterManifest, AgentAdapter, ContinuePlan, Fit, LaunchSpec,
-    LimitMode, LoginModel, PluginHost, Registry,
+    browser_here, shared_skills_dir, ActivityBatch, AdapterManifest, AgentAdapter, ContinuePlan,
+    Fit, LaunchSpec, LimitMode, LoginModel, PluginHost, Registry,
 };
 pub use host::Host;
 pub use model::*;

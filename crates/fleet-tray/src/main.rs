@@ -42,6 +42,8 @@ enum UserEvent {
     Tick,
     /// What `fleet stuck --follow` says now.
     Overview(Value),
+    /// The other machines were asked.
+    Machines(Value),
     PetIpc(String),
 }
 
@@ -69,6 +71,11 @@ fn pick(args: &Value, key: &str, allowed: &[&str], default: &str) -> String {
     if allowed.contains(&s) { s } else { default }.to_string()
 }
 
+/// `--on=<machine>` for a request about another machine.
+fn on(args: &Value) -> Option<String> {
+    arg(args, "machine").map(|m| format!("--on={m}"))
+}
+
 /// The fleet commands the panel may run.
 fn command_for(cmd: &str, args: &Value) -> Result<Vec<String>, String> {
     let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
@@ -78,7 +85,50 @@ fn command_for(cmd: &str, args: &Value) -> Result<Vec<String>, String> {
         "probe" => v(&["status", "--json", "--refresh", "--max-age", "60"]),
         "sessions" => v(&["sessions", "--json"]),
         "recent" => v(&["sessions", "--recent", "--json", "--limit", "40"]),
-        "pick" => v(&["pick", "--json"]),
+        "pick" => v(&["pick", "--json", "--anywhere"]),
+        "machines" => v(&["machines", "--json"]),
+        "found" => v(&["machines", "found", "--json"]),
+        "machineadd" => {
+            let mut a = v(&["machines", "add", "--json"]);
+            for k in ["ssh", "via", "first", "fleet"] {
+                if let Some(x) = arg(args, k) {
+                    a.push(format!("--{k}={x}"));
+                }
+            }
+            if args["anyway"] == true {
+                a.push("--anyway".into());
+            }
+            a.push(need("name")?);
+            a
+        }
+        "machinecheck" => vec![
+            "machines".into(),
+            "check".into(),
+            "--json".into(),
+            need("machine")?,
+        ],
+        "machinepause" | "machineresume" | "machineremove" => vec![
+            "machines".into(),
+            cmd.trim_start_matches("machine").into(),
+            need("machine")?,
+        ],
+        "startthere" => {
+            // In the background there; the panel shows it once it runs.
+            let mut a = v(&["run", "--detach"]);
+            a.push(format!("--on={}", need("machine")?));
+            if let Some(f) = arg(args, "folder") {
+                a.push(format!("--in={f}"));
+            }
+            a.push(need("account")?);
+            if let Some(t) = args["task"]
+                .as_str()
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+            {
+                a.extend(["--".into(), t.chars().take(8000).collect()]);
+            }
+            a
+        }
         "stuck" => v(&["stuck", "--json"]),
         "policy" => vec![
             "accounts".into(),
@@ -117,8 +167,11 @@ fn command_for(cmd: &str, args: &Value) -> Result<Vec<String>, String> {
             }
             a
         }
-        "adopt" => vec!["homes".into(), "adopt".into(), need("home")?],
-        "ignore" => vec!["homes".into(), "ignore".into(), need("home")?],
+        "adopt" | "ignore" => {
+            let mut a = vec!["homes".into(), cmd.into(), need("home")?];
+            a.extend(on(args));
+            a
+        }
         "brain" => match arg(args, "name") {
             Some(n) => vec!["brain".into(), "use".into(), n],
             None => v(&["brain", "off"]),
@@ -187,20 +240,27 @@ fn tell_fleet(argv: &[String], said: Option<String>) -> Value {
 /// Open a terminal running `fleet <args>`, for commands that need one: `run`,
 /// and `continue`, which shows its plan and asks before it starts.
 fn open_in_terminal(args: &[&str]) -> Value {
+    open_there(args, None)
+}
+
+/// The same, with `there` as its first argument: `--on=<machine>` from [`on`].
+fn open_there(args: &[&str], there: Option<String>) -> Value {
     // Values come from the panel: no flags (only the fixed ones), no control
     // characters; each is single-quoted for the shell, so paths with spaces work.
     let safe = |a: &str| {
         a == "--as"
             || a == "--agent"
             || a == "--fresh"
+            || a == "--on"
+            || a.starts_with("--in=")
             || (!a.is_empty() && !a.starts_with('-') && !a.chars().any(char::is_control))
     };
-    if !args.iter().all(|a| safe(a)) {
+    if !args.iter().all(|a| safe(a)) || there.iter().any(|m| m.chars().any(char::is_control)) {
         return json!({"ok": false, "error": "unexpected name"});
     }
     let quote = |a: &str| format!("'{}'", a.replace('\'', "'\\''"));
     let mut line = quote(&fleet_bin().display().to_string());
-    for a in args {
+    for a in there.as_deref().iter().chain(args) {
         line.push(' ');
         line.push_str(&quote(a));
     }
@@ -234,8 +294,10 @@ fn take_step(overview: &Value, id: &str, step: &str) -> Value {
     let Some(s) = all.and_then(|a| a.iter().find(|s| s["id"] == id)) else {
         return json!({"ok": false, "error": "That has changed since."});
     };
+    // On another machine a process number means nothing here: Fleet opens it.
+    let elsewhere = s["machine"].is_string();
     match step {
-        "move" => {
+        "move" | "show" if step == "move" || elsewhere => {
             let choices = s["choices"].as_array().cloned().unwrap_or_default();
             let cmd: Vec<&str> = choices
                 .iter()
@@ -244,7 +306,7 @@ fn take_step(overview: &Value, id: &str, step: &str) -> Value {
                 .map(|c| c.iter().filter_map(Value::as_str).collect())
                 .unwrap_or_default();
             match cmd.as_slice() {
-                ["fleet", "continue", ..] => open_in_terminal(&cmd[1..]),
+                ["fleet", "continue" | "show", ..] => open_in_terminal(&cmd[1..]),
                 _ => json!({"ok": false, "error": "unexpected command"}),
             }
         }
@@ -276,7 +338,7 @@ fn reveal(home_id: &str) -> Value {
     let homes = run_fleet(&["homes".into(), "--json".into()]);
     let path = homes["data"].as_array().and_then(|hs| {
         hs.iter()
-            .find(|h| h["id"].as_str() == Some(home_id))
+            .find(|h| h["id"].as_str() == Some(home_id) && h["machine"].is_null())
             .and_then(|h| h["path"].as_str().map(str::to_string))
     });
     let Some(path) = path else {
@@ -441,6 +503,24 @@ fn background_status(every_min: u64) -> Value {
     run_fleet(&argv)
 }
 
+/// Ask the other machines whose turn it is, on the same timer. What they say
+/// goes into Fleet's database; the panel then reads it like everything else.
+fn ask_machines(proxy: &EventLoopProxy<UserEvent>, every_min: u64) {
+    let proxy = proxy.clone();
+    std::thread::spawn(move || {
+        let mut argv: Vec<String> = ["machines", "check", "--due", "--json"]
+            .map(String::from)
+            .to_vec();
+        if every_min > 0 {
+            argv.push(format!("--max-age={}", every_min * 60));
+        }
+        let r = run_fleet(&argv);
+        if r["data"].as_array().is_some_and(|a| !a.is_empty()) {
+            let _ = proxy.send_event(UserEvent::Machines(r));
+        }
+    });
+}
+
 /// Open a web page or folder with the system's opener.
 fn open_thing(target: &str) -> Value {
     let opener = if cfg!(target_os = "macos") {
@@ -553,7 +633,7 @@ fn main() {
         .as_deref()
         .filter(|t| {
             [
-                "accounts", "sessions", "recent", "usage", "homes", "settings",
+                "accounts", "sessions", "recent", "usage", "homes", "settings", "machines",
             ]
             .contains(t)
         })
@@ -628,6 +708,7 @@ fn main() {
                     .ok();
                 let every = prefs_now.refresh_min;
                 spawn(&proxy, 0, move || background_status(every));
+                ask_machines(&proxy, every);
                 if prefs_now.pet || demo.is_some() {
                     the_pet = pet::Pet::new(target, &proxy, &prefs_now, demo.clone());
                 }
@@ -653,6 +734,7 @@ fn main() {
             Event::UserEvent(UserEvent::Tick) => {
                 let every = prefs_now.refresh_min;
                 spawn(&proxy, 0, move || background_status(every));
+                ask_machines(&proxy, every);
             }
             Event::UserEvent(UserEvent::Tray(TrayIconEvent::Click {
                 rect,
@@ -709,6 +791,10 @@ fn main() {
                 let _ =
                     webview.evaluate_script(&format!("window.fleet && fleet.push('stuck', {r})"));
                 overview = v;
+            }
+            Event::UserEvent(UserEvent::Machines(r)) => {
+                let _ =
+                    webview.evaluate_script(&format!("window.fleet && fleet.push('machines', {r})"));
             }
             Event::UserEvent(UserEvent::PetIpc(body)) => {
                 let Some(p) = &mut the_pet else { return };
@@ -891,7 +977,13 @@ fn main() {
                     "run" => match arg(&args, "account") {
                         Some(a) => {
                             window.set_visible(false);
-                            spawn(&proxy, id, move || open_in_terminal(&["run", &a]));
+                            let there = on(&args);
+                            let folder = arg(&args, "folder").map(|f| format!("--in={f}"));
+                            spawn(&proxy, id, move || {
+                                let mut argv = vec!["run", a.as_str()];
+                                argv.extend(folder.as_deref());
+                                open_there(&argv, there)
+                            });
                         }
                         None => spawn(
                             &proxy,
@@ -902,8 +994,9 @@ fn main() {
                     "addaccount" => match (arg(&args, "label"), arg(&args, "agent")) {
                         (Some(l), Some(a)) => {
                             window.set_visible(false);
+                            let there = on(&args);
                             spawn(&proxy, id, move || {
-                                open_in_terminal(&["account", "add", &l, "--agent", &a])
+                                open_there(&["account", "add", &l, "--agent", &a], there)
                             });
                         }
                         _ => spawn(
@@ -920,13 +1013,38 @@ fn main() {
                             } else {
                                 vec!["run"]
                             };
+                            let there = on(&args);
                             spawn(&proxy, id, move || {
                                 let mut a = argv;
                                 a.push(&h);
-                                open_in_terminal(&a)
+                                open_there(&a, there)
                             });
                         }
                         None => spawn(&proxy, id, || json!({"ok": false, "error": "missing home"})),
+                    },
+                    "showthere" => match (arg(&args, "session"), on(&args)) {
+                        (Some(s), Some(m)) => {
+                            window.set_visible(false);
+                            spawn(&proxy, id, move || open_there(&["show", &s], Some(m)));
+                        }
+                        _ => spawn(
+                            &proxy,
+                            id,
+                            || json!({"ok": false, "error": "missing session"}),
+                        ),
+                    },
+                    "machineshell" => match arg(&args, "machine") {
+                        Some(m) => {
+                            window.set_visible(false);
+                            spawn(&proxy, id, move || {
+                                open_in_terminal(&["machines", "shell", &m])
+                            });
+                        }
+                        None => spawn(
+                            &proxy,
+                            id,
+                            || json!({"ok": false, "error": "missing machine"}),
+                        ),
                     },
                     "reveal" => match arg(&args, "home") {
                         Some(h) => spawn(&proxy, id, move || reveal(&h)),
@@ -936,12 +1054,13 @@ fn main() {
                         (Some(sid), Some(h)) => {
                             window.set_visible(false);
                             let fresh = args["fresh"].as_bool() == Some(true);
+                            let there = on(&args);
                             spawn(&proxy, id, move || {
                                 let mut a = vec!["continue", sid.as_str(), "--as", h.as_str()];
                                 if fresh {
                                     a.push("--fresh");
                                 }
-                                open_in_terminal(&a)
+                                open_there(&a, there)
                             });
                         }
                         _ => spawn(
@@ -1022,6 +1141,32 @@ mod tests {
         assert!(command_for("label", &json!({"account": "a", "label": "-x"})).is_err());
         let u = command_for("usage", &json!({"since": "; rm", "by": "x"})).unwrap();
         assert_eq!(u, ["usage", "--json", "--since", "7d", "--by", "account"]);
+        let add = json!({"name": "build", "via": "gate", "first": ". /x; y", "fleet": "-x"});
+        let a = command_for("machineadd", &add).unwrap();
+        let want = [
+            "machines",
+            "add",
+            "--json",
+            "--via=gate",
+            "--first=. /x; y",
+            "build",
+        ];
+        assert_eq!(a, want);
+        let go = json!({"machine": "build", "account": "v:a:o", "task": "--help me"});
+        let a = command_for("startthere", &go).unwrap();
+        assert_eq!(
+            a,
+            ["run", "--detach", "--on=build", "v:a:o", "--", "--help me"]
+        );
+        assert!(command_for("startthere", &json!({"account": "a"})).is_err());
+    }
+
+    #[test]
+    fn a_process_elsewhere_is_never_looked_for_here() {
+        // Without its own command there is nothing to open, whatever the number.
+        let o = json!({"suggestions": [{"id": "x", "machine": "build", "pid": 1,
+            "choices": [{"step": "show"}]}]});
+        assert_eq!(take_step(&o, "x", "show")["error"], "unexpected command");
     }
 
     #[test]

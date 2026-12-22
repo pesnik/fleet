@@ -930,6 +930,7 @@ dependencies = [
  "fleet-grok",
  "fleet-opencode",
  "getrandom 0.2.17",
+ "glob",
  "rpassword",
  "serde",
  "serde_json",
