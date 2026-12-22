@@ -497,47 +497,6 @@ impl Pet {
     }
 }
 
-/// Bring the window an agent runs in to the front: the nearest app among the
-/// processes that started it. It works through shells and multiplexers.
-pub fn bring_forward(pid: u32) -> Result<(), String> {
-    let lost = "Its window couldn't be found.".to_string();
-    if !cfg!(target_os = "macos") {
-        return Err(lost);
-    }
-    let mut pid = pid;
-    for _ in 0..24 {
-        let out = Command::new("ps")
-            .args(["-o", "ppid=,comm=", "-p", &pid.to_string()])
-            .output()
-            .map_err(|e| e.to_string())?;
-        let line = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        let Some((parent, program)) = line.split_once(' ') else {
-            break;
-        };
-        if let Some(app) = app_of(program.trim()) {
-            let ok = Command::new("open").arg(app).status();
-            return match ok {
-                Ok(s) if s.success() => Ok(()),
-                _ => Err(lost),
-            };
-        }
-        match parent.parse() {
-            Ok(p) if p > 1 => pid = p,
-            _ => break,
-        }
-    }
-    Err(lost)
-}
-
-/// The outermost app bundle a program is in.
-fn app_of(program: &str) -> Option<&str> {
-    if !program.contains(".app/Contents/MacOS/") {
-        return None; // a helper tool shipped inside some app
-    }
-    let end = program.find(".app/")? + 4;
-    Some(&program[..end])
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -603,14 +562,6 @@ mod tests {
             assert!(!code.contains("</script"));
         }
         assert!(page.contains("KIND='grey'"));
-    }
-
-    #[test]
-    fn finds_the_app_around_a_terminal() {
-        let ghostty = "/Applications/Ghostty.app/Contents/MacOS/ghostty";
-        assert_eq!(app_of(ghostty), Some("/Applications/Ghostty.app"));
-        assert_eq!(app_of("-/bin/zsh"), None);
-        assert_eq!(app_of("/Applications/X.app/Contents/Resources/bin/x"), None);
     }
 
     #[test]
