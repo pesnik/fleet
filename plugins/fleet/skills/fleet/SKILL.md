@@ -1,6 +1,6 @@
 ---
 name: fleet
-description: See every coding agent and account on this machine, their usage limits and their sessions, with the fleet CLI. Use when a session hit or is near a usage limit, when choosing which account or which agent should do new work, when a conversation must continue under another account, when asked which agents are available or which sessions are waiting, stuck or running, or when reporting token usage per account, agent, project or model.
+description: See every coding agent and account on this machine and on others the person added, their usage limits and their sessions, with the fleet CLI. Use when a session hit or is near a usage limit, when choosing which account or which agent should do new work, when a conversation must continue under another account, when asked which agents are available or which sessions are waiting, stuck or running, when work should run on another machine or server, or when reporting token usage per account, agent, project or model.
 ---
 
 # Fleet
@@ -68,6 +68,23 @@ accounts has room, or the person wants another agent on it.
 
 Two agents editing one working tree get in each other's way: give the other one
 its own worktree or branch.
+
+## Work on another machine
+
+The person may have added machines (`fleet machines --json`; add one only when they
+ask). Fleet does the ssh: don't open connections yourself.
+
+- `fleet status`, `sessions` and `stuck` with `--json` cover every machine. An entry
+  with `machine` is there, one without is here. `as_of` on a session means its machine
+  hasn't answered since: don't report it as how things are now.
+- `fleet pick --on <machine> --json`: the accounts that can work there.
+- `fleet run <account> --on <machine> --in <folder there> --detach -- "<task>"` starts an
+  agent there in the background. Same rule as for any other agent: propose it, and start
+  it only after a yes. The code has to be there already; use git to bring it.
+- `fleet show <session> --on <machine> --print` reads its screen. If it asks something,
+  tell the person: never answer another agent's question for them.
+- `fleet continue <session> --as <account> --fresh --on <machine>` moves it to another
+  account signed in on that same machine.
 
 ## Rules
 

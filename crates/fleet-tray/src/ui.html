@@ -298,7 +298,7 @@ async function loadProviders(){
 function loadAll(){load('machines');load('status');load('pick');load('stuck');load('sessions');load('homes');if(S.tab==='sessions'&&S.sview==='recent')load('recent');if(S.tab==='usage')load('usage')}
 
 function tabs(){
-  const waiting=(S.sessions||[]).filter(s=>s.status==='waiting'||s.status==='limited').length;
+  const waiting=(S.sessions||[]).filter(s=>!s.as_of&&(s.status==='waiting'||s.status==='limited')).length;
   const proposed=S.status?.proposed_homes||0;
   const t=[['accounts','Accounts',0],['sessions','Sessions',waiting],['usage','Usage',0],['homes','Homes',proposed]];
   $('#nav').style.display=['settings','brain','machines'].includes(S.tab)?'none':'';
@@ -380,7 +380,7 @@ function vAccounts(){
   const st=S.status;if(!st)return S.err.status?`<div class="err">${esc(S.err.status)}</div>`:`<div class="empty"><span class="spin"></span></div>`;
   let h=agentFilter();
   for(const s of S.stuck?.suggestions||[])if(shows(s.agent))h+=stuckCard(s);
-  for(const m of S.machines)if(!['ok','late','paused'].includes(m.state))h+=`<div class="note row"><span style="flex:1">${mstate(m)}. What it shows is from then.</span><button class="small" data-act="mcheck" data-m="${esc(m.name)}">${S.busy['m:'+m.name]?'<span class="spin"></span>':'Try again'}</button></div>`;
+  for(const m of S.machines)if(!['ok','late','paused'].includes(m.state))h+=`<div class="note row"><span style="flex:1">${mstate(m)}. Its rows show how things were then.</span><button class="small" data-act="mcheck" data-m="${esc(m.name)}">${S.busy['m:'+m.name]?'<span class="spin"></span>':'Try again'}</button></div>`;
   const prop=S.homes?S.homes.filter(x=>x.status==='proposed'&&!x.machine&&shows(x.agent)).length:st.proposed_homes;
   if(prop>0)h+=`<div class="banner"><div style="flex:1"><b>${prop} more folders found</b><div class="small mut">Fleet only reads folders you confirm. Follow them to see every account.</div></div><button class="pri" data-act="adoptall">Follow all</button></div>`;
   if(S.err.probe)h+=`<div class="err">${esc(S.err.probe)}</div>`;
@@ -459,7 +459,7 @@ function vSessions(){
   if(!S.sessions)return S.err.sessions?`<div class="err">${esc(S.err.sessions)}</div>`:`<div class="empty"><span class="spin"></span></div>`;
   const rank=s=>s.status==='limited'?2:s.status==='waiting'?1:0;
   const mine=S.sessions.filter(s=>shows(s.agent));let list=[...mine].sort((a,b)=>rank(b)-rank(a)||Date.parse(b.status_updated_at||0)-Date.parse(a.status_updated_at||0));
-  const w=list.filter(s=>s.status==='waiting').length,lim=list.filter(s=>s.status==='limited').length;
+  const w=list.filter(s=>!s.as_of&&s.status==='waiting').length,lim=list.filter(s=>!s.as_of&&s.status==='limited').length;
   if(S.sview==='waiting')list=list.filter(s=>s.status==='waiting'||s.status==='limited');
   let h=agentFilter()+`<div class="row" style="margin-bottom:6px"><div class="small mut" style="flex:1">${mine.length} running · ${w} waiting${lim?` · <span style="color:var(--bad-text)">${lim} at a limit</span>`:''}</div>${viewSeg()}</div>`;
   if(!list.length)return h+`<div class="empty">No ${S.sview==='waiting'?'waiting ':'running '}sessions.</div>`;
@@ -619,7 +619,9 @@ function mstate(m){
   if(m.state==='no_fleet'||m.state==='bad_answer')return `${n}: ${why}, ${seen(m)}`;
   return `Can’t reach ${n} (${why}), ${seen(m)}`;
 }
-function openMachines(){if(!['settings','machines'].includes(S.tab))S.prev=S.tab;S.tab='machines';S.mf=S.machines.length?null:{is:'add',name:''};load('machines');load('found');render();$('#main').scrollTop=0}
+function openMachines(){if(!['settings','machines'].includes(S.tab))S.prev=S.tab;S.tab='machines';S.mf=null;load('found');render();$('#main').scrollTop=0;
+  // Straight to the form when there is nothing to list yet.
+  load('machines').then(()=>{if(S.tab==='machines'&&!S.machines.length&&!S.mf){S.mf={is:'add'};render()}})}
 const mfield=(k,ph,more='')=>`<input class="field" data-mf="${k}" value="${esc(S.mf[k]||'')}" placeholder="${esc(ph)}" aria-label="${esc(ph)}" spellcheck="false" autocomplete="off" ${more}>`;
 function mForm(){
   const f=S.mf,err=f.err?`<div class="err">${esc(f.err)}</div>`:'';
@@ -656,7 +658,7 @@ function vMachines(){
     const accts=(S.status?.accounts||[]).filter(a=>a.homes_now.some(x=>x.machine===m.name)),homes=(S.homes||[]).filter(x=>x.machine===m.name);
     h+=`<div class="card"><div class="row"><span class="dot ${ok?'busy':m.state==='paused'||m.state==='never'?'idle':'limited'}" style="margin:0 2px"></span><div class="name" style="flex:1">${n}</div>`+
       (m.state==='paused'?`<button class="small" data-act="mresume" data-m="${n}">${busy?'<span class="spin"></span>':'Resume'}</button>`:`<button class="small" data-act="mcheck" data-m="${n}">${busy?'<span class="spin"></span>':ok?'Check':'Try again'}</button>`)+`</div>`+
-      `<div class="small" style="margin-top:4px">${mstate(m)}${ok&&m.last_seen?` <span class="mut">· answered ${ago(m.last_seen)}</span>`:''}</div>`+
+      `<div class="small" style="margin-top:4px">${mstate(m)}${m.state==='ok'?` <span class="mut">· answered ${ago(m.last_seen)}</span>`:''}</div>`+
       `<div class="small mut" style="margin-top:2px">${[`ssh ${esc(m.ssh)}${m.via?' through '+esc(m.via):''}`,m.fleet?'Fleet '+esc(m.fleet):'',m.cores?`load ${m.load==null?'?':m.load.toFixed(1)} on ${m.cores} cores`:''].filter(Boolean).join(' · ')}</div>`;
     if(m.state!=='paused'){
       let rows='';
@@ -759,7 +761,7 @@ function vSettings(){
 function render(){
   tabs();
   const st=S.status,n=st?.accounts?.length;
-  $('#sub').textContent=st?`${n} account${n===1?'':'s'} · ${(S.sessions||[]).length} sessions${S.machines.length?` · with ${S.machines.length===1?S.machines[0].name:S.machines.length+' machines'}`:''}`:'loading…';
+  $('#sub').textContent=st?`${n} account${n===1?'':'s'} · ${(S.sessions||[]).length} session${S.sessions?.length===1?'':'s'}${S.machines.length?` · with ${S.machines.length===1?S.machines[0].name:S.machines.length+' machines'}`:''}`:'loading…';
   const busy=S.busy.status||S.busy.probe;$('#refresh').innerHTML=busy?'<span class="spin"></span>':I.refresh;
   $('#foot').textContent='Updated '+new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'});
   $('#gear').innerHTML=I.gear;$('#gear').classList.toggle('on',['settings','brain','machines'].includes(S.tab));

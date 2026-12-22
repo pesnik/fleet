@@ -55,6 +55,7 @@ pub enum MachinesCmd {
     },
     /// Ask machines now how things are there (all of them, or those named).
     Check {
+        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::completions::machines))]
         machines: Vec<String>,
         /// Only those whose turn it is (for the menu bar app).
         #[arg(long, hide = true)]
@@ -66,13 +67,25 @@ pub enum MachinesCmd {
         json: bool,
     },
     /// Stop asking a machine, and leave it out of every list, until `resume`.
-    Pause { machine: String },
+    Pause {
+        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::completions::machines))]
+        machine: String,
+    },
     /// Ask a paused machine again.
-    Resume { machine: String },
+    Resume {
+        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::completions::machines))]
+        machine: String,
+    },
     /// Forget a machine. Nothing changes on it.
-    Remove { machine: String },
+    Remove {
+        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::completions::machines))]
+        machine: String,
+    },
     /// Open a shell there, with Fleet and the agents in reach.
-    Shell { machine: String },
+    Shell {
+        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::completions::machines))]
+        machine: String,
+    },
     /// Names in your ssh config that aren't added yet.
     Found {
         #[arg(long)]
@@ -1320,7 +1333,7 @@ fn configured() -> Vec<String> {
             match w.next().map(str::to_lowercase).as_deref() {
                 Some("host") => out.extend(
                     w.map(|n| n.trim_matches('"').to_string())
-                        .filter(|n| !n.contains(['*', '?', '!', '%'])),
+                        .filter(|n| !n.contains(['*', '?', '!', '%', ','])),
                 ),
                 Some("include") if depth < 4 => {
                     for p in w {
