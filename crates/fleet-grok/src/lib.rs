@@ -576,6 +576,13 @@ impl AgentAdapter for GrokBuild {
         fleet_core::shared_skills_dir()
     }
 
+    fn program(&self) -> Option<fleet_core::adapter::Program> {
+        Some(fleet_core::adapter::Program {
+            name: "grok",
+            install: "curl -fsSL https://x.ai/cli/install.sh | bash",
+        })
+    }
+
     /// Its browser login waits for an answer on this computer's own port, which
     /// a browser elsewhere can't give; the device login shows a code instead.
     fn login_args(&self, browser: bool) -> Vec<String> {

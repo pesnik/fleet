@@ -9,6 +9,7 @@ use crate::{print_json, AccountCmd, Cmd, HomesCmd};
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::{DateTime, Utc};
 use clap::Subcommand;
+use fleet_core::adapter::Program;
 use fleet_core::machine::{
     clean_text, homes_there, merge_accounts, next_hop, quote, read_report, sessions_there,
     trouble_in, Machine, Report, Trouble, Way, MARK,
@@ -16,7 +17,7 @@ use fleet_core::machine::{
 use fleet_core::store::{
     default_db_path, AccountView, HomeRef, HomeStatus, HomeView, SessionView, Store,
 };
-use fleet_core::{LaunchSpec, SessionStatus};
+use fleet_core::{AgentAdapter, LaunchSpec, LoginModel, SessionStatus};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -50,6 +51,12 @@ pub enum MachinesCmd {
         /// Add it even if it doesn't answer now.
         #[arg(long)]
         anyway: bool,
+        /// If Fleet isn't there, put it in ~/.local/bin there. Needs no sudo.
+        #[arg(long)]
+        install: bool,
+        /// If Fleet isn't there, say so as data (for the menu bar app).
+        #[arg(long, hide = true)]
+        offer: bool,
         #[arg(long)]
         json: bool,
     },
@@ -63,6 +70,23 @@ pub enum MachinesCmd {
         /// Also have the agents there read limits again that are older than this many seconds.
         #[arg(long, value_name = "SECONDS")]
         max_age: Option<i64>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Install Fleet there or bring it to this version, or install agents there.
+    /// Everything goes in your home folder; nothing needs sudo.
+    Install {
+        #[arg(add = clap_complete::engine::ArgValueCompleter::new(crate::completions::machines))]
+        machine: String,
+        /// Install this agent instead, with its maker's own installer. Can be repeated.
+        #[arg(long, add = clap_complete::engine::ArgValueCompleter::new(crate::completions::agents))]
+        agent: Vec<String>,
+        /// Send this Fleet instead of downloading one: a release archive or a program.
+        #[arg(long, value_name = "FILE", conflicts_with = "agent")]
+        file: Option<std::path::PathBuf>,
+        /// Don't ask first.
+        #[arg(long)]
+        yes: bool,
         #[arg(long)]
         json: bool,
     },
@@ -120,6 +144,39 @@ pub struct MachineView {
     pub accounts: usize,
     pub not_signed_in: Vec<HomeRef>,
     pub proposed_homes: usize,
+    /// Whether tmux is there: without it, work ends with the connection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tmux: Option<bool>,
+    /// Agents that aren't installed there, by id.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing_agents: Vec<String>,
+    /// Fleet there is older than this one.
+    #[serde(default)]
+    pub outdated: bool,
+}
+
+/// The agents' ids and names, with the program each needs.
+fn programs() -> Vec<(&'static str, &'static str, Program)> {
+    let reg = crate::bare_registry();
+    let known = reg.adapters().iter().filter_map(|a| {
+        let m = a.manifest();
+        Some((m.id, m.name, a.program()?))
+    });
+    known.collect()
+}
+
+/// Whether a program is there, if that is known.
+fn has(m: &Machine, program: &str) -> Option<bool> {
+    let has = m.report.as_ref()?.machine.has.as_ref()?;
+    Some(has.iter().any(|p| p == program))
+}
+
+fn older(there: &str) -> bool {
+    let n = |v: &str| -> Option<Vec<u32>> {
+        let v = v.split(['-', '+']).next()?;
+        v.split('.').map(|x| x.parse().ok()).collect()
+    };
+    matches!((n(there), n(env!("CARGO_PKG_VERSION"))), (Some(a), Some(b)) if a < b)
 }
 
 fn view(m: &Machine, now: DateTime<Utc>) -> MachineView {
@@ -169,6 +226,13 @@ fn view(m: &Machine, now: DateTime<Utc>) -> MachineView {
             .iter()
             .filter(|h| h.home.status == HomeStatus::Proposed)
             .count(),
+        tmux: has(m, "tmux"),
+        missing_agents: programs()
+            .into_iter()
+            .filter(|(_, _, p)| has(m, p.name) == Some(false))
+            .map(|(id, _, _)| id.to_string())
+            .collect(),
+        outdated: older(&r.machine.fleet),
     }
 }
 
@@ -224,21 +288,30 @@ fn last_line(b: &[u8]) -> String {
     clean_text(l.unwrap_or("").trim())
 }
 
-/// Run `ssh` with `script` on its standard input; what it printed.
+/// Run `script` there; what it printed.
 fn talk(way: &Way, script: &str, patience: Duration) -> Result<String, (Trouble, String)> {
+    talk_with(way, "sh -s", script.as_bytes().to_vec(), patience)
+}
+
+/// Run `command` there with `input` on its standard input; what it printed.
+pub(crate) fn talk_with(
+    way: &Way,
+    command: &str,
+    input: Vec<u8>,
+    patience: Duration,
+) -> Result<String, (Trouble, String)> {
     let odd = |e: std::io::Error| (Trouble::Unreachable, format!("cannot run ssh: {e}"));
     let mut child = Command::new("ssh")
-        .args(way.ssh(false, "sh -s"))
+        .args(way.ssh(false, command))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(odd)?;
     let mut stdin = child.stdin.take();
-    let script = script.to_string();
     std::thread::spawn(move || {
         if let Some(mut i) = stdin.take() {
-            let _ = i.write_all(script.as_bytes());
+            let _ = i.write_all(&input);
         }
     });
     fn all(from: Option<impl Read + Send + 'static>) -> std::thread::JoinHandle<Vec<u8>> {
@@ -286,7 +359,9 @@ fn talk(way: &Way, script: &str, patience: Duration) -> Result<String, (Trouble,
 }
 
 fn ask(way: &Way, max_age: Option<i64>) -> Result<Report, (Trouble, String)> {
-    let said = talk(way, &way.report_script(max_age), PATIENCE)?;
+    let mut names = vec!["tmux"];
+    names.extend(programs().iter().map(|(_, _, p)| p.name));
+    let said = talk(way, &way.report_script(max_age, &names), PATIENCE)?;
     read_report(&said, Utc::now()).map_err(|e| match e.to_string().as_str() {
         "no fleet there" => (
             Trouble::NoFleet,
@@ -555,7 +630,7 @@ pub fn account_key(store: &Store, said: &str) -> Result<String> {
 /// A terminal type the other machine may never have heard of.
 const TERM: &str = "infocmp \"$TERM\" >/dev/null 2>&1 || { TERM=xterm-256color; export TERM; }\n";
 
-fn sh(script: &str) -> String {
+pub(crate) fn sh(script: &str) -> String {
     format!("sh -c {}", quote(script))
 }
 
@@ -663,6 +738,13 @@ fn start(m: &Machine, s: &Start) -> Result<u8> {
         return Ok(0);
     }
     if s.detach {
+        if has(m, "tmux") == Some(false) {
+            bail!(
+                "tmux isn't installed on {0}, so nothing can keep running there without a terminal. \
+                 Someone who can install packages there can add it; until then, leave out --detach.",
+                m.name
+            );
+        }
         let said = talk(&m.way, &script, Duration::from_secs(45))
             .map_err(|(_, why)| anyhow!("{}: {why}", m.name))?;
         if !said.lines().any(|l| l == "started") {
@@ -679,7 +761,11 @@ fn start(m: &Machine, s: &Start) -> Result<u8> {
     if no_terminal() {
         bail!("this opens the agent on {}, and no terminal is attached. Add --detach to start it in the background there, or --plan for the command.", m.name);
     }
-    eprintln!("On {} (it stays there if the connection drops):", m.name);
+    match has(m, "tmux") {
+        // The script says it, once it is there.
+        Some(false) => eprintln!("On {}:", m.name),
+        _ => eprintln!("On {} (it stays there if the connection drops):", m.name),
+    }
     Ok(crate::exit_code(crate::run_spec(&ssh_spec(
         &m.way,
         true,
@@ -841,6 +927,105 @@ fn sign_in(store: &Store, m: &Machine, home: &str) -> Result<u8> {
     Ok(code)
 }
 
+/// Sign one account in on a machine, and call it what the person calls it.
+fn account_there(
+    store: &Store,
+    name: &str,
+    w: &crate::Wanted,
+    home: Option<&std::path::Path>,
+) -> Result<u8> {
+    let m = store.machine(name)?;
+    let a = &w.agent;
+    let (id, called) = (a.manifest().id, a.manifest().name);
+    if let Some(p) = a.program() {
+        if has(&m, p.name) == Some(false) && !agent_there(&m, a.as_ref())? {
+            println!("Skipped: {called} isn't installed on {name}.");
+            return Ok(1);
+        }
+    }
+    let r = m.report.clone().unwrap_or_default();
+    let of_agent = |h: &&HomeView| h.home.agent == id && h.home.status == HomeStatus::Followed;
+    if a.login_model() == LoginModel::PerProvider {
+        let h = r.homes.iter().find(of_agent).with_context(|| {
+            format!("Fleet doesn't see {called}'s folder on {name} yet: start {called} there once")
+        })?;
+        return sign_in(store, &m, &h.home.id);
+    }
+    let was = names(&accounts(store, Utc::now())?);
+    // The agent's own folder first, if nobody is in it.
+    let own = |h: &&HomeView| of_agent(h) && h.home.layout == "default";
+    let own = r.homes.iter().find(own);
+    let empty = own.filter(|h| matches!(&h.current, Some(c) if c.account.is_none()));
+    let code = if let (Some(h), None) = (empty, home) {
+        sign_in(store, &m, &h.home.id)?
+    } else if r.machine.format == 0 && a.login_args(true) != a.login_args(false) {
+        // That Fleet would wait for a browser. The agent's own folder needs no
+        // Fleet to sign in to, as long as nobody is in it.
+        if own.is_some() {
+            bail!(
+                "the Fleet on {name} is too old to add another {called} account without a browser. \
+                 Update it first: fleet machines install {name}"
+            );
+        }
+        let program = a.manifest().runs.first().cloned();
+        attached_to(&m, program.as_deref(), &a.login_args(false))?
+    } else {
+        let mut args: Vec<String> = ["account", "add", &w.label, "--agent", id]
+            .map(String::from)
+            .into();
+        if let Some(h) = home {
+            args.push(format!("--home={}", h.display()));
+        }
+        attached(&m, &args)?
+    };
+    after(store, &m);
+    // The name goes to an account that is new here, as it would locally.
+    let new: Vec<_> = accounts_at(store, Place::On(name), Utc::now())?
+        .into_iter()
+        .filter(|a| !was.contains_key(&a.account))
+        .collect();
+    if let [one] = new.as_slice() {
+        if store.set_label(&one.account, &w.label).is_ok() {
+            println!("Called '{}' here too.", w.label);
+        }
+    }
+    Ok(code)
+}
+
+/// Offer an agent's own installer there; whether the agent is there after it.
+fn agent_there(m: &Machine, a: &dyn AgentAdapter) -> Result<bool> {
+    let called = a.manifest().name;
+    let p = a
+        .program()
+        .with_context(|| format!("Fleet doesn't know how to install {called}"))?;
+    println!(
+        "{called} isn't installed on {}. Its maker's own installer puts it in your home folder there, \
+         without sudo:\n  {}",
+        m.name, p.install
+    );
+    if crate::confirm("Run it there now?")? {
+        install_agent(m, a)
+    } else {
+        Ok(false)
+    }
+}
+
+/// Run an agent's own installer there, in this terminal.
+fn install_agent(m: &Machine, a: &dyn AgentAdapter) -> Result<bool> {
+    let p = a
+        .program()
+        .with_context(|| format!("Fleet doesn't know how to install {}", a.manifest().name))?;
+    // The installer's own success isn't enough: a failed download pipes nothing
+    // into a shell that then succeeds.
+    let script = format!(
+        "{}{TERM}{}\nhash -r 2>/dev/null; command -v {} >/dev/null",
+        m.way.prelude(),
+        p.install,
+        quote(p.name)
+    );
+    Ok(crate::run_spec(&ssh_spec(&m.way, true, &sh(&script)))? == 0)
+}
+
 /// `--on <machine>`: the same command, for there.
 pub fn on(cmd: Cmd, name: &str) -> Result<u8> {
     let store = Store::open_default()?;
@@ -969,49 +1154,19 @@ pub fn on(cmd: Cmd, name: &str) -> Result<u8> {
             relayed(&m, &typed())
         }
         Cmd::Account {
-            cmd: AccountCmd::Add { label, agent, .. },
+            cmd:
+                AccountCmd::Add {
+                    labels,
+                    agent,
+                    home,
+                },
         } => {
             let m = heard_lately(&store, name, None)?;
-            let old = m.report.as_ref().is_some_and(|r| r.machine.format == 0);
-            let reg = crate::registry(&store, None);
-            let there = |id: &str| {
-                let homes = m.report.iter().flat_map(|r| &r.homes);
-                homes
-                    .filter(|h| h.home.agent == id && h.home.layout == "default")
-                    .find_map(|h| h.current.as_ref()?.account_name.clone())
-            };
-            let mut args = typed();
-            let mut program = None;
-            if let (true, Some(a)) = (old, &agent) {
-                let a = crate::agent_named(&reg, a)?;
-                let (id, called) = (a.manifest().id, a.manifest().name);
-                if a.login_args(true) != a.login_args(false) {
-                    // That Fleet would wait for a browser. The agent's own folder
-                    // needs no Fleet to sign in to, as long as nobody is in it.
-                    if let Some(who) = there(id) {
-                        bail!(
-                            "{called} is signed in on {name} as {who}, and the Fleet there is too old to add a \
-                             second one without a browser. Update Fleet there first."
-                        );
-                    }
-                    program = a.manifest().runs.first().cloned();
-                    args = a.login_args(false);
-                }
-            }
-            let was = names(&accounts(&store, now)?);
-            let code = attached_to(&m, program.as_deref(), &args)?;
-            after(&store, &m);
-            // The name goes to an account that is new here, as it would locally.
-            let new: Vec<_> = accounts_at(&store, Place::On(name), Utc::now())?
-                .into_iter()
-                .filter(|a| !was.contains_key(&a.account))
-                .collect();
-            if let [one] = new.as_slice() {
-                if store.set_label(&one.account, &label).is_ok() {
-                    println!("Called '{}' here too.", label.trim());
-                }
-            }
-            Ok(code)
+            let wanted =
+                crate::accounts_wanted(&store, &labels, agent.as_deref(), home.as_deref())?;
+            crate::one_by_one(&wanted, |w| {
+                account_there(&store, &m.name, w, home.as_deref())
+            })
         }
         Cmd::Homes { cmd: Some(c), .. } => {
             let m = heard_lately(&store, name, None)?;
@@ -1280,7 +1435,15 @@ fn as_meant(way: &mut Way) -> Result<Option<String>> {
     Ok(Some(note))
 }
 
-fn add(store: &Store, name: &str, mut way: Way, anyway: bool, json: bool) -> Result<u8> {
+struct Adding {
+    anyway: bool,
+    install: bool,
+    offer: bool,
+    json: bool,
+}
+
+fn add(store: &Store, name: &str, mut way: Way, how: &Adding) -> Result<u8> {
+    let json = how.json;
     let taken = store
         .machines()?
         .iter()
@@ -1293,16 +1456,48 @@ fn add(store: &Store, name: &str, mut way: Way, anyway: bool, json: bool) -> Res
     if let (Some(n), false) = (&note, json) {
         println!("{n}");
     }
-    let got = ask(&way, None);
+    let mut got = ask(&way, None);
+    if let (Err((Trouble::NoFleet, _)), false) = (&got, how.anyway) {
+        if let Some(p) = &way.fleet {
+            bail!("{name} wasn't added: there is no Fleet at {p} there.");
+        }
+        if how.offer && !how.install {
+            print_json(&json!({"added": false, "name": name, "needs": "fleet",
+                "place": crate::install::PLACE, "note": note}));
+            return Ok(0);
+        }
+        let ask_first = !how.install && !json && !no_terminal();
+        let question = format!(
+            "Fleet isn't installed on {name}. Put it in {} there? Needs no sudo.",
+            crate::install::PLACE
+        );
+        if how.install || (ask_first && crate::confirm(&question)?) {
+            let tell = |s: &str| {
+                if json {
+                    eprintln!("{s}")
+                } else {
+                    println!("{s}")
+                }
+            };
+            let (version, path) = crate::install::install(&way, None, &tell)
+                .with_context(|| format!("Fleet wasn't installed on {name}"))?;
+            tell(&format!("Installed Fleet {version} there, as {path}."));
+            got = ask(&way, None);
+        }
+    }
     match &got {
-        Err((kind, why)) if !anyway => {
+        Err((kind, why)) if !how.anyway => {
             let gate = way.via.as_deref().unwrap_or(&way.reach);
             let help = match kind {
                 Trouble::NeedsLogin => format!(
                     "Fleet uses your own ssh and never asks for a password: run `ssh {gate}` once and make it work with a key"
                 ),
-                Trouble::NoFleet => "Install Fleet there (https://github.com/pesnik/fleet#install). If it is there, \
-                     say where with --fleet <path>, or give the line that sets it up with --first '<line>'".into(),
+                Trouble::NoFleet => format!(
+                    "Add --install to put it in {} there, without sudo. If it is there already, say where \
+                     with --fleet <path>, or give the line that sets it up with --first '<line>'",
+                    crate::install::PLACE
+                ),
+                Trouble::Unreachable if how.offer => format!("Check that `ssh {gate}` works in a terminal"),
                 Trouble::Unreachable => format!("Check that `ssh {gate}` works, or add --anyway to keep it for later"),
                 Trouble::BadAnswer => "Run `fleet status` there to see what is wrong".into(),
             };
@@ -1339,6 +1534,76 @@ fn add(store: &Store, name: &str, mut way: Way, anyway: bool, json: bool) -> Res
             Some(h) => println!("  fleet homes login {} --on {name}", quote(&h.label)),
             None => println!("  fleet account add <name> --agent <agent> --on {name}"),
         }
+    }
+    Ok(0)
+}
+
+/// Fleet itself, or agents, on a machine that is in the list.
+fn install(
+    store: &Store,
+    name: &str,
+    agents: &[String],
+    file: Option<&std::path::Path>,
+    yes: bool,
+    json: bool,
+) -> Result<u8> {
+    let m = store.machine(name)?;
+    if m.paused {
+        bail!("{0} is paused: fleet machines resume {0}", m.name);
+    }
+    if !agents.is_empty() {
+        let reg = crate::registry(store, None);
+        let agents: Vec<_> = agents
+            .iter()
+            .map(|a| crate::agent_named(&reg, a))
+            .collect::<Result<_>>()?;
+        if no_terminal() {
+            bail!("an agent's installer runs in a terminal, and none is attached");
+        }
+        let mut code = 0;
+        for a in agents {
+            let there = if yes {
+                install_agent(&m, a.as_ref())?
+            } else {
+                agent_there(&m, a.as_ref())?
+            };
+            let (called, word) = (a.manifest().name, if there { "is" } else { "isn't" });
+            println!("{called} {word} installed on {}.", m.name);
+            code |= u8::from(!there);
+        }
+        after(store, &m);
+        return Ok(code);
+    }
+    let old = m.report.as_ref().map(|r| r.machine.fleet.clone());
+    let question = match old.filter(|v| !v.is_empty()) {
+        Some(v) => format!(
+            "{} has Fleet {v}. Replace it with {}?",
+            m.name,
+            match file {
+                Some(f) => f.display().to_string(),
+                None => env!("CARGO_PKG_VERSION").into(),
+            }
+        ),
+        None => format!("Install Fleet on {}, in {}?", m.name, crate::install::PLACE),
+    };
+    if !yes && !crate::confirm(&question)? {
+        return Ok(1);
+    }
+    let tell = |s: &str| {
+        if json {
+            eprintln!("{s}")
+        } else {
+            println!("{s}")
+        }
+    };
+    let (version, path) = crate::install::install(&m.way, file, &tell)
+        .with_context(|| format!("Fleet wasn't installed on {}", m.name))?;
+    after(store, &m);
+    let v = view(&store.machine(&m.name)?, Utc::now());
+    if json {
+        print_json(&serde_json::to_value(&v)?);
+    } else {
+        println!("{} has Fleet {version} now, at {path}.", m.name);
     }
     Ok(0)
 }
@@ -1425,6 +1690,8 @@ pub fn run(cmd: Option<MachinesCmd>, json: bool) -> Result<u8> {
             first,
             fleet,
             anyway,
+            install,
+            offer,
             json: j,
         } => {
             let some =
@@ -1435,8 +1702,21 @@ pub fn run(cmd: Option<MachinesCmd>, json: bool) -> Result<u8> {
                 first: some(first),
                 fleet: some(fleet),
             };
-            add(&store, &name, way, anyway, json || j)
+            let how = Adding {
+                anyway,
+                install,
+                offer,
+                json: json || j,
+            };
+            add(&store, &name, way, &how)
         }
+        MachinesCmd::Install {
+            machine,
+            agent,
+            file,
+            yes,
+            json: j,
+        } => install(&store, &machine, &agent, file.as_deref(), yes, json || j),
         MachinesCmd::Check {
             machines,
             due,

@@ -743,6 +743,13 @@ impl AgentAdapter for Codex {
         fleet_core::shared_skills_dir()
     }
 
+    fn program(&self) -> Option<fleet_core::adapter::Program> {
+        Some(fleet_core::adapter::Program {
+            name: "codex",
+            install: "curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_NON_INTERACTIVE=1 sh",
+        })
+    }
+
     /// Its browser login waits for an answer on this computer's own port, which
     /// a browser elsewhere can't give; the device login shows a code instead.
     fn login_args(&self, browser: bool) -> Vec<String> {

@@ -1,7 +1,6 @@
 # Several machines
 
-**Status: steps 1 and 2 are built (22 December 2026), except installing Fleet on the
-other machine.** The section below says what differs from the plan; the rest of this
+**Status: steps 1 and 2 are built (22 December 2026).** The section below says what differs from the plan; the rest of this
 page is the plan and its reasons, as written before. It extends
 [`ARCHITECTURE.md`](ARCHITECTURE.md) and replaces the sketch in
 [`RESEARCH.md`](RESEARCH.md) §8.9.
@@ -25,7 +24,14 @@ database) and `fleet-cli/src/machines.rs` (ssh, commands). The two-computer test
 | | `fleet show <session>` opens a session's screen, or prints it with `--print`, if it runs in tmux |
 | `fleet pick` over every machine | `fleet pick` is about this computer, so that nothing recommends an account that can't be used here; `--anywhere` and `--on` widen it |
 
-Not built: installing Fleet there, `report --follow`, adding up token usage over
+| Installing asks first | `fleet machines add X --install`, a question in a terminal, or **Install and add** in the app. The machine downloads this Fleet's own release; if it can't, this computer fetches the same file and sends it. Either way the checksum is compared, the program must start there once before it is put in `~/.local/bin`, and no shell profile is changed |
+| Static builds for older systems and ARM | Not yet. Fleet says that the system is too old, or that there is no build for it |
+| | `fleet machines install X` brings Fleet there to this version; one put there by Homebrew or an admin is left alone. `--file` sends a given one |
+| | An agent that isn't there is offered with its maker's own installer, never without a yes: `fleet machines install X --agent codex`, or while adding an account |
+| | `fleet account add claude:work claude:personal codex:work-codex --on X` signs several in, one after another |
+| | A report says whether tmux is there. Without it Fleet doesn't promise that work stays, and refuses `--detach` |
+
+Not built: `report --follow`, adding up token usage over
 machines, and moving a conversation from one machine to another.
 
 A machine you add is trusted about its numbers: it could say that an account of yours
