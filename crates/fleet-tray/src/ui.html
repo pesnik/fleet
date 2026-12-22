@@ -209,7 +209,7 @@ function go(tab,view){S.tab=tab;S.mf=null;if(view)S.wview=view;
   if(tab==='work'&&S.wview==='recent')load('recent');if(tab==='usage'&&!S.usage[usageKey()])load('usage');if(tab==='machines')load('found');
   render();$('#main').scrollTop=0}
 function openSettings(){
-  if(!['settings','new'].includes(S.tab))S.prev=S.tab;S.tab='settings';S.mf=null;load('settings');
+  if(!['settings','new','move'].includes(S.tab))S.prev=S.tab;S.tab='settings';S.mf=null;load('settings');
   // What fleet setup would change takes a few seconds (it asks each agent that has plugins).
   if(!S.setupplan||Date.now()-(S.planAt||0)>300000){S.planAt=Date.now();load('setupplan')}
   render();$('#main').scrollTop=0;
@@ -321,7 +321,7 @@ function loadAll(){load('machines');load('status');load('pick');load('stuck');lo
 function tabs(){
   const waiting=(S.sessions||[]).filter(needs).length,proposed=S.status?.proposed_homes||0;
   const t=[['work','Work',waiting],['accounts','Accounts',0],['machines','Machines',proposed],['usage','Usage',0]];
-  $('#nav').style.display=['settings','brain','new'].includes(S.tab)?'none':'';
+  $('#nav').style.display=['settings','brain','new','move'].includes(S.tab)?'none':'';
   $('#nav').innerHTML=t.map(([k,l,b])=>`<button data-tab="${k}" class="${S.tab===k?'on':''}">${l}${b?`<span class="badge">${b}</span>`:''}</button>`).join('');
 }
 
@@ -437,14 +437,16 @@ function contSelect(sid,homeId,always,m){
   if(!reachable(m))return '';
   const agent=homeOf(homeId,m)?.agent;
   const targets=(S.homes||[]).filter(x=>x.agent===agent&&x.status==='followed'&&x.current?.account&&x.id!==homeId&&(x.machine||'')===(m||''));
-  if(!targets.length)return '';
+  // The other computers it could go on on; this one is '' and called here.
+  const away=['',...S.machines.filter(x=>!x.paused&&reachable(x.name)).map(x=>x.name)].filter(x=>x!==(m||''));
+  if(!targets.length&&!away.length)return '';
   // Accounts by how much room they have; the folder's id says exactly where to go.
   const rank=x=>{const i=(S.pick||[]).findIndex(p=>p.account===x.current.account);return i<0?99:i};
   const full=x=>(S.pick||[]).find(p=>p.account===x.current.account&&p.verdict==='blocked');
   const opt=(x,f)=>{const p=full(x),until=p?.available_at?`, resets in ${dur((Date.parse(p.available_at)-Date.now())/1000)}`:'';
     return `<option value="${f?'fresh:':''}${esc(x.id)}">${esc(accountName(x.current.account)||x.current.account_name)}${p?` · at its limit${until}`:''} · ${esc(x.label)}</option>`};
   const list=targets.sort((a,b)=>rank(a)-rank(b)),group=(t,f)=>`<optgroup label="${t}">${list.map(x=>opt(x,f)).join('')}</optgroup>`;
-  return `<select class="cont${always?' show':''}" data-s="${esc(sid)}"${m?` data-m="${esc(m)}"`:''} title="Move this conversation to another account"><option value="">Continue as…</option>${group('Continue (re-sends the whole conversation)',false)}${group('Fresh start with a brief (cheaper)',true)}</select>`;
+  return `<select class="cont${always?' show':''}" data-s="${esc(sid)}"${m?` data-m="${esc(m)}"`:''} title="Go on with this conversation as another account or on another computer"><option value="">${away.length?'Continue elsewhere…':'Continue as…'}</option>${away.length?`<optgroup label="On another computer, with its project">${away.map(x=>`<option value="move:${esc(x)}">${esc(at(x))}…</option>`).join('')}</optgroup>`:''}${targets.length?group('Continue (re-sends the whole conversation)',false)+group('Fresh start with a brief (cheaper)',true):''}</select>`;
 }
 const viewSeg=()=>`<div class="seg">${[['now','Now'],['recent','Recent']].map(([k,l])=>`<button data-wview="${k}" class="${S.wview===k?'on':''}">${l}</button>`).join('')}</div>`;
 function vRecent(){
@@ -501,7 +503,7 @@ function vWork(){
 /* New work: what to do, and where Fleet would do it. S.mf is {is:'new', project,
    task, spots, at (the chosen one), folder, want (a machine)}. */
 function openNew({p,m,folder}){
-  if(!['settings','new'].includes(S.tab))S.prev=S.tab;
+  if(!['settings','new','move'].includes(S.tab))S.prev=S.tab;
   const f=S.mf={is:'new',project:p??null,want:m,folder:folder||'',own:folder!=null,task:'',at:0};S.tab='new';S.mnote=null;render();$('#main').scrollTop=0;
   $('[data-mf=task]')?.focus();
   call('projects').then(r=>{if(S.mf!==f)return;if(!r.ok){f.err=r.error;return render()}
@@ -552,6 +554,55 @@ async function nrun(cmd){
   const r=await call(cmd,{account:s.account,machine:s.machine,folder:f.folder,task:f.task});f.busy=null;if(S.mf!==f)return;
   if(!r.ok){f.err=r.error;return render()}
   S.mnote=cmd==='startthere'?`Started on ${s.machine}. It shows up here within a minute.`:null;go('work','now');mreload();
+}
+
+/* Going on with a conversation on another computer. S.mf is {is:'move', s, from,
+   to, plan: what Fleet says would happen, …}; '' is this computer. */
+function openMove(s,from,to){
+  if(!['settings','new','move'].includes(S.tab))S.prev=S.tab;
+  S.mf={is:'move',s,from,to,folder:'',account:'',task:'',fresh:false};S.tab='move';S.mnote=null;$('#main').scrollTop=0;vplan();
+}
+async function vplan(){
+  const f=S.mf,n=f.asked=(f.asked||0)+1;f.plan=f.err=null;render();
+  const r=await call('moveplan',{session:f.s,machine:f.from,to:f.to,folder:f.folder,account:f.account,fresh:f.fresh});
+  if(S.mf!==f||f.asked!==n)return;
+  if(r.ok)f.plan=r.data;else f.err=r.error;render();
+}
+async function vrun(cmd){
+  const f=S.mf,p=f.plan;if(!p||f.busy||(cmd==='movestart'&&!canBg(f)))return;
+  if(cmd==='movestart')f.busy=p.clone?'Cloning and starting it there, this can take minutes…':'Starting it there…';
+  f.err=null;render();
+  const r=await call(cmd,{session:f.s,machine:f.from,to:f.to,folder:f.folder,account:f.account,fresh:f.fresh,task:f.task});f.busy=null;if(S.mf!==f)return;
+  if(!r.ok){f.err=r.error;return render()}
+  S.mnote=cmd==='movestart'?`It goes on on ${f.to}. It shows up here within a minute.`:null;go('work','now');mreload();
+}
+const canBg=f=>f.to&&f.plan?.background&&!f.plan.needs&&!f.plan.working&&!!f.task.trim();
+function vMove(){
+  const f=S.mf,p=f.plan,opt=(v,l,on)=>`<option value="${esc(v)}" ${on?'selected':''}>${esc(l)}</option>`;
+  const sel=(k,label,opts)=>`<div class="row" style="margin-top:6px"><span class="small mut" style="width:62px;flex:none">${label}</span><span class="pop" style="min-width:0;flex:0 1 auto"><select data-mf="${k}" aria-label="${label}" style="max-width:100%;text-overflow:ellipsis">${opts}</select>${I.chev}</span></div>`;
+  const places=['',...S.machines.filter(x=>!x.paused).map(x=>x.name)].filter(x=>x!==f.from);
+  const s=(S.sessions||[]).find(x=>x.session_id===f.s&&(x.machine||'')===f.from);
+  let h=`<div class="row" style="margin:0 6px 8px"><b style="flex:1;font-size:13px">Continue on another computer</b><button class="small" data-act="closeset">Cancel</button></div>`;
+  const agent=p?.agent||s?.agent,who=(S.homes||[]).filter(x=>x.agent===agent&&x.status==='followed'&&x.current?.account&&(x.machine||'')===f.to);
+  h+=`<div class="card"><div class="name">${esc(p?.title||s?.name||f.s.slice(0,8))}</div><div class="small mut">${agentText(agent)}now on ${esc(at(f.from))}${p?.project?' · '+esc(p.project):''}</div>`+
+    sel('to','Computer',places.map(x=>opt(x,at(x),x===f.to)).join(''))+
+    (who.length?sel('account','Account',opt('',p?.as?`${accountName(p.account)||p.as} (Fleet’s choice)`:'Fleet chooses',!f.account)+who.map(x=>opt(x.path,`${accountName(x.current.account)||x.current.account_name} · ${x.label}`,x.path===f.account)).join('')):'')+
+    `<div class="lab">Folder on ${esc(at(f.to))}</div><div class="row">${mfield('folder',p?short(p.folder):'e.g. ~/work/shop')}</div></div>`;
+  if(f.err)h+=`<div class="err">${esc(f.err)}</div><div class="row" style="padding:0 4px"><span class="sp"></span><button class="small" data-act="vagain">Try again</button></div>`;
+  if(!p)return f.err?h:h+`<div class="empty"><span class="spin"></span><div style="margin-top:8px">Looking at the project on both computers…</div></div>`;
+  const li=[p.project?p.clone?`Clones ${p.project} from ${p.clone_from}`:`Uses the ${p.project} that is there already`:'It worked in no project: only the conversation goes',
+    p.whole?`Takes the whole conversation along${p.context_tokens?`, about ${num(p.context_tokens)} tokens`:''}`:`Starts a new conversation with a brief${p.can_move_whole?'':': '+agentName(p.agent)+' can’t take a whole one along'}`,
+    p.settings?.length?'Runs with '+p.settings.join(' '):''].filter(Boolean);
+  h+=`<div class="card"><div class="lab" style="margin-top:0">What happens</div><ul class="why">${li.map(x=>`<li>${esc(x)}</li>`).join('')}</ul>`+
+    (p.stays_behind.length?`<div class="lab">Stays behind on ${esc(at(f.from))}</div><ul class="why">${p.stays_behind.map(x=>`<li>${esc(x)}</li>`).join('')}</ul><div class="note">Commit and push it first if the agent needs it. The agent is told what is missing.</div>`:'')+
+    (p.notes.length?`<div class="lab">Good to know</div><ul class="why">${p.notes.map(x=>`<li>${esc(x)}</li>`).join('')}</ul>`:'')+
+    (p.can_move_whole?`<label class="row small" style="margin-top:8px"><input type="checkbox" data-mc="fresh" ${f.fresh?'checked':''}> Only a brief: a new conversation, cheaper</label>`:'')+`</div>`;
+  h+=`<div class="card"><div class="lab" style="margin-top:0">Next</div><textarea class="field" data-mf="task" placeholder="What should it do there? Leave it empty and it says where things stand, then waits." aria-label="Next" spellcheck="false">${esc(f.task)}</textarea></div>`;
+  if(p.working)h+=`<div class="err">It is working on ${esc(at(f.from))} right now. Let it finish or stop it first, so nothing is missing.</div>`;
+  if(p.needs)h+=`<div class="small mut" style="padding:0 6px 8px">${p.needs==='agent'?`${esc(agentName(p.agent))} isn’t installed on ${esc(at(f.to))} yet. The terminal offers to install it, then to sign in.`:f.to?`Nobody is signed in to ${esc(agentName(p.agent))} on ${esc(f.to)} yet. The terminal starts the sign-in first.`:`Nobody is signed in to ${esc(agentName(p.agent))} on this computer.`}</div>`;
+  const bg=canBg(f);
+  h+=`<div class="row" style="padding:0 4px">${f.busy?`<span class="sp"></span><span class="small mut"><span class="spin"></span> ${esc(f.busy)}</span>`:`<span class="sp"></span><button class="${bg?'':'pri'}" data-act="vopen" ${p.working||(p.needs&&!f.to)?'disabled':''}>Open in Terminal</button>${f.to&&p.background&&!p.needs?`<button class="pri" data-act="vstart" ${bg?'':`disabled title="${p.working?'It is still working':'Say what it should do first'}"`}>Start in background</button>`:''}`}</div>`;
+  return h;
 }
 
 function vUsage(){
@@ -795,6 +846,9 @@ async function mdo(act,b){
   else if(act==='nbest')nchoose(0);
   else if(act==='nopen')nrun('run');
   else if(act==='nstart')nrun('startthere');
+  else if(act==='vopen')vrun('moveopen');
+  else if(act==='vstart')vrun('movestart');
+  else if(act==='vagain')vplan();
   else if(act==='showhere'){const r=await call('showhere',{session:b.dataset.s});S.err.sessions=r.ok?null:r.error;render()}
   else if(act==='mmore'){f.more=true;render()}
   else if(act==='mname'){f.name=b.dataset.n;render()}
@@ -862,8 +916,8 @@ function render(){
   $('#sub').textContent=st?`${n} account${n===1?'':'s'} · ${(S.sessions||[]).length} session${S.sessions?.length===1?'':'s'}`:'loading…';
   const busy=S.busy.status||S.busy.probe;$('#refresh').innerHTML=busy?'<span class="spin"></span>':I.refresh;
   $('#foot').textContent='Updated '+new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'});
-  $('#gear').innerHTML=I.gear;$('#gear').classList.toggle('on',['settings','brain'].includes(S.tab));$('#new').style.display=S.tab==='new'?'none':'';
-  const v={work:vWork,accounts:vAccounts,machines:vMachines,usage:vUsage,settings:vSettings,brain:vBrain,new:vNew}[S.tab]();
+  $('#gear').innerHTML=I.gear;$('#gear').classList.toggle('on',['settings','brain'].includes(S.tab));$('#new').style.display=['new','move'].includes(S.tab)?'none':'';
+  const v={work:vWork,accounts:vAccounts,machines:vMachines,usage:vUsage,settings:vSettings,brain:vBrain,new:vNew,move:vMove}[S.tab]();
   const m=$('#main'),top=m.scrollTop,mf=document.activeElement?.dataset?.mf,msel=mf&&document.activeElement.selectionStart,at=document.activeElement?.dataset?.bfield,sel=at&&document.activeElement.selectionStart;m.innerHTML=v;m.scrollTop=top;
   // What you type in the brain's fields outlives a redraw; the key and the search are what you came for.
   const bf=B&&S.tab==='brain'&&$('#b-'+(at||(B.step==='key'?'key':'q')));if(bf){bf.focus();if(sel!=null)bf.setSelectionRange(sel,sel)}
@@ -910,9 +964,10 @@ document.addEventListener('click',async e=>{
   else if(act==='adopt'||act==='ignore'||act==='adoptall'){b.disabled=true;const r=await call(act,{home:b.dataset.h,machine:b.dataset.m});if(!r.ok)S.err.homes=S.err.machines=r.error;load('homes');load('status')}
 });
 document.addEventListener('change',async e=>{
-  if(e.target.dataset.mc&&S.mf){S.mf[e.target.dataset.mc]=e.target.checked;render();return}
+  if(e.target.dataset.mc&&S.mf){S.mf[e.target.dataset.mc]=e.target.checked;if(S.mf.is==='move')return vplan();render();return}
   if(e.target.dataset.mf&&S.mf){const f=S.mf,k=e.target.dataset.mf;f[k]=e.target.value;
     if(f.is==='new'&&e.target.tagName==='SELECT'){if(k==='project'){f.own=f.project==='';f.folder='';f.want=null;return nwhere()}if(k==='machine')return nchoose(Math.max(0,f.spots.findIndex(s=>(s.machine||'')===f.machine)));if(k==='account')return nchoose(Number(f.account));if(f.folder==='*'){f.own=true;f.folder='';render();$('[data-mf=folder]')?.focus()}}
+    if(f.is==='move'&&k!=='task'){if(k==='to')f.folder=f.account='';return vplan()}
     return}
   const st=e.target.closest('[data-set]');
   if(st){const k=st.dataset.set;
@@ -925,6 +980,7 @@ document.addEventListener('change',async e=>{
   const pol=e.target.closest('select.pol');
   if(pol){const r=await call('policy',{account:pol.dataset.a,policy:pol.value});if(!r.ok)S.err.status=r.error;load('pick');return}
   const sel=e.target.closest('select.cont');if(!sel||!sel.value)return;
+  if(sel.value.startsWith('move:')){const to=sel.value.slice(5);sel.value='';return openMove(sel.dataset.s,sel.dataset.m||'',to)}
   const fresh=sel.value.startsWith('fresh:'),home=fresh?sel.value.slice(6):sel.value;
   const r=await call('continue',{session:sel.dataset.s,home,fresh,machine:sel.dataset.m});
   if(!r.ok){S.err.sessions=r.error;render()}else sel.value='';
@@ -933,9 +989,9 @@ document.addEventListener('input',e=>{const mk=e.target.dataset.mf;if(mk&&S.mf){
 document.addEventListener('keydown',e=>{
   const bf=e.target.dataset?.bfield;
   if(bf){if(e.key==='Enter'&&bf!=='q')bdo(bf);if(e.key==='Escape')closeBrain();return}
-  if(e.target.dataset?.mf&&S.mf){if(e.key==='Enter'&&(e.target.tagName!=='TEXTAREA'||e.metaKey)){const a={add:'madd',offer:'minstall',signin:'msignin',new:'nopen'}[S.mf.is];mdo(a,e.target)}if(e.key==='Escape'){if(S.mf.is==='new')closeSettings();else{S.mf=null;render()}}return}
+  if(e.target.dataset?.mf&&S.mf){if(e.key==='Enter'&&(e.target.tagName!=='TEXTAREA'||e.metaKey)){const a={add:'madd',offer:'minstall',signin:'msignin',new:'nopen',move:e.target.dataset.mf==='task'&&'vopen'}[S.mf.is];if(a)mdo(a,e.target);else e.target.blur()}if(e.key==='Escape'){if(['new','move'].includes(S.mf.is))closeSettings();else{S.mf=null;render()}}return}
   if(e.metaKey&&e.key===','){e.preventDefault();S.tab==='settings'?closeSettings():openSettings();return}
-  if(e.key==='Escape'&&!S.edit){if(S.tab==='settings'||S.tab==='new')closeSettings();else call('hide')}});
+  if(e.key==='Escape'&&!S.edit){if(['settings','new','move'].includes(S.tab))closeSettings();else call('hide')}});
 if(window.__fleetStartTab&&window.__fleetStartTab!=='work')fleet.tab(window.__fleetStartTab);
 call('material').then(r=>{if(r.ok)document.documentElement.dataset.material=r.data});
 document.documentElement.dataset.accent='fleet';$('#logo').innerHTML=appIcon('hd',28);load('settings');
