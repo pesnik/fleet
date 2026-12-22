@@ -466,3 +466,32 @@ fn a_project_is_one_on_both_computers_and_work_is_offered_where_it_is() {
         .err(&["where", "nothing-like-it"])
         .contains("knows no project"));
 }
+
+#[test]
+fn signing_in_where_the_agent_is_missing_offers_to_install_it() {
+    let t = Two::new();
+    let program = t.there.join(".local/bin/claude");
+    let body = std::fs::read_to_string(&program).unwrap();
+    std::fs::remove_file(&program).unwrap();
+    // Its folder is there, with nobody signed in.
+    std::fs::write(t.there.join(".claude.json"), "{}").unwrap();
+    let m = t.json(&["machines", "add", "m", "--json"]);
+    assert!(m["missing_agents"].to_string().contains("claude-code"));
+
+    // Nobody can answer here, so nothing is installed and nothing is started.
+    let o = t.run(&["homes", "login", ".claude", "--on", "m"]);
+    let said = String::from_utf8_lossy(&o.stdout);
+    assert!(
+        !o.status.success() && said.contains("isn't installed on m"),
+        "{said}"
+    );
+
+    // Installed meanwhile: what was heard before doesn't stand in the way.
+    exe(&program, body.trim_start_matches("#!/bin/sh\n"));
+    let o = t.run(&["homes", "login", ".claude", "--on", "m"]);
+    let said = String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr);
+    assert!(
+        said.contains("Signing in on m") && !said.contains("isn't installed"),
+        "{said}"
+    );
+}
