@@ -431,21 +431,31 @@ pub fn report(store: &Store) -> Result<()> {
 
 // ------------------------------------------------------------------- one view
 
+/// Every account on every machine, and which of them this computer knows.
+pub struct Everyone {
+    pub all: Vec<AccountView>,
+    here: std::collections::BTreeSet<String>,
+}
+
+pub fn everyone(store: &Store, now: DateTime<Utc>) -> Result<Everyone> {
+    let mut all = crate::accounts(store, now)?;
+    let here = all.iter().map(|a| a.account.clone()).collect();
+    let machines = store.machines()?;
+    if !machines.is_empty() {
+        all = merge_accounts(all, &machines, &store.labels()?, now);
+        // What the person said about an organization holds for its accounts there.
+        let answers = store.org_answers()?;
+        for a in all.iter_mut().filter(|a| a.yours.is_none()) {
+            a.yours = answers.get(fleet_core::store::org_of(&a.account)).copied();
+        }
+        crate::fill_yours(store, &mut all);
+    }
+    Ok(Everyone { all, here })
+}
+
 /// Every account on every machine.
 pub fn accounts(store: &Store, now: DateTime<Utc>) -> Result<Vec<AccountView>> {
-    let here = crate::accounts(store, now)?;
-    let machines = store.machines()?;
-    if machines.is_empty() {
-        return Ok(here);
-    }
-    let mut all = merge_accounts(here, &machines, &store.labels()?, now);
-    // What the person said about an organization holds for its accounts there.
-    let answers = store.org_answers()?;
-    for a in all.iter_mut().filter(|a| a.yours.is_none()) {
-        a.yours = answers.get(fleet_core::store::org_of(&a.account)).copied();
-    }
-    crate::fill_yours(store, &mut all);
-    Ok(all)
+    Ok(everyone(store, now)?.all)
 }
 
 fn names(accounts: &[AccountView]) -> BTreeMap<String, String> {
@@ -457,7 +467,8 @@ fn names(accounts: &[AccountView]) -> BTreeMap<String, String> {
 pub fn sessions(store: &Store, alive: bool, waiting: bool) -> Result<Vec<SessionView>> {
     let mut all = store.sessions(alive, waiting)?;
     let machines = store.machines()?;
-    if !machines.is_empty() {
+    let any = |m: &Machine| m.report.as_ref().is_some_and(|r| !r.sessions.is_empty());
+    if machines.iter().any(any) {
         let now = Utc::now();
         let mut there = sessions_there(&machines, &names(&accounts(store, now)?), now);
         there.retain(|s| {
@@ -472,10 +483,18 @@ pub fn sessions(store: &Store, alive: bool, waiting: bool) -> Result<Vec<Session
 pub fn homes(store: &Store) -> Result<Vec<HomeView>> {
     let mut all = store.homes()?;
     let machines = store.machines()?;
-    if !machines.is_empty() {
-        let names = names(&accounts(store, Utc::now())?);
-        all.extend(homes_there(&machines, &names));
-    }
+    // Naming the accounts means working out all of them: only if there are any.
+    let any = |m: &Machine| {
+        let homes = m.report.as_ref().map_or(&[][..], |r| &r.homes);
+        homes
+            .iter()
+            .any(|h| h.current.as_ref().is_some_and(|c| c.account.is_some()))
+    };
+    let names = match machines.iter().any(any) {
+        true => names(&accounts(store, Utc::now())?),
+        false => BTreeMap::new(),
+    };
+    all.extend(homes_there(&machines, &names));
     Ok(all)
 }
 
@@ -487,29 +506,31 @@ pub enum Place<'a> {
     Anywhere,
 }
 
-/// The accounts as they stand for work at `place`: signed in means there.
-pub fn accounts_at(store: &Store, place: Place, now: DateTime<Utc>) -> Result<Vec<AccountView>> {
-    let mut all = accounts(store, now)?;
-    match place {
-        Place::Anywhere => {}
-        Place::Here => {
-            let known: std::collections::BTreeSet<String> = crate::accounts(store, now)?
-                .into_iter()
-                .map(|a| a.account)
-                .collect();
-            all.retain(|a| known.contains(&a.account));
-            for a in &mut all {
-                a.homes_now.retain(|h| h.machine.is_none());
+impl Everyone {
+    /// The accounts as they stand for work at `place`: signed in means there.
+    pub fn at(&self, place: Place) -> Vec<AccountView> {
+        let mut all = self.all.clone();
+        match place {
+            Place::Anywhere => {}
+            Place::Here => {
+                all.retain(|a| self.here.contains(&a.account));
+                for a in &mut all {
+                    a.homes_now.retain(|h| h.machine.is_none());
+                }
+            }
+            Place::On(m) => {
+                for a in &mut all {
+                    a.homes_now.retain(|h| h.machine.as_deref() == Some(m));
+                }
+                all.retain(|a| !a.homes_now.is_empty());
             }
         }
-        Place::On(m) => {
-            for a in &mut all {
-                a.homes_now.retain(|h| h.machine.as_deref() == Some(m));
-            }
-            all.retain(|a| !a.homes_now.is_empty());
-        }
+        all
     }
-    Ok(all)
+}
+
+pub fn accounts_at(store: &Store, place: Place, now: DateTime<Utc>) -> Result<Vec<AccountView>> {
+    Ok(everyone(store, now)?.at(place))
 }
 
 /// The key of the account a person means, on whatever machine it is.

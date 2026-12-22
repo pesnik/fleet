@@ -24,14 +24,15 @@ pub fn overview(store: &Store) -> Result<Overview> {
         .map(|a| a.manifest().id.to_string())
         .collect();
     use crate::machines::{self, Place};
-    let accounts = machines::accounts(store, now)?;
+    let everyone = machines::everyone(store, now)?;
+    let policies = store.policies()?;
+    let rank = |at| fleet_core::pick::rank(&everyone.at(at), &policies, now);
     let there = store.machines()?;
-    let mut picks = std::collections::BTreeMap::from([(None, crate::picks(store, None)?)]);
+    let mut picks = std::collections::BTreeMap::from([(None, rank(Place::Here))]);
     let mut cant_tell = vec![];
     for m in there.iter().filter(|m| !m.paused) {
         if m.current(now) {
-            let p = crate::picks_at(store, None, Place::On(&m.name))?;
-            picks.insert(Some(m.name.clone()), p);
+            picks.insert(Some(m.name.clone()), rank(Place::On(&m.name)));
         } else {
             cant_tell.push(CantTell {
                 machine: m.name.clone(),
@@ -46,7 +47,7 @@ pub fn overview(store: &Store) -> Result<Overview> {
     let mut sessions = machines::sessions(store, true, false)?;
     // How it was is no reason to act now.
     sessions.retain(|s| s.as_of.is_none());
-    let mut o = decide(&sessions, &accounts, &picks, &may_move, now);
+    let mut o = decide(&sessions, &everyone.all, &picks, &may_move, now);
     let gone = store.dismissed()?;
     o.suggestions.retain(|s| !gone.contains(&s.id));
     o.cant_tell = cant_tell;
