@@ -38,6 +38,11 @@ impl Backend for Live {
                 };
                 serde_json::to_value(crate::picks_at(&store, agent, place)?)?
             }
+            "fleet_where" => serde_json::to_value(crate::work::best(
+                &store,
+                args.get("project").and_then(Value::as_str),
+                args.get("agent").and_then(Value::as_str),
+            )?)?,
             "fleet_usage" => crate::usage_json(
                 &store,
                 args.get("since").and_then(Value::as_str).unwrap_or("7d"),
@@ -94,6 +99,14 @@ fn tools() -> Value {
             "inputSchema": {"type": "object", "properties": {
                 "agent": {"type": "string", "description": "Only this agent's accounts: an id from `agents` in fleet_status"},
                 "anywhere": {"type": "boolean", "description": "Also accounts signed in only on another machine; `machines` says where. Work starts there with `fleet run <account> --on <machine>`."}}},
+            "annotations": {"readOnlyHint": true}
+        },
+        {
+            "name": "fleet_where",
+            "description": "Where to start new work on a project: `spots` lists computers, each with the account to use, the project's folders there, `why`, and the `command` that starts it (add `-- \"the task\"`; with --on also --detach to leave it running there in the background, when `background` is true). The best is first. A recommendation: nothing is started.",
+            "inputSchema": {"type": "object", "properties": {
+                "project": {"type": "string", "description": "The project's name, or a folder on this computer. Without it, the current folder's."},
+                "agent": {"type": "string", "description": "Only this agent: an id from `agents` in fleet_status"}}},
             "annotations": {"readOnlyHint": true}
         },
         {
@@ -243,6 +256,7 @@ mod tests {
                 "fleet_homes",
                 "fleet_sessions",
                 "fleet_pick",
+                "fleet_where",
                 "fleet_usage"
             ]
         );

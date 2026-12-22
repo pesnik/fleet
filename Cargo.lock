@@ -1031,6 +1031,7 @@ dependencies = [
  "raw-window-handle",
  "serde_json",
  "tao",
+ "tempfile",
  "tray-icon",
  "window-vibrancy",
  "wry",

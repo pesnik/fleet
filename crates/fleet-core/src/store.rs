@@ -8,6 +8,7 @@
 //! * `labels`: names the user gave to accounts (M8).
 
 use crate::model::*;
+use crate::project::{look, Checkout, Project};
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -300,6 +301,9 @@ pub struct SessionView {
     /// Set when that machine hasn't answered lately: this is how it was then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub as_of: Option<DateTime<Utc>>,
+    /// The project its folder belongs to, the same on every computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<Project>,
 }
 
 /// A conversation seen in the request history, alive or not.
@@ -1708,6 +1712,8 @@ impl Store {
             .map(|h| h.id)
             .collect();
         let current = self.current_logins()?;
+        let home = dirs::home_dir();
+        let mut looked: BTreeMap<PathBuf, Option<Project>> = BTreeMap::new();
         let mut stamped = self.conn.prepare(
             "SELECT account FROM requests WHERE agent=?1 AND session_id=?2
                AND attribution='stamped' AND account IS NOT NULL ORDER BY ts DESC LIMIT 1",
@@ -1749,7 +1755,13 @@ impl Store {
                         None => (None, None),
                     },
                 };
+                let project = s.cwd.clone().and_then(|d| {
+                    let seen = looked.entry(d.clone());
+                    seen.or_insert_with(|| Some(look(&d, home.as_deref())?.0))
+                        .clone()
+                });
                 out.push(SessionView {
+                    project,
                     machine: None,
                     as_of: None,
                     limit_name: s.limit_kind.as_deref().map(crate::model::window_name),
@@ -1785,6 +1797,56 @@ impl Store {
                 |r| r.get(0),
             )
             .optional()?)
+    }
+
+    /// The projects' folders on this computer that agents have worked in since
+    /// `since`, and still exist; last used first.
+    pub fn checkouts(&self, since: DateTime<Utc>) -> Result<Vec<Checkout>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT project, agent, MAX(ts) t FROM requests
+             WHERE ts >= ?1 AND project IS NOT NULL GROUP BY project, agent ORDER BY t DESC",
+        )?;
+        let since = since.to_rfc3339_opts(SecondsFormat::Millis, true);
+        let rows = stmt.query_map([since], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?;
+        let mut used: Vec<(PathBuf, String, DateTime<Utc>)> = vec![];
+        for row in rows {
+            let (folder, agent, ts) = row?;
+            if let Ok(t) = ts.parse() {
+                used.push((folder.into(), agent, t));
+            }
+        }
+        // A session's folder counts from its start: its first reply may be to come.
+        for s in self.sessions(true, false)? {
+            let at = s.session.started_at.or(s.session.status_updated_at);
+            if let Some(d) = s.session.cwd {
+                used.push((d, s.session.agent, at.unwrap_or_else(Utc::now)));
+            }
+        }
+        used.sort_by_key(|(_, _, t)| std::cmp::Reverse(*t));
+        let home = dirs::home_dir();
+        let mut out: Vec<Checkout> = vec![];
+        for (folder, agent, last_used) in used {
+            let Some((project, top, branch)) = look(&folder, home.as_deref()) else {
+                continue;
+            };
+            let folder = top.to_string_lossy().into_owned();
+            if out.iter().all(|c| c.folder != folder) {
+                out.push(Checkout {
+                    project,
+                    folder,
+                    branch,
+                    agent,
+                    last_used,
+                });
+            }
+        }
+        Ok(out)
     }
 
     /// Most recently active conversations (main threads only), newest first.

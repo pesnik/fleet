@@ -12,7 +12,7 @@ use clap::Subcommand;
 use fleet_core::adapter::Program;
 use fleet_core::machine::{
     clean_text, homes_there, merge_accounts, next_hop, quote, read_report, sessions_there,
-    trouble_in, Machine, Report, Trouble, Way, MARK,
+    trouble_in, About, Machine, Report, Trouble, Way, MARK,
 };
 use fleet_core::store::{
     default_db_path, AccountView, HomeRef, HomeStatus, HomeView, SessionView, Store,
@@ -153,6 +153,9 @@ pub struct MachineView {
     /// Fleet there is older than this one.
     #[serde(default)]
     pub outdated: bool,
+    /// It is this computer, not another one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub here: bool,
 }
 
 /// The agents' ids and names, with the program each needs.
@@ -166,7 +169,7 @@ fn programs() -> Vec<(&'static str, &'static str, Program)> {
 }
 
 /// Whether a program is there, if that is known.
-fn has(m: &Machine, program: &str) -> Option<bool> {
+pub fn has(m: &Machine, program: &str) -> Option<bool> {
     let has = m.report.as_ref()?.machine.has.as_ref()?;
     Some(has.iter().any(|p| p == program))
 }
@@ -233,7 +236,43 @@ fn view(m: &Machine, now: DateTime<Utc>) -> MachineView {
             .map(|(id, _, _)| id.to_string())
             .collect(),
         outdated: older(&r.machine.fleet),
+        here: false,
     }
+}
+
+/// This computer, told like the others.
+fn this_one(store: &Store) -> Result<MachineView> {
+    let report = Report {
+        machine: About {
+            fleet: env!("CARGO_PKG_VERSION").into(),
+            system: std::env::consts::OS.into(),
+            cores: cores(),
+            load: load(),
+            ..About::default()
+        },
+        accounts: crate::accounts(store, Utc::now())?
+            .into_iter()
+            .filter(|a| !a.homes_now.is_empty())
+            .collect(),
+        homes: store.homes()?,
+        sessions: store.sessions(true, false)?,
+        checkouts: None,
+    };
+    let now = Utc::now();
+    let me = Machine {
+        name: "this computer".into(),
+        way: Way::default(),
+        paused: false,
+        last_try: None,
+        last_seen: Some(now),
+        failures: 0,
+        trouble: None,
+        report: Some(report),
+    };
+    Ok(MachineView {
+        here: true,
+        ..view(&me, now)
+    })
 }
 
 pub fn views(store: &Store) -> Result<Vec<MachineView>> {
@@ -465,7 +504,12 @@ fn machine_id() -> Result<String> {
     Ok(id)
 }
 
-fn load() -> Option<f64> {
+pub fn cores() -> Option<u32> {
+    let n = std::thread::available_parallelism().ok()?;
+    u32::try_from(n.get()).ok()
+}
+
+pub fn load() -> Option<f64> {
     let o = Command::new("uptime").output().ok()?;
     let t = String::from_utf8_lossy(&o.stdout).to_string();
     let after = t.rsplit("average").next()?;
@@ -492,12 +536,13 @@ pub fn report(store: &Store) -> Result<()> {
             "id": machine_id()?,
             "fleet": env!("CARGO_PKG_VERSION"),
             "system": std::env::consts::OS,
-            "cores": std::thread::available_parallelism().map(usize::from).ok(),
+            "cores": cores(),
             "load": load(),
         },
         "accounts": accounts,
         "homes": homes,
         "sessions": store.sessions(true, false)?,
+        "checkouts": store.checkouts(Utc::now() - chrono::Duration::days(14))?,
     });
     let mut out = std::io::stdout().lock();
     writeln!(out, "\n{MARK}1\n{doc}")?;
@@ -551,6 +596,7 @@ pub fn sessions(store: &Store, alive: bool, waiting: bool) -> Result<Vec<Session
         });
         all.extend(there);
     }
+    crate::work::name_projects(&mut all, &machines);
     Ok(all)
 }
 
@@ -1661,8 +1707,12 @@ fn configured() -> Vec<String> {
     out
 }
 
-fn list(store: &Store, json: bool) -> Result<u8> {
-    let all = views(store)?;
+fn list(store: &Store, here: bool, json: bool) -> Result<u8> {
+    let mut all = views(store)?;
+    if here {
+        crate::run_sync(store, fleet_core::LimitMode::Cached, false)?;
+        all.insert(0, this_one(store)?);
+    }
     if json {
         print_json(&serde_json::to_value(&all)?);
         return Ok(0);
@@ -1677,10 +1727,10 @@ fn list(store: &Store, json: bool) -> Result<u8> {
     Ok(0)
 }
 
-pub fn run(cmd: Option<MachinesCmd>, json: bool) -> Result<u8> {
+pub fn run(cmd: Option<MachinesCmd>, here: bool, json: bool) -> Result<u8> {
     let store = Store::open_default()?;
     let Some(cmd) = cmd else {
-        return list(&store, json);
+        return list(&store, here, json);
     };
     match cmd {
         MachinesCmd::Add {
@@ -1734,7 +1784,7 @@ pub fn run(cmd: Option<MachinesCmd>, json: bool) -> Result<u8> {
                     .collect::<Result<_>>()?;
                 ask_each(&store, &some, 0, max_age)?;
             }
-            list(&store, json || j)
+            list(&store, false, json || j)
         }
         MachinesCmd::Pause { machine } => {
             let m = store.machine(&machine)?;

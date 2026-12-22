@@ -99,7 +99,16 @@ fn command_for(cmd: &str, args: &Value) -> Result<Vec<String>, String> {
         "sessions" => v(&["sessions", "--json"]),
         "recent" => v(&["sessions", "--recent", "--json", "--limit", "40"]),
         "pick" => v(&["pick", "--json", "--anywhere"]),
-        "machines" => v(&["machines", "--json"]),
+        "machines" => v(&["machines", "--all", "--json"]),
+        "projects" => v(&["projects", "--json"]),
+        "where" => {
+            // An empty name asks about work that is in no project.
+            let p = args["project"].as_str().ok_or("missing project")?;
+            if p.starts_with('-') || p.len() > 1000 {
+                return Err("bad project".into());
+            }
+            v(&["where", "--json", p])
+        }
         "found" => v(&["machines", "found", "--json"]),
         "machineadd" => {
             let mut a = v(&["machines", "add", "--json", "--offer"]);
@@ -276,6 +285,7 @@ fn open_there(args: &[&str], there: Option<String>) -> Value {
             || a == "--agent"
             || a == "--fresh"
             || a == "--on"
+            || a == "--"
             || a.starts_with("--in=")
             || (!a.is_empty() && !a.starts_with('-') && !a.chars().any(char::is_control))
     };
@@ -287,6 +297,12 @@ fn open_there(args: &[&str], there: Option<String>) -> Value {
     for a in there.as_deref().iter().chain(args) {
         line.push(' ');
         line.push_str(&quote(a));
+    }
+    if line.len() > 900 {
+        match as_script(&line) {
+            Ok(l) => line = l,
+            Err(e) => return json!({"ok": false, "error": e.to_string()}),
+        }
     }
     #[cfg(target_os = "macos")]
     let r = Command::new("osascript")
@@ -309,6 +325,54 @@ fn open_there(args: &[&str], there: Option<String>) -> Value {
         Ok(_) => json!({"ok": false, "error": "could not open a terminal"}),
         Err(e) => json!({"ok": false, "error": e.to_string()}),
     }
+}
+
+/// What the person typed as the task, as one line that is no flag: it goes
+/// through a terminal, where a line break would press Enter.
+fn task(args: &Value) -> Option<String> {
+    let t = args["task"].as_str()?;
+    let words: Vec<&str> = t
+        .split(|c: char| c.is_whitespace() || c.is_control())
+        .collect();
+    let line = words
+        .into_iter()
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let line = line.trim_start_matches(['-', ' ']);
+    (!line.is_empty()).then(|| line.chars().take(8000).collect())
+}
+
+/// Go to the window of a session on this computer. Its process comes from
+/// Fleet's own list, never from the panel.
+fn show_here(session: &str) -> Value {
+    let all = run_fleet(&["sessions".into(), "--json".into()]);
+    let pid = all["data"].as_array().and_then(|l| {
+        l.iter()
+            .find(|s| s["session_id"] == session && s["machine"].is_null())
+            .and_then(|s| u32::try_from(s["pid"].as_u64()?).ok())
+    });
+    match pid.map(pet::bring_forward) {
+        Some(Ok(())) => json!({"ok": true}),
+        Some(Err(e)) => json!({"ok": false, "error": e}),
+        None => json!({"ok": false, "error": "It isn't running any more."}),
+    }
+}
+
+/// A line too long to type into a terminal safely, as a script that is gone
+/// once it has started.
+fn as_script(line: &str) -> std::io::Result<String> {
+    use std::io::Write;
+    let mut f = tempfile::Builder::new()
+        .prefix("fleet-")
+        .suffix(".sh")
+        .tempfile()?;
+    write!(f, "rm -f -- \"$0\"\n{line}\n")?;
+    let (_, path) = f.keep().map_err(|e| e.error)?;
+    Ok(format!(
+        "sh '{}'",
+        path.display().to_string().replace('\'', "'\\''")
+    ))
 }
 
 /// Do what a suggestion offers. The step is looked up in what Fleet itself
@@ -657,11 +721,11 @@ fn main() {
         .as_deref()
         .filter(|t| {
             [
-                "accounts", "sessions", "recent", "usage", "homes", "settings", "machines",
+                "work", "accounts", "machines", "usage", "recent", "new", "settings",
             ]
             .contains(t)
         })
-        .unwrap_or("accounts");
+        .unwrap_or("work");
     let webview = WebViewBuilder::new()
         .with_initialization_script(format!("window.__fleetStartTab='{start_tab}';"))
         .with_html(HTML)
@@ -887,7 +951,7 @@ fn main() {
                         {
                             show_at(&window, &webview, r);
                             let _ =
-                                webview.evaluate_script("window.fleet && fleet.tab('accounts')");
+                                webview.evaluate_script("window.fleet && fleet.tab('work')");
                         }
                     }
                     "step" => {
@@ -1003,9 +1067,13 @@ fn main() {
                             window.set_visible(false);
                             let there = on(&args);
                             let folder = arg(&args, "folder").map(|f| format!("--in={f}"));
+                            let task = task(&args);
                             spawn(&proxy, id, move || {
                                 let mut argv = vec!["run", a.as_str()];
                                 argv.extend(folder.as_deref());
+                                if let Some(t) = &task {
+                                    argv.extend(["--", t.as_str()]);
+                                }
                                 open_there(&argv, there)
                             });
                         }
@@ -1047,6 +1115,10 @@ fn main() {
                             });
                         }
                         None => spawn(&proxy, id, || json!({"ok": false, "error": "missing home"})),
+                    },
+                    "showhere" => match arg(&args, "session") {
+                        Some(s) => spawn(&proxy, id, move || show_here(&s)),
+                        None => spawn(&proxy, id, || json!({"ok": false, "error": "missing session"})),
                     },
                     "showthere" => match (arg(&args, "session"), on(&args)) {
                         (Some(s), Some(m)) => {
@@ -1204,6 +1276,29 @@ mod tests {
         let o = json!({"suggestions": [{"id": "x", "machine": "build", "pid": 1,
             "choices": [{"step": "show"}]}]});
         assert_eq!(take_step(&o, "x", "show")["error"], "unexpected command");
+    }
+
+    #[test]
+    fn a_task_is_one_line_and_no_flag() {
+        let t = |s: &str| task(&json!({ "task": s }));
+        assert_eq!(
+            t(" fix\n the\u{1b} tests ").as_deref(),
+            Some("fix the tests")
+        );
+        assert_eq!(t("--yes do it").as_deref(), Some("yes do it"));
+        assert_eq!((t(" -- "), t("")), (None, None));
+        assert!(command_for("where", &json!({"project": "--x"})).is_err());
+        let w = command_for("where", &json!({"project": ""})).unwrap();
+        assert_eq!(w, ["where", "--json", ""]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_long_line_runs_from_a_script_that_removes_itself() {
+        let l = as_script("printf %s 'it'\\''s fine'").unwrap();
+        let o = Command::new("sh").args(["-c", &l]).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&o.stdout), "it's fine");
+        assert!(!std::path::Path::new(l[4..].trim_matches('\'')).exists());
     }
 
     #[test]

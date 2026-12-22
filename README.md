@@ -64,6 +64,8 @@ fleet brain add                      # optional: a model to talk with. Say where
 fleet ask "what needs me?"           # ask in your own words; or click the pet and type
 fleet ask --show "what needs me?"    # everything that would be sent, without sending it
 fleet pick                           # which account to use next, and why (never switches by itself)
+fleet where                          # where to start work on this project: computer, folder and account, and why
+fleet projects                       # your agents' work by project, on every computer
 fleet accounts mine work             # you alone run its organization: no warnings about admins (--all for every account)
 fleet accounts policy personal ask   # pick may suggest it only with "ask first" (or: never, ok)
 fleet continue <session> --as personal   # resume a conversation under another account or in another home (asks first)
@@ -133,7 +135,10 @@ fleet show <session>                          # open a running session's screen 
 fleet status                                  # one list; --on build narrows it
 ```
 
-In the menu bar app it is under Settings → Machines. Work runs in tmux there; if there is
+In the menu bar app, **Machines** lists this computer and the others, **Work** shows all
+sessions by project wherever they run, and **New work** suggests a computer, folder and
+account for a task, with the reasons. Fleet knows a project by its git remotes, so
+worktrees and copies on other machines count as one. Work runs in tmux there; if there is
 no tmux, it stops when the connection does, and Fleet tells you. An agent that isn't
 installed there is offered with its maker's own installer. `fleet machines install build`
 updates Fleet there. A machine
