@@ -2,9 +2,15 @@
 
 <h1 align="center">Fleet</h1>
 
-A local-first, open-source hub for coding-agent usage. It shows each of your **accounts'** usage limits, the sessions running on your machine and the tokens they use, and exposes them through a CLI, a localhost API and an MCP server, so status bars, dashboards and agents can ask "which account has room left?".
+Run many coding agents without losing track of them. Fleet is a local-first, open-source tool that shows, for all your computers in one place:
 
-Supported agents: **Claude Code** (everything below), **Codex** (its homes, recent sessions, token usage, account and limits), **Grok Build** (its homes, running sessions, token usage, account and monthly limit) and **OpenCode** (recent sessions and token usage by provider; it reports no plan limits). The kernel is agent-agnostic, and other agents plug in as adapters. Design and research: [docs/RESEARCH.md](docs/RESEARCH.md). Look and feel: [docs/design.md](docs/design.md).
+- **what needs you:** sessions that ask something, stopped at a limit, or can go on again
+- **how much room each account has left,** and which one to use next
+- **your work by project,** whatever agent, account or computer it runs on
+
+It also does the carrying: start work where there is room, go on with a conversation under another account or on another computer, and hand a long one over to a fresh session. Use it from the [menu bar](#the-menu-bar-app), the command line, or let [your agents](#with-agents) use it. Status bars, dashboards and other tools can ask it through a localhost API and an MCP server.
+
+Supported agents: **Claude Code** (everything below), **Codex** (its homes, recent sessions, token usage, account and limits), **Grok Build** (its homes, running sessions, token usage, account and monthly limit) and **OpenCode** (recent sessions and token usage by provider; it reports no plan limits). The kernel is agent-agnostic, and other agents plug in as adapters. Design and research: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/MACHINES.md](docs/MACHINES.md) and [docs/RESEARCH.md](docs/RESEARCH.md). Look and feel: [docs/design.md](docs/design.md).
 
 > Not affiliated with or endorsed by Anthropic. Fleet never reads, stores or forwards login credentials, never proxies model traffic, and never switches accounts on its own.
 
@@ -35,6 +41,44 @@ fleet setup
 ```
 
 It shows each change and asks first: follow the config homes it found, teach the agents you use about Fleet, turn on tab completion in your shell, and with `--tray` start the menu bar app at login. `fleet setup --plan` prints the changes as JSON without making them; `fleet setup --undo` reverses them. It never edits your repositories.
+
+## The menu bar app
+
+Start it with `fleet-tray`. On macOS and Linux, `fleet autostart on` or **Settings → Open
+at login** also starts it whenever you log in, in the background and as your own user: no
+sudo, no system service.
+
+- **Work:** what needs you first, then every session by project. **Show** takes you to
+  the session's own window, tab or pane; a session can continue under another account or
+  on another computer.
+- **Accounts:** the limits of each, when they reset, and which computers use them.
+- **Machines:** this computer and the others: how busy each is and who is signed in.
+- **Usage:** the tokens your agents used on this computer.
+- **New work:** say what and on which project; Fleet suggests the computer, folder and
+  account, with the reasons.
+
+### The pet
+
+A small cat that lives on your desktop and tells you, at the edge of your eye, how your
+agents are doing. It is off until you turn it on in **Settings → Pet**, and it replaces
+Fleet's notifications.
+
+| When | It |
+|---|---|
+| a session asks you something | raises a paw, and meows if its voice is on; the bubble says which one |
+| nobody answers | paws at your screen after 3, 10 and 30 minutes, then leaves you a number |
+| work stops at a limit | yawns and flops over; the bubble has the way out |
+| a limit is over, or work is done | hops |
+| you answered | blinks slowly, which is a cat's thank you |
+
+- **Kittens** beside it are your sessions: a green collar works, orange waits for you, red
+  has stopped. Click one to see what it is about.
+- **Its voice** is off until you choose *Needs you* or *Chatty*. It is silent in a quiet
+  hour and, on a Mac, while a microphone is in use. The sounds are recordings of
+  [real cats](crates/fleet-tray/src/pet/sounds/README.md) in the public domain.
+- Stroke it, throw it, tease it with the pointer. It comes in calico, ginger, grey, black
+  and Persian, and grows its own temperament. With a [brain](docs/ARCHITECTURE.md#12-the-brain)
+  you can also talk to it.
 
 ## Use
 
@@ -118,7 +162,7 @@ Agents use Fleet through its CLI, which costs no context until they need it. Rea
   - `fleet pick --json` says which accounts have room, for every agent; `--agent <id>` narrows it to one.
   - `fleet run <account> --plan` and `fleet continue <session> --as <account> --fresh --plan` prepare a start without running it. They print `argv`, `env`, `cwd` and a `shell` line, so the orchestrator can start the agent in its own pane.
   - `fleet watch --json` streams events: a session that stopped at a limit or is waiting, a login change, an account crossing 80% or 100%.
-- **MCP**, for clients without a shell: `claude mcp add fleet -- fleet mcp`. It offers 5 small read-only tools.
+- **MCP**, for clients without a shell: `claude mcp add fleet -- fleet mcp`. It offers 7 small read-only tools.
 
 Fleet is the capacity layer, not the orchestrator: it says which account has room, what has stopped, and how to move it, and your tools or you decide.
 
@@ -147,7 +191,7 @@ fleet machines add build                      # a name from your ssh config, or 
 fleet account add claude:work claude:personal codex:work-codex --on build   # one sign-in after another; needs no browser there
 fleet run work --on build --in ~/shop         # start an agent there; it goes on if you disconnect
 fleet run work --on build --in ~/shop --detach -- "fix the failing tests"   # in the background
-fleet show <session>                          # open a running session's screen (--print reads it)
+fleet show <session>                          # open a running session's screen, if it runs in tmux (--print reads it)
 fleet status                                  # one list; --on build narrows it
 ```
 
@@ -157,8 +201,7 @@ account for a task, with the reasons. Fleet knows a project by its git remotes, 
 worktrees and copies on other machines count as one. Work runs in tmux there; if there is
 no tmux, it stops when the connection does, and Fleet tells you. An agent that isn't
 installed there is offered with its maker's own installer. `fleet machines install build`
-updates Fleet there. A machine
-is asked once a minute while the menu bar app, `fleet watch` or `fleet stuck --follow` runs;
+updates Fleet there. A machine is asked once a minute while the menu bar app, `fleet watch` or `fleet stuck --follow` runs;
 nothing of Fleet's stays running on it. If a plain shell there doesn't find Fleet, add
 `--first '<line that sets it up>'` or `--fleet <path>`. When a machine doesn't answer,
 Fleet says since when, instead of telling you that nothing needs you.
@@ -170,7 +213,7 @@ the agent, which is told where the project is now. First it shows you what would
 behind: files that aren't committed, commits that aren't pushed. The conversation can hold
 secrets the agent has read, and that computer then has a copy. Only Claude Code can take a
 whole conversation along; other agents start with a brief, as does `--fresh`. Fleet never
-overwrites a copy that went on by itself. Both computers need this version of Fleet.
+overwrites a copy that went on by itself. Both computers need Fleet 0.6.0 or newer.
 
 ## How it works
 
@@ -184,12 +227,12 @@ sync ──► append-only event log + login timelines (SQLite) ──► projec
 
 - `crates/fleet-core`: domain model, adapter trait, Host, store, sync. Knows nothing about any specific agent.
 - `crates/fleet-claude`: the Claude Code adapter. On Linux and Windows it watches `.credentials.json` for sign-ins; on macOS the sign-in is in the Keychain, and Claude Code's state file names the account.
-- `crates/fleet-brain`: the optional model Fleet talks with: any server that speaks the OpenAI protocol. Off until you add one, and the only part that uses the network. Keys are kept in the macOS Keychain (elsewhere in a file only you can read), or read from a variable or command you name.
+- `crates/fleet-brain`: the optional model Fleet talks with: any server that speaks the OpenAI protocol. Off until you add one, and the only part of Fleet that talks to a model. Keys are kept in the macOS Keychain (elsewhere in a file only you can read), or read from a variable or command you name.
 - `crates/fleet-codex`: the Codex adapter. It reads the session logs in `~/.codex` (or `CODEX_HOME`; more homes with `FLEET_CODEX_DIRS`), never `auth.json` or `config.toml` (it watches `auth.json`, so a sign-in is noticed at once), and on refresh asks `codex app-server` for the account and its limits. Each request is credited to the account its log names; requests Codex sent to another provider (a router, a local model) are kept apart.
 - `crates/fleet-grok`: the Grok Build adapter. It reads `~/.grok` (or `GROK_HOME`; more homes with `FLEET_GROK_DIRS`), and on refresh asks `grok whoami` and `grok usage --json`, always in a pseudo-terminal: without one, Grok takes them as a prompt. It watches `auth.json` for sign-ins, never opening it.
 - `crates/fleet-opencode`: the OpenCode adapter. It reads `opencode.db` in `~/.local/share/opencode` (or `$XDG_DATA_HOME/opencode`). OpenCode keeps its API keys in that same file, so SQLite is told to refuse every table but the four with sessions and messages, and only counts, ids and names are read from those. It runs nothing.
 - `crates/fleet-cli`: the `fleet` binary.
-- `crates/fleet-tray`: the menu bar app.
+- `crates/fleet-tray`: the menu bar app and the pet.
 - `plugins/fleet`: the Claude Code plugin (skill and hooks); `.claude-plugin/marketplace.json` makes this repository its marketplace.
 
 ## Licence
