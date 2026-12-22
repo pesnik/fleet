@@ -402,8 +402,9 @@ its soul, where it is, the names of open apps, never window titles.
 ### What it looks like
 
 Its own character, not another company's mascot: a kitten-proportioned cat, in
-calico, ginger, grey or black (`COAT` in `pet/fur.js`: a colour for every place on
-the body, so more can be added without code). Fleet's captain's cap is a choice,
+calico, ginger, grey, black or Persian (`COAT` in `pet/fur.js`: a colour for every
+place on the body, and optionally a form: how long and fine the fur is, the shape
+of the face, the ears and the tail; so more can be added without code). Fleet's captain's cap is a choice,
 off by default. Each running piece of work is a kitten beside it (at most five,
 then a number), with a collar that is green when it works, orange when it waits
 for you (it waves) and red when it stopped (it sleeps). The kittens have bodies

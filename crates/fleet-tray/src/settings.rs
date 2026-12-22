@@ -18,7 +18,7 @@ pub const REFRESH: &[u64] = &[5, 15, 30, 0];
 /// The pet's size: fitted to the screen, or a step smaller or larger.
 pub const PET_SIZE: &[&str] = &["small", "auto", "large"];
 /// Which character it is.
-pub const PET_KIND: &[&str] = &["calico", "ginger", "grey", "black"];
+pub const PET_KIND: &[&str] = &["calico", "ginger", "grey", "black", "persian"];
 /// The accent colour: Fleet's own violet, or the system's.
 pub const ACCENT: &[&str] = &["fleet", "system"];
 

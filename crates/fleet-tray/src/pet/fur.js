@@ -25,31 +25,37 @@ const HEAD=4,FORE=[5,9],HIND=[13,17],TAIL0=21,EAR=27;
    measured from the middle of the head. */
 const HS=1.24; // a kitten's head is large for its body
 const hd=(a,b,c)=>[REST[4][0]+a*HS,REST[4][1]+b*HS,c*HS];
-function shapes(){
-  const s=[],P=REST,up=(p,y,x=0,z=0)=>[p[0]+x,p[1]+y,p[2]+z],put=(bone,a,ra,b2,rb,fur,k=.10)=>{const z=bone===HEAD?HS:1;s.push({bone,a,ra:ra*z,b:b2,rb:rb*z,fur,k:k*z})};
-  put(0,up(P[0],-.03,-.02),.228,up(P[1],-.07),.255,.095);put(1,up(P[1],-.08),.255,up(P[2],-.10),.262,.095);put(2,up(P[2],-.10),.262,up(P[3],-.07,.02),.226,.10); // a round little body
-  put(2,up(P[3],-.12,.08),.15,up(P[3],-.02,.12),.15,.13);                 // ruff
-  put(3,up(P[3],.02,.03),.185,hd(-.10,-.08,0),.17,.10);
+/* How one kind is built differently from another: a Persian has long fur, a
+   ruff, a flat broad face and small ears set far apart. */
+const CAT={fur:1,face:1,ruff:1,mane:.185,round:1,cheek:[.125,.130,-.10],muzzle:0,nose:-.050,ear:[1,1],earAt:[.185,.155],tail:[1,1],eye:1,deep:.040,brow:.10,iris:[[.62,.70,.16],[.16,.38,.12]],
+  layers:1,sag:1,stand:0,fine:1,locks:0,whisk:0};
+const PERSIAN={...CAT,fur:2.7,face:2.1,ruff:4.2,mane:.225,round:1.08,cheek:[.140,.142,-.110],muzzle:.050,nose:-.024,ear:[.60,.86],earAt:[.172,.172],tail:[.9,3.3],eye:1.16,deep:.056,brow:-.10,iris:[[.98,.52,.09],[.60,.22,.03]],
+  layers:2,sag:1.25,stand:.6,fine:1.6,locks:.7,whisk:.030};
+function shapes(f=CAT){
+  const s=[],P=REST,up=(p,y,x=0,z=0)=>[p[0]+x,p[1]+y,p[2]+z],put=(bone,a,ra,b2,rb,fur,k=.10)=>{const z=bone===HEAD?HS:1;s.push({bone,a,ra:ra*z,b:b2,rb:rb*z,fur:fur*(bone===HEAD?f.face:bone>=TAIL0?f.tail[1]:f.fur),k:k*z})},m=f.muzzle,[cz,cr,cy]=f.cheek,R=f.round;
+  put(0,up(P[0],-.03,-.02),.228*R,up(P[1],-.07),.255*R,.095);put(1,up(P[1],-.08),.255*R,up(P[2],-.10),.262*R,.095);put(2,up(P[2],-.10),.262*R,up(P[3],-.07,.02),.226*R,.10); // a round little body
+  put(2,up(P[3],-.12,.08),.15,up(P[3],-.02,.12),.15,.13*f.ruff/f.fur);                // ruff
+  put(3,up(P[3],.02,.03),f.mane,hd(-.10,-.08,0),.17,.10*f.ruff/f.fur);
   put(HEAD,hd(-.03,.01,-.05),.262,hd(-.03,.01,.05),.262,.055,.06);        // skull
-  put(HEAD,hd(.06,-.10,-.125),.130,hd(.06,-.10,.125),.130,.085,.10);       // cheeks
-  put(HEAD,hd(.205,-.095,-.035),.074,hd(.205,-.095,.035),.074,.022,.07); // muzzle
-  put(HEAD,hd(.12,.03,0),.11,hd(.235,-.045,0),.04,.022,.08);             // bridge of the nose
-  put(HEAD,hd(.17,-.165,0),.052,hd(.15,-.165,0),.055,.03,.05);           // chin
+  put(HEAD,hd(.06,cy,-cz),cr,hd(.06,cy,cz),cr,.085,.10);       // cheeks
+  put(HEAD,hd(.205-m,-.095+m*.2,-.035-m*.3),.074,hd(.205-m,-.095+m*.2,.035+m*.3),.074,.022/f.face,.07); // muzzle
+  put(HEAD,hd(.12-m,.03,0),.11,hd(.235-m*1.35,-.045+m*.5,0),.04,.022/f.face,.08);            // bridge of the nose
+  put(HEAD,hd(.17-m*.6,-.165,0),.052,hd(.15-m*.6,-.165,0),.055,.03,.05);           // chin
   FORE.forEach((b,i)=>{const a=5+4*i,z=i?1:-1;put(b,up(P[a],-.01,-.02,-z*.02),.145,up(P[a+1],0),.100,.075);put(b+1,P[a+1],.094,P[a+2],.076,.055,.05);put(b+2,P[a+2],.074,up(P[a+3],.025),.074,.045,.05);
     put(b+3,up(P[a+3],.018,0),.074,up(P[a+3],.008,.06),.064,.032,.05)});
   HIND.forEach((b,i)=>{const a=13+4*i,z=i?1:-1;put(b,up(P[a],-.02,-.01,-z*.015),.205,up(P[a+1],.02,-.02),.128,.085);put(b+1,up(P[a+1],0,-.01),.112,P[a+2],.072,.06,.05);put(b+2,P[a+2],.068,up(P[a+3],.025),.070,.042,.05);
     put(b+3,up(P[a+3],.016,0),.072,up(P[a+3],.008,.075),.064,.032,.05)});
-  for(let i=0;i<6;i++)put(TAIL0+i,P[21+i],mix(.088,.066,i/6),P[22+i],mix(.088,.066,(i+1)/6),.105,.010);
-  [-1,1].forEach((z,i)=>s.push({bone:EAR+i,ear:z,fur:.030,k:.035}));
+  for(let i=0;i<6;i++)put(TAIL0+i,P[21+i],mix(.088,.066,i/6)*f.tail[0],P[22+i],mix(.088,.066,(i+1)/6)*f.tail[0],.105,.010);
+  [-1,1].forEach((z,i)=>s.push({bone:EAR+i,ear:z,form:f,fur:.030*f.face,k:.035}));
   return s}
 const cone=(p,s)=>{const q=sub(p,s.a),c=sub(s.b,s.a),t=clamp(dot(q,c)/(dot(c,c)||1),0,1);return hyp(q[0]-c[0]*t,q[1]-c[1]*t,q[2]-c[2]*t)-mix(s.ra,s.rb,t)};
 /* An ear: a leaf with a hollow front, leaning out. */
-const EARAT=z=>hd(-.02,.185,z*.155);
-function ear(p,z){let q=sub(p,EARAT(z)).map(v=>v/HS);const s=q[2]*z;const a=.30,ca=Math.cos(a),sa=Math.sin(a);const y=q[1]*ca+s*sa,w=s*ca-q[1]*sa,h=clamp(y/.30,0,1),half=.140*(1-h*h*.45-h*.50);
+const EARAT=(z,f)=>hd(-.02,f.earAt[0],z*f.earAt[1]);
+function ear(p,z,f){const[eh,ew]=f.ear,q=sub(p,EARAT(z,f)).map((v,i)=>v/HS/(i===1?eh:ew));const s=q[2]*z;const a=.30,ca=Math.cos(a),sa=Math.sin(a);const y=q[1]*ca+s*sa,w=s*ca-q[1]*sa,h=clamp(y/.30,0,1),half=.140*(1-h*h*.45-h*.50);
   const front=q[0]+.02*h,hollow=.045*(1-hyp(w/.11,(y-.10)/.22));
   const dx=Math.abs(front+(hollow>0?hollow*.7:0))-.018-.012*(1-h),dw=Math.abs(w)-half,dy=Math.max(-y-.05,y-.30);
-  return Math.max(hyp(Math.max(dx,0),Math.max(dw,0))-.016,dy)*.9*HS}
-const dist=(p,s)=>s.ear?ear(p,s.ear):cone(p,s);
+  return Math.max(hyp(Math.max(dx,0),Math.max(dw,0))-.016,dy)*.9*HS*Math.min(eh,ew)}
+const dist=(p,s)=>s.ear?ear(p,s.ear,s.form):cone(p,s);
 
 /* Coats: the colour at a place on the laid-out body. `h` is the place on the head. */
 const hash=(x,y,z)=>{const t=Math.sin(x*127.1+y*311.7+z*74.7)*43758.5453;return t-Math.floor(t)};
@@ -69,6 +75,12 @@ const tabby=(base,deep,white,lid)=>({lid:[lid,lid],at(p,h,bone){
   const spine=ss(.06,.02,Math.abs(p[2]))*ss(.95,1.02,p[1]),s=ss(.25,.85,Math.sin((bone<4?p[0]*24:p[1]*38)+m*3.2+m2*2));
   let c=C3(base,deep,Math.max(spine,s*(p[1]>.62||bone>=4&&p[1]>.2?.9:.35)));return C3(c,CREAM,Math.max(ss(.74,.60,p[1]-.10*(m2-.5))*(bone<4?1:.0),(p[1]<.17+.1*m2)*1)*white)}});
 const COAT={
+  persian:{form:PERSIAN,lid:[rgb(0xf3e4d0),rgb(0xf3e4d0)],at(p,h,bone){ // cream, warmer where a Persian's coat is
+    const base=rgb(0xf8ecdb),warm=rgb(0xe3bd8f),m=noise(p[0]*7,p[1]*7,p[2]*7),m2=noise(p[0]*2.4+5,p[1]*2.4,p[2]*2.4);
+    if(bone===HEAD||bone>=EAR){let c=C3(base,warm,.55*ss(.10,.22,h[1]+m*.05)+.45*Math.exp(-(h[2]**2+(h[1]+.02)**2)/.006)*ss(.08,.16,h[0]));
+      if(bone>=EAR){c=C3(c,warm,.5);if(h[0]>-.028)c=C3(c,PINK,.6*ss(.18,.24,h[1]))}return c}
+    if(bone>=TAIL0)return C3(base,warm,.35+.4*m);if(p[1]<.035)return PINK;
+    return C3(base,warm,ss(.72,1.02,p[1])*(.45+.4*m2)+.12*m)}},
   calico:{lid:[rgb(0xf0a04b),rgb(0xf7eadc)],at(p,h,bone){ // cream, ginger, and a little dark
     const ginger=rgb(0xf0a04b),deep=rgb(0xd67a2c),dark=rgb(0x57463f),n=noise(p[0]*2.6+3,p[1]*2.6,p[2]*3+7),m=noise(p[0]*9,p[1]*9,p[2]*9);
     if(bone===HEAD||bone>=EAR){ // ginger over the left eye, dark at the other ear
@@ -86,10 +98,14 @@ const COAT={
     return C3(b,CREAM,Math.max(ss(.40,.52,p[0]-Math.abs(p[2])*.6)*ss(1.1,.95,p[1])*(bone<4),(p[1]<(bone<13?.15:.24)+m*.05)*1))}},
 };
 
+for(const c of Object.values(COAT))c.form??=CAT;
+
 /* Skin from the shapes: a net over the surface (surface nets). */
 function skin(coat,C=.024){
-  const S=shapes(),lo=[-2.05,-.05,-.40],n=[Math.ceil(3.36/C),Math.ceil(2.0/C),Math.ceil(.80/C)],[X,Y,Z]=n,F=new Float32Array(X*Y*Z).fill(1);
-  const box=S.map(s=>{const m=s.ear?.06:Math.max(s.ra,s.rb),e=s.ear?EARAT(s.ear):null,a=e||s.a,c=e?[e[0],e[1]+.40,e[2]+s.ear*.18]:s.b;return[0,1,2].map(i=>[Math.min(a[i],c[i])-m-.14,Math.max(a[i],c[i])+m+.14])});
+  const f=coat.form,S=shapes(f);
+  const box=S.map(s=>{const m=s.ear?.06:Math.max(s.ra,s.rb),e=s.ear?EARAT(s.ear,f):null,a=e||s.a,c=e?[e[0],e[1]+.40,e[2]+s.ear*.18]:s.b;return[0,1,2].map(i=>[Math.min(a[i],c[i])-m-.14,Math.max(a[i],c[i])+m+.14])});
+  // The net reaches around all of them: where it ended too soon, the skin had a hole.
+  const lo=[0,1,2].map(i=>Math.min(...box.map(b=>b[i][0]))),n=lo.map((l,i)=>Math.ceil((Math.max(...box.map(b=>b[i][1]))-l)/C)+1),[X,Y,Z]=n,F=new Float32Array(X*Y*Z).fill(1);
   const at=(i,j,k)=>i+X*(j+Y*k),smin=(a,b,k)=>{const h=Math.max(k-Math.abs(a-b),0)/k;return Math.min(a,b)-h*h*k*.25};
   S.forEach((s,t)=>{const r=box[t].map((b,i)=>[Math.max(0,Math.floor((b[0]-lo[i])/C)),Math.min(n[i]-1,Math.ceil((b[1]-lo[i])/C))]);
     for(let k=r[2][0];k<=r[2][1];k++)for(let j=r[1][0];j<=r[1][1];j++)for(let i=r[0][0];i<=r[0][1];i++){const q=at(i,j,k),d=dist([lo[0]+i*C,lo[1]+j*C,lo[2]+k*C],s);F[q]=F[q]>=1?d:smin(F[q],d,s.k)}});
@@ -118,7 +134,7 @@ function skin(coat,C=.024){
     const h=sub(p,REST[4]).map(v=>v/HS),onHead=near===HEAD||near>=EAR;let c=near>=EAR?[0,1,0]:onHead?unit([-.9-(h[0]>.1?.2:0),h[1]>0?.35:-.5,h[2]*2.2]):near<4?[-1,-.45,0]:near<TAIL0?[(near-5)%4===3?.5:-.25,-1,0]:[-1,-.1,0];
     c=unit(add(c,nn,-dot(c,nn)));
     if(onHead&&near===HEAD){ // short around the eyes and the mouth
-      for(const z of[-1,1]){const r=hyp(h[0]-.205,h[1]-.020,h[2]-z*.122);fur*=mix(.10,1,ss(.08,.16,r))}}
+      for(const z of[-1,1]){const r=hyp(h[0]-.205+f.muzzle*.35,h[1]-.020,h[2]-z*.122)/f.eye;fur*=mix(.10/coat.form.face**2,1,ss(.08*coat.form.eye**.5,.16,r))}}
     // Places that see little of the sky are darker.
     let ao=0;for(const r of[.05,.11,.20])ao+=clamp((r-field(add(p,nn,r)))/r,0,1);ao=1-clamp(ao/3,0,1)*.75;
     pos.set(p,i*3);nor.set(nn,i*3);comb.set([...c,fur],i*4);col.set([...coat.at(p,h,near),ao],i*4)});
@@ -139,33 +155,33 @@ vec3 tone(vec3 c){c=c*1.02;c=mix(c,c*c*(3.-2.*c),.18);return pow(clamp(c,0.,1.),
 const CAM=`uniform vec4 V;uniform vec2 T;vec4 cam(vec3 p){vec3 q=p-vec3(V.xy,0.);return vec4(q.x*V.z,(q.y*T.y-q.z*T.x)*V.w,-(q.z*T.y+q.y*T.x)*.2,1.);}`;
 const VS=`#version 300 es
 precision highp float;layout(location=0)in vec3 p;layout(location=1)in vec3 n;layout(location=2)in vec4 c;layout(location=3)in vec4 k;layout(location=4)in uvec4 bi;layout(location=5)in vec4 bw;
-uniform vec4 B[${BONE.length*3}];uniform vec3 wind;uniform float LN,puff,gfl,big;${CAM}
+uniform vec4 B[${BONE.length*3}];uniform vec3 wind;uniform float LN,puff,gfl,big,sag,stand;${CAM}
 out vec3 N,Q,K;out float H,A,Z;
 void main(){vec4 r0=vec4(0),r1=vec4(0),r2=vec4(0);for(int i=0;i<4;i++){int b=int(bi[i])*3;r0+=B[b]*bw[i];r1+=B[b+1]*bw[i];r2+=B[b+2]*bw[i];}
   vec4 q=vec4(p,1);vec3 w=vec3(dot(r0,q),dot(r1,q),dot(r2,q));
   N=normalize(vec3(dot(r0.xyz,n),dot(r1.xyz,n),dot(r2.xyz,n)));vec3 c2=normalize(vec3(dot(r0.xyz,c.xyz),dot(r1.xyz,c.xyz),dot(r2.xyz,c.xyz))+1e-4);
-  H=(float(gl_InstanceID)+.0)/LN;float l=c.w*(1.+puff*1.3)*big;vec3 d=normalize(N*(1.-.42*H+puff)+c2*(.35+.75*H)+(vec3(0,-.30,0)+wind)*H);
+  H=(float(gl_InstanceID)+.0)/LN;float l=c.w*(1.+puff*1.3)*big;vec3 d=normalize(N*(1.-.42*H+puff+stand)+c2*(.35+.75*H)*(1.-stand*.45)+(vec3(0,-.30*sag,0)+wind)*H);
   w+=d*l*H;w.y=max(w.y,gfl+.004*H);Q=p;K=k.rgb;A=k.a;Z=l;gl_Position=cam(w);}`;
 const FS=`#version 300 es
-precision highp float;precision highp sampler3D;in vec3 N,Q,K;in float H,A,Z;out vec4 O;uniform sampler3D S;${LIGHT}
-void main(){vec2 s=texture(S,Q*5.6).rg;vec2 m=texture(S,Q*1.9).rg;
-  float h=H*(1.+.5*(1.-s.g)*step(.001,H));                     // hairs are not all as long
+precision highp float;precision highp sampler3D;in vec3 N,Q,K;in float H,A,Z;out vec4 O;uniform sampler3D S;uniform float fine,locks;${LIGHT}
+void main(){vec2 s=texture(S,Q*5.6*fine).rg;vec2 m=texture(S,Q*1.9).rg;
+  float h=H*(1.+(.5*(1.-s.g)+locks*(m.r*.7+(1.-m.g)*.45))*step(.001,H));                     // hairs are not all as long
   if(H>0.&&(s.r>.78*sqrt(max(0.,1.-h))+.02||h>1.))discard;
   vec3 n=normalize(N);float root=mix(.50,1.04,smoothstep(0.,.75,H+max(0.,.5-Z*8.)));
-  vec3 c=K*root*(.90+.20*s.g)*(.93+.14*m.r);float rim=pow(1.-clamp(n.z*.95+n.y*.15,0.,1.),2.5);
+  vec3 c=K*root*(.90+.20*s.g)*(.93+.14*m.r)*(1.-locks*.22*m.r*H);float rim=pow(1.-clamp(n.z*.95+n.y*.15,0.,1.),2.5);
   O=vec4(tone(c*lit(n)*mix(1.,A,.85)+K*rim*.22*H*A),1.);}`;
 const VS2=`#version 300 es
 precision highp float;layout(location=0)in vec3 p;layout(location=1)in vec3 n;layout(location=2)in vec4 c;uniform vec4 B[3];${CAM}out vec3 N,Q;out vec4 K;
 void main(){vec4 q=vec4(p,1);vec3 w=vec3(dot(B[0],q),dot(B[1],q),dot(B[2],q));N=vec3(dot(B[0].xyz,n),dot(B[1].xyz,n),dot(B[2].xyz,n));Q=p;K=c;gl_Position=cam(w);}`;
 const FS2=`#version 300 es
-precision highp float;in vec3 N,Q;in vec4 K;out vec4 O;uniform vec4 E;uniform vec4 E2;uniform vec3 lid;uniform int mode;${LIGHT}
+precision highp float;in vec3 N,Q;in vec4 K;out vec4 O;uniform vec4 E;uniform vec4 E2;uniform vec3 lid,ir0,ir1;uniform int mode;${LIGHT}
 void main(){vec3 n=normalize(N);
   if(mode==1){ // an eye: Q is the place on a ball; E gaze x, y, pupil, lid; E2 lower lid, side
     vec3 q=normalize(Q);vec2 u=q.zy;float open=E.w;
-    float top=mix(-.25,.98,open)-u.x*u.x*.55+E2.y*u.x*.10,low=mix(-.98,-.05,E2.x)+u.x*u.x*mix(.30,-.55,E2.x);low=mix(top+.001,low,smoothstep(.02,.22,open));
+    float top=mix(-.25,.98,open)-u.x*u.x*.55+E2.y*u.x*E2.z,low=mix(-.98,-.05,E2.x)+u.x*u.x*mix(.30,-.55,E2.x);low=mix(top+.001,low,smoothstep(.02,.22,open));
     if(u.y>top||u.y<low){float e=min(abs(u.y-top),abs(u.y-low));vec3 c=mix(lid*.32,lid,smoothstep(.04,.24,e));O=vec4(tone(c*lit(n)),1.);return;}
     vec2 g=u-E.xy*.30;float r=length(g),a=atan(g.y,g.x);
-    vec3 iris=mix(vec3(.62,.70,.16),vec3(.16,.38,.12),smoothstep(.25,.82,r))*(.86+.14*sin(a*22.+sin(a*7.)*2.));iris*=mix(.45,1.25,smoothstep(.55,-.65,g.y));
+    vec3 iris=mix(ir0,ir1,smoothstep(.25,.82,r))*(.86+.14*sin(a*22.+sin(a*7.)*2.));iris*=mix(.45,1.25,smoothstep(.55,-.65,g.y));
     float pw=mix(.10,.62,E.z),pu=length(vec2(g.x/pw,g.y/mix(.60,.66,E.z)));
     vec3 c=mix(iris,vec3(.012,.010,.016),1.-smoothstep(.90,1.06,pu));c=mix(c,vec3(.02,.015,.02),smoothstep(.80,.90,r));
     c*=mix(.35,1.,smoothstep(0.,.30,top-u.y));
@@ -198,7 +214,7 @@ const gl=canvas.getContext('webgl2',{alpha:true,premultipliedAlpha:true,antialia
 if(!gl)throw Error('no WebGL 2');
 const prog=(v,f)=>{const p=gl.createProgram();for(const[t,s]of[[gl.VERTEX_SHADER,v],[gl.FRAGMENT_SHADER,f]]){const h=gl.createShader(t);gl.shaderSource(h,s);gl.compileShader(h);if(!gl.getShaderParameter(h,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(h)+s);gl.attachShader(p,h)}gl.linkProgram(p);if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(p));const u={};for(let i=gl.getProgramParameter(p,gl.ACTIVE_UNIFORMS);i--;){const n=gl.getActiveUniform(p,i).name;u[n.replace('[0]','')]=gl.getUniformLocation(p,n)}return{p,u}};
 const fur=prog(VS,FS),hard=prog(VS2,FS2),shade=prog(VSS,FSS);
-const coat=COAT[kind]||COAT.calico;
+const coat=COAT[kind]||COAT.calico,form=coat.form,NOSE=form.nose,DY=NOSE+.050;
 function load(s){const vao=gl.createVertexArray();gl.bindVertexArray(vao);
 [[s.pos,3],[s.nor,3],[s.comb,4],[s.col,4],[s.bi,4],[s.bw,4]].forEach(([d,n],i)=>{gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());gl.bufferData(gl.ARRAY_BUFFER,d,gl.STATIC_DRAW);gl.enableVertexAttribArray(i);i===4?gl.vertexAttribIPointer(i,4,gl.UNSIGNED_BYTE,0,0):gl.vertexAttribPointer(i,n,gl.FLOAT,false,0,0)});
 gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,gl.createBuffer());gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,s.idx,gl.STATIC_DRAW);return{vao,n:s.n}}
@@ -206,13 +222,13 @@ const s=skin(coat),grown=load(s);let small=null; // the same skin in fewer piece
 const[hd3,T]=hairs();gl.bindTexture(gl.TEXTURE_3D,gl.createTexture());gl.pixelStorei(gl.UNPACK_ALIGNMENT,1);gl.texImage3D(gl.TEXTURE_3D,0,gl.RG8,T,T,T,0,gl.RG,gl.UNSIGNED_BYTE,hd3);gl.texParameteri(gl.TEXTURE_3D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_3D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
 
 /* Things on the head, measured from its middle. */
-const EYE=s.face(.012,.124)-.040;
+const EYE=s.face(.012,.124)-form.deep;
 const ball=mesh().ball(1,col(0xffffff)).done(gl);
-const nose=mesh().ball(.034,col(0xe88f8c,.35),[s.face(-.050,0)+.004,-.050,0],[.75,.72,1.25]).done(gl);
-const lips=(()=>{const m=mesh(),c=col(0x6b4038,0);for(const z of[-1,1]){const l=[];for(let i=0;i<=10;i++){const t=i/10;const y=-.100-.034*Math.sin(t*Math.PI*.85)+.012*t,q=z*.074*t;l.push([s.face(y,q)+.026,y,q])}m.strip(l,t=>.0075*(1-.5*t),c)}m.strip([-.070,-.085,-.100].map(y=>[s.face(y,0)+.026,y,0]),.006,c);return m.done(gl)})();
-const MOUTH=s.face(-.115,0)-.005;
+const nose=mesh().ball(.034,col(0xe88f8c,.35),[s.face(NOSE,0)+.004,NOSE,0],[.75,.72,1.25]).done(gl);
+const lips=(()=>{const m=mesh(),c=col(0x6b4038,0);for(const z of[-1,1]){const l=[];for(let i=0;i<=10;i++){const t=i/10;const y=DY*.6-.100-.034*Math.sin(t*Math.PI*.85)+.012*t,q=z*.074*t;l.push([s.face(y,q)+.026,y,q])}m.strip(l,t=>.0075*(1-.5*t),c)}m.strip([NOSE-.020,(NOSE-.020+DY*.6-.100)/2,DY*.6-.100].map(y=>[s.face(y,0)+.026,y,0]),.006,c);return m.done(gl)})();
+const MOUTH=s.face(-.115+DY*.6,0)-.005;
 const mouth=mesh().ball(1,col(0x7a2b34,.1)).ball(.62,col(0xe77f86,.2),[.45,-.42,0],[.8,.55,.95]).done(gl);
-const whisk=(()=>{const m=mesh(),c=col(0xffffff,2);for(const z of[-1,1])for(let k=0;k<3;k++){const l=[];for(let i=0;i<=8;i++){const t=i/8;l.push([s.face(-.09,.07)+.02-.12*t,-.085-.02*k+(.035-.03*k)*t*2-.05*t*t,z*(.070+.30*t)])}m.strip(l,t=>.0050*(1-.7*t),c)}return m.done(gl)})();
+const whisk=(()=>{const m=mesh(),c=col(0xffffff,2);for(const z of[-1,1])for(let k=0;k<3;k++){const l=[];for(let i=0;i<=8;i++){const t=i/8;l.push([s.face(-.09,.07)+.02+form.whisk*(1+t)-.12*t,-.085-.02*k+(.035-.03*k)*t*2-.05*t*t,z*(.070+.30*t)])}m.strip(l,t=>.0050*(1-.7*t),c)}return m.done(gl)})();
 const cap=(()=>{const w=col(0xfffdfb,.15),v=col(0x5b4be6,.35),d=col(0x4437b8,.3),m=mesh();
   m.turn([[.150,-.03],[.156,.012],[.154,.055],[.150,.060]],v).turn([[.150,.055],[.196,.095],[.200,.112],[.185,.132],[.12,.148],[0,.152]],w);
   for(const[up,k]of[[1,v],[-1,d]]){let p=null;for(let i=0;i<=16;i++){const t=(-.5+i/16)*2.2,x=Math.cos(t),z=Math.sin(t),o=.095*Math.cos(t*.7),n=[.15,up,0],q=[m.v([.150*x,.012+up*.004,.150*z],n,k),m.v([.150*x+o,-.016+up*.004,.158*z],n,k)];if(p){m.tri(p[0],p[1],q[0]);m.tri(p[1],q[1],q[0])}p=q}}
@@ -230,14 +246,14 @@ function size(W,H){canvas.width=W;canvas.height=H;w=W*SS;h=H*SS;if(fb){[fb,fb2].
   fb=mk();fb2={f:null,b:[]}}
 
 /* Bones, from where the points of the body are. */
-const restF=[],M=BONE.map(()=>new Float32Array(12));
+const EARS=form.earAt,restF=[],M=BONE.map(()=>new Float32Array(12));
 function frames(P,head,ears,out){
   const pt=i=>[P[i*3],P[i*3+1],P[i*3+2]],hips=unit(sub(pt(17),pt(13))),shou=unit(sub(pt(9),pt(5)));
   const along=(a,c,side,at=a)=>{const d=sub(c,a),l=hyp(...d),f=[d[0]/l,d[1]/l,d[2]/l],s=unit(add(side,f,-dot(side,f))),u=cross(s,f);return{o:at,f,u,s,l}};
   let ts=hips;
   BONE.forEach(([a,c],i)=>{let m;
     if(a==='head')m={o:pt(4),...head,l:1};
-    else if(a==='ear'){const z=i-EAR?1:-1,e=ears[i-EAR],o=add(add(add(pt(4),head.f,-.02*HS),head.u,.185*HS),head.s,z*.155*HS),cs=Math.cos(e[0]),sn=Math.sin(e[0])*z,cb=Math.cos(e[1]),sb=Math.sin(e[1]);
+    else if(a==='ear'){const z=i-EAR?1:-1,e=ears[i-EAR],o=add(add(add(pt(4),head.f,-.02*HS),head.u,EARS[0]*HS),head.s,z*EARS[1]*HS),cs=Math.cos(e[0]),sn=Math.sin(e[0])*z,cb=Math.cos(e[1]),sb=Math.sin(e[1]);
       // turned around its own length, and laid back
       let f=add(add([0,0,0],head.f,cs),head.s,sn),s2=add(add([0,0,0],head.s,cs),head.f,-sn),u=head.u;const f2=add(add([0,0,0],f,cb),u,sb),u2=add(add([0,0,0],u,cb),f,-sb);m={o,f:f2,u:u2,s:s2,l:1}}
     else if(a==='paw'){const k=c<13?shou:hips;let fw=unit(cross([0,1,0],k));const s=unit(add(k,fw,-dot(k,fw)));m={o:pt(c),f:fw,u:cross(s,fw),s,l:1}}
@@ -278,17 +294,18 @@ function animal({body,v,k,x,y}){
   if(v.loose>0){const n=unit([P[12]-P[9],P[13]-P[10],P[14]-P[11]]),sh=unit([P[27]-P[15],P[28]-P[16],P[29]-P[17]]),f2=unit(add(n,cross([0,1,0],sh),.9));f=unit(f.map((t,i)=>mix(t,f2[i],v.loose)));s0=unit(add(s0,f,-dot(s0,f)))}
   u=cross(s0,f);const t=body.headTilt,ct=Math.cos(t),st=Math.sin(t),head={f,s:add(s0.map(q=>q*ct),u,st),u:add(u.map(q=>q*ct),s0,-st)};pose(P,head,v.ears);
   M.forEach((m,i)=>{for(let a=0;a<12;a++)flat[i*12+a]=m[a]*k;flat[i*12+3]+=x;flat[i*12+7]+=y});
-  const kit=k<1,skin1=kit?(small??=load(skin(coat,.044))):grown,L=v.layers||16;
-  gl.useProgram(fur.p);gl.uniform4fv(fur.u.B,flat);gl.uniform1f(fur.u.LN,L);gl.uniform1f(fur.u.big,k);gl.uniform1f(fur.u.puff,v.puff||0);gl.uniform1f(fur.u.gfl,v.ground);gl.uniform3fv(fur.u.wind,v.wind||[0,0,0]);
+  const kit=k<1,skin1=kit?(small??=load(skin(coat,.044))):grown,L=Math.round((v.layers||16)*form.layers);
+  gl.useProgram(fur.p);gl.uniform4fv(fur.u.B,flat);gl.uniform1f(fur.u.LN,L);gl.uniform1f(fur.u.big,k);for(const n of['sag','stand','fine','locks'])gl.uniform1f(fur.u[n],form[n]);gl.uniform1f(fur.u.puff,v.puff||0);gl.uniform1f(fur.u.gfl,v.ground);gl.uniform3fv(fur.u.wind,v.wind||[0,0,0]);
   gl.bindVertexArray(skin1.vao);gl.drawElementsInstanced(gl.TRIANGLES,skin1.n,gl.UNSIGNED_INT,0,L);
   gl.useProgram(hard.p);const z=HS*k,o=[P[12]*k+x,P[13]*k+y,P[14]*k],on=(a,b,c)=>add(add(add(o,head.f,a*z),head.u,b*z),head.s,c*z),sc=(q,n)=>q.map(t=>t*n),hf=sc(head.f,z),hu=sc(head.u,z),hs=sc(head.s,z);
   at(nose,hf,hu,hs,o);if(v.mouth<.12)at(lips,hf,hu,hs,o);if(!kit)at(whisk,hf,hu,hs,o);
-  if(v.mouth>=.08){const m=v.mouth;at(mouth,sc(hf,.035+.02*m),sc(hu,.020+.065*m),sc(hs,.040+.022*m),on(MOUTH,-.112-.035*m,0))}
-  const R1=.100*z*(kit?1.12:1);for(const q of[-1,1]){ // eyes look a little outwards
+  if(v.mouth>=.08){const m=v.mouth;at(mouth,sc(hf,.035+.02*m),sc(hu,.020+.065*m),sc(hs,.040+.022*m),on(MOUTH,DY*.6-.112-.035*m,0))}
+  gl.uniform3fv(hard.u.ir0,form.iris[0]);gl.uniform3fv(hard.u.ir1,form.iris[1]);
+  const R1=.100*form.eye*z*(kit?1.12:1);for(const q of[-1,1]){ // eyes look a little outwards
     const a=.30*q,F=unit(add(add(sc(head.f,Math.cos(a)),head.s,Math.sin(a)),head.u,.06)),S=unit(add(sc(head.s,Math.cos(a)),head.f,-Math.sin(a))),U=cross(S,F);
-    gl.uniform4f(hard.u.E,v.look[0],v.look[1],v.pupil,v.lids[q<0?0:1]);gl.uniform4f(hard.u.E2,v.smile||0,q,0,0);gl.uniform3fv(hard.u.lid,coat.lid[q<0?0:1]);
+    gl.uniform4f(hard.u.E,v.look[0],v.look[1],v.pupil,v.lids[q<0?0:1]);gl.uniform4f(hard.u.E2,v.smile||0,q,form.brow,0);gl.uniform3fv(hard.u.lid,coat.lid[q<0?0:1]);
     at(ball,sc(F,R1*.62),sc(U,R1*1.04),sc(S,R1*.98),on(EYE,.012,q*.124),1)}
   if(v.collar){const w0=[P[9]*k+x,P[10]*k+y,P[11]*k],d=unit(sub(o,w0)),S=unit(add(head.s,d,-dot(head.s,d)));gl.uniform3fv(hard.u.lid,v.collar);const n=k*1.22;at(collar,sc(cross(d,S),n),sc(d,n*1.3),sc(S,n),add(w0,sub(o,w0),.22),2)}
   if(v.cap){const c=v.capAt||[0,0,0],F=unit(add(head.f,head.u,-.10+c[1])),S0=unit(add(head.s,head.u,-.16+c[2])),S=unit(add(S0,F,-dot(S0,F))),U=cross(S,F),n=1.02*k;at(cap,sc(F,n),sc(U,n),sc(S,n),on(-.03,.258+c[0],.035))}}
 return{size,draw,thing,vertices:s.pos.length/3}}})();
-Fur.COATS=['calico','ginger','grey','black'];
+Fur.COATS=['calico','ginger','grey','black','persian'];
