@@ -2,6 +2,7 @@
 
 mod brain;
 mod brain_add;
+mod carry;
 mod completions;
 mod hooks;
 mod install;
@@ -105,6 +106,9 @@ enum Cmd {
         /// agent its task after `--`; `fleet show` opens it or reads its screen.
         #[arg(long, requires = "on", conflicts_with = "plan")]
         detach: bool,
+        /// The agent's first message, kept by `fleet move`.
+        #[arg(long, hide = true)]
+        task_file: Option<PathBuf>,
         /// Arguments passed to the agent.
         #[arg(last = true)]
         args: Vec<String>,
@@ -175,6 +179,16 @@ enum Cmd {
         #[arg(last = true)]
         args: Vec<String>,
     },
+    /// Go on with a conversation on another computer, with its project.
+    ///
+    /// Fleet finds the project there or clones it from where it is pushed, says what
+    /// stays behind (changes that aren't committed or pushed), copies the conversation
+    /// and starts the agent. Where an agent can't take a whole conversation along, it
+    /// gets a brief. Works in every direction, also back, and between two machines.
+    Move(carry::Move),
+    /// One end of `fleet move`, asked by another computer's Fleet.
+    #[command(hide = true)]
+    Carry { ask: String },
     /// Sessions.
     Sessions {
         /// Include sessions whose process is gone.
@@ -1250,17 +1264,31 @@ fn git(dir: &Path, args: &[&str]) -> String {
 
 /// The first message of a fresh session: built from the transcript and the
 /// repository, without calling a model.
-pub fn build_brief(agent: &str, d: &fleet_core::SessionDigest, next: Option<&str>) -> String {
+/// `away`: for another computer, which doesn't have the transcript.
+pub fn build_brief(
+    agent: &str,
+    d: &fleet_core::SessionDigest,
+    next: Option<&str>,
+    away: bool,
+) -> String {
     use std::fmt::Write as _;
     let mut b = String::new();
-    let _ = writeln!(
-        b,
-        "This continues an earlier {agent} conversation that stopped (it ran on another \
+    if away {
+        let _ = writeln!(
+            b,
+            "This continues an earlier {agent} conversation from another computer. Below is a \
+             brief made from its transcript, which stayed there."
+        );
+    } else {
+        let _ = writeln!(
+            b,
+            "This continues an earlier {agent} conversation that stopped (it ran on another \
          account). Below is a brief made from its transcript. Check the repository state, then \
          carry on with the task. The full earlier transcript is at:\n{}\n(read parts of it only \
          if you need detail; it is large.)",
-        d.transcript.display()
-    );
+            d.transcript.display()
+        );
+    }
     if let Some(t) = &d.title {
         let _ = writeln!(b, "\nConversation: {t}");
     }
@@ -1309,6 +1337,26 @@ pub fn build_brief(agent: &str, d: &fleet_core::SessionDigest, next: Option<&str
         let _ = writeln!(b, "\n## Next\n{n}");
     }
     b
+}
+
+/// What it means that a conversation goes to an account in another organization.
+fn org_note(name: &str, yours: Option<bool>) -> String {
+    match yours {
+        Some(true) => format!(
+            "{name} is in another organization, which the person runs alone: nobody else can \
+                 see this conversation there, so that is no reason to ask."
+        ),
+        Some(false) => format!(
+            "{name} is in an organization other people run too: its admins may be able to see \
+                 what this conversation contains once it runs there."
+        ),
+        None => format!(
+            "{name} is in another organization. If other people run it, its admins may be able \
+                 to see what this conversation contains. If it is yours alone, say so once with \
+                 `fleet accounts mine {}` and this won't come up again.",
+            sh_quote(name)
+        ),
+    }
 }
 
 fn continue_as(o: &ContinueOpts) -> Result<u8> {
@@ -1410,22 +1458,7 @@ fn continue_as(o: &ContinueOpts) -> Result<u8> {
             store.set_yours(&to_account, own)?;
             yours = Some(own);
         }
-        notes.push(match yours {
-            Some(true) => format!(
-                "{name} is in another organization, which the person runs alone: nobody else can \
-                 see this conversation there, so that is no reason to ask."
-            ),
-            Some(false) => format!(
-                "{name} is in an organization other people run too: its admins may be able to see \
-                 what this conversation contains once it runs there."
-            ),
-            None => format!(
-                "{name} is in another organization. If other people run it, its admins may be able \
-                 to see what this conversation contains. If it is yours alone, say so once with \
-                 `fleet accounts mine {}` and this won't come up again.",
-                sh_quote(&name)
-            ),
-        });
+        notes.push(org_note(&name, yours));
     }
     if running.is_some() && o.force && !o.fresh {
         notes.push("The session is still running: quit it before you type in the new one.".into());
@@ -1435,7 +1468,7 @@ fn continue_as(o: &ContinueOpts) -> Result<u8> {
         let d = adapter
             .session_digest(&host, &from.to_home(), &loc.session_id)
             .context("could not read that conversation's transcript")?;
-        let brief = build_brief(adapter.manifest().name, &d, o.prompt.as_deref());
+        let brief = build_brief(adapter.manifest().name, &d, o.prompt.as_deref(), false);
         if o.print_brief {
             print!("{brief}");
             return Ok(0);
@@ -1999,7 +2032,8 @@ fn run(cmd: Cmd, on: Option<&str>) -> Result<u8> {
             plan,
             folder,
             detach: _,
-            args,
+            task_file,
+            mut args,
         } => {
             let st = Store::open_default()?;
             run_sync(&st, LimitMode::Cached, false)?;
@@ -2010,6 +2044,9 @@ fn run(cmd: Cmd, on: Option<&str>) -> Result<u8> {
                 .get(&home.agent)
                 .cloned()
                 .context("no adapter for that home's agent")?;
+            if let Some(f) = task_file {
+                args.push(carry::take_task(&f)?);
+            }
             let mut spec = adapter.launch_command(&home.to_home(), &args);
             if let Some(f) = folder {
                 let f = expand_tilde(Path::new(&f));
@@ -2054,6 +2091,11 @@ fn run(cmd: Cmd, on: Option<&str>) -> Result<u8> {
             force,
             extra: args,
         }),
+        Cmd::Move(m) => carry::run(&m, None),
+        Cmd::Carry { ask } => {
+            carry::asked(&ask)?;
+            Ok(0)
+        }
         Cmd::Sessions {
             recent: true,
             since,
@@ -2182,7 +2224,7 @@ mod brief_tests {
             cut_off: Some("Bash: cargo test".into()),
             settings: vec![],
         };
-        let b = build_brief("Some Agent", &d, Some("Then open a PR"));
+        let b = build_brief("Some Agent", &d, Some("Then open a PR"), false);
         for part in [
             "/h/projects/-w/x.jsonl",
             "Conversation: Login bug",

@@ -923,6 +923,7 @@ dependencies = [
  "clap_complete",
  "cliclack",
  "dirs 5.0.1",
+ "flate2",
  "fleet-brain",
  "fleet-claude",
  "fleet-codex",

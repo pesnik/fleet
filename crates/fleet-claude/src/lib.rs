@@ -13,8 +13,8 @@ mod sessions;
 
 use anyhow::{anyhow, bail, Result};
 use fleet_core::{
-    ActivityBatch, AdapterManifest, AgentAdapter, ContinuePlan, Home, Host, LaunchSpec, LimitMode,
-    LimitWindow, LoginObservation, Session, SessionDigest,
+    ActivityBatch, AdapterManifest, AgentAdapter, ContinuePlan, Conversation, Home, Host,
+    LaunchSpec, LimitMode, LimitWindow, LoginObservation, Session, SessionDigest,
 };
 use serde_json::Value;
 use std::collections::HashSet;
@@ -433,6 +433,39 @@ impl AgentAdapter for ClaudeCode {
         transcript_title(host, &self.manifest, &path)
     }
 
+    fn conversation(&self, host: &Host, home: &Home, session_id: &str) -> Option<Conversation> {
+        let m = &self.manifest;
+        find_transcript(m, host, home, session_id, None)?;
+        // It is in several folders after a move between worktrees: the latest counts.
+        let file = format!("{session_id}.jsonl");
+        let dir = host
+            .read_dir(m, &home.path.join("projects"))
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|d| host.exists(m, &d.join(&file)))
+            .max_by_key(|d| d.join(&file).metadata().and_then(|x| x.modified()).ok())?;
+        let mut files = vec![(file.clone(), dir.join(&file))];
+        for sub in ["subagents", "tool-results"] {
+            let from = dir.join(session_id).join(sub);
+            for f in host.read_dir(m, &from).unwrap_or_default() {
+                let name = f.file_name().and_then(|n| n.to_str()).map(str::to_string);
+                if let (true, Some(n)) = (f.is_file(), name) {
+                    files.push((format!("{session_id}/{sub}/{n}"), f));
+                }
+            }
+        }
+        Some(Conversation {
+            files,
+            resume: vec!["--resume".into(), session_id.into()],
+        })
+    }
+
+    fn conversations_for(&self, home: &Home, folder: &Path) -> Option<PathBuf> {
+        let name = slug(folder);
+        // It shortens longer ones in a way of its own.
+        (name.len() <= 200).then(|| home.path.join("projects").join(name))
+    }
+
     fn session_digest(&self, host: &Host, home: &Home, session_id: &str) -> Option<SessionDigest> {
         let m = &self.manifest;
         let path = self.transcript_path(host, home, session_id)?;
@@ -446,6 +479,14 @@ impl AgentAdapter for ClaudeCode {
 /// The transcript of `session_id` in `home`: first under the project folder
 /// Claude Code derives from the working directory (every character that is not
 /// a letter or digit becomes '-'), else in any project folder.
+/// What Claude Code calls the folder for conversations held in `cwd`.
+fn slug(cwd: &Path) -> String {
+    let path = cwd.to_string_lossy();
+    path.chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect()
+}
+
 pub(crate) fn find_transcript(
     m: &AdapterManifest,
     host: &Host,
@@ -459,12 +500,7 @@ pub(crate) fn find_transcript(
     let file = format!("{session_id}.jsonl");
     let projects = home.path.join("projects");
     if let Some(cwd) = cwd {
-        let slug: String = cwd
-            .to_string_lossy()
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-            .collect();
-        let p = projects.join(slug).join(&file);
+        let p = projects.join(slug(cwd)).join(&file);
         if host.exists(m, &p) {
             return Some(p);
         }
