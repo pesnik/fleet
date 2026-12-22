@@ -14,7 +14,7 @@ pub mod sync;
 
 pub use adapter::{
     browser_here, shared_skills_dir, ActivityBatch, AdapterManifest, AgentAdapter, ContinuePlan,
-    Fit, LaunchSpec, LimitMode, LoginModel, PluginHost, Registry,
+    Conversation, Fit, LaunchSpec, LimitMode, LoginModel, PluginHost, Registry,
 };
 pub use host::Host;
 pub use model::*;

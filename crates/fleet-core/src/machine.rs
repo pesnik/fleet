@@ -238,6 +238,9 @@ pub struct About {
     /// The report's format: 0 means a Fleet older than this feature.
     #[serde(default)]
     pub format: u32,
+    /// Whether that Fleet can give and take a conversation (`fleet move`).
+    #[serde(default)]
+    pub moves: bool,
     /// Which of the programs asked for are there; `None` from before it was asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub has: Option<Vec<String>>,
@@ -311,6 +314,7 @@ pub fn read_report(said: &str, now: DateTime<Utc>) -> Result<Report> {
             cores: number("cores").filter(|n| *n >= 1.0).map(|n| n as u32),
             load: number("load"),
             format,
+            moves: about["moves"] == true,
             has,
         },
         accounts: items(&accounts),

@@ -546,17 +546,7 @@ impl Host {
     /// credential locations on either side.
     pub fn copy_new(&self, m: &AdapterManifest, from: &Path, to: &Path) -> Result<()> {
         self.check_read_whole(m, from)?;
-        if is_forbidden(to) {
-            bail!("refused: {} is a credential location (R1)", to.display());
-        }
-        let ok = m.writes.iter().any(|pat| {
-            glob::Pattern::new(&self.expand(pat).to_string_lossy())
-                .map(|g| g.matches_path(to))
-                .unwrap_or(false)
-        });
-        if !ok {
-            bail!("refused: {} may not write {}", m.id, to.display());
-        }
+        self.check_write(m, to)?;
         if let Some(dir) = to.parent() {
             std::fs::create_dir_all(dir)?;
         }
@@ -570,12 +560,96 @@ impl Host {
         Ok(())
     }
 
+    fn check_write(&self, m: &AdapterManifest, to: &Path) -> Result<()> {
+        if is_forbidden(to) {
+            bail!("refused: {} is a credential location (R1)", to.display());
+        }
+        let up = |c| matches!(c, std::path::Component::ParentDir);
+        let ok = !to.components().any(up)
+            && m.writes.iter().any(|pat| {
+                glob::Pattern::new(&self.expand(pat).to_string_lossy())
+                    .map(|g| g.matches_path(to))
+                    .unwrap_or(false)
+            });
+        if !ok {
+            bail!("refused: {} may not write {}", m.id, to.display());
+        }
+        Ok(())
+    }
+
+    /// How a log that only ever grows compares with the copy at `to`. An error
+    /// if each has something the other lacks.
+    pub fn compare(&self, m: &AdapterManifest, log: &[u8], to: &Path) -> Result<Brought> {
+        self.check_write(m, to)?;
+        if !to.exists() {
+            return Ok(Brought::New);
+        }
+        let there = self.read_from(m, to, 0)?;
+        Ok(if there == log {
+            Brought::Same
+        } else if log.starts_with(&there) {
+            Brought::Longer
+        } else if there.starts_with(log) {
+            Brought::Newer
+        } else {
+            bail!("{} went on separately", to.display())
+        })
+    }
+
+    /// Put a log that only ever grows at `to` (inside a `writes` pattern). A
+    /// copy that is there only gets what it lacks: nothing is overwritten.
+    pub fn bring(&self, m: &AdapterManifest, log: &[u8], to: &Path) -> Result<Brought> {
+        use std::io::Write;
+        let how = self.compare(m, log, to)?;
+        let mut open = std::fs::OpenOptions::new();
+        let from = match how {
+            Brought::Same | Brought::Newer => return Ok(how),
+            Brought::New => {
+                if let Some(dir) = to.parent() {
+                    std::fs::create_dir_all(dir)?;
+                }
+                open.write(true).create_new(true);
+                #[cfg(unix)]
+                std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
+                0
+            }
+            Brought::Longer => {
+                open.append(true);
+                usize::try_from(std::fs::metadata(to)?.len())?
+            }
+        };
+        let mut f = open
+            .open(to)
+            .with_context(|| format!("writing {}", to.display()))?;
+        if let Err(e) = f.write_all(&log[from.min(log.len())..]) {
+            // Half a line would spoil it: back to how it was.
+            if how == Brought::New {
+                std::fs::remove_file(to).ok();
+            } else {
+                f.set_len(from as u64).ok();
+            }
+            return Err(e).with_context(|| format!("writing {}", to.display()));
+        }
+        Ok(how)
+    }
+
     /// Directory for scratch files (e.g. a neutral cwd for probes).
     pub fn cache_dir(&self) -> PathBuf {
         dirs::cache_dir()
             .unwrap_or_else(|| self.home.join(".cache"))
             .join("fleet")
     }
+}
+
+/// What [`Host::bring`] found and did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Brought {
+    New,
+    /// The copy there lacked the end and got it.
+    Longer,
+    Same,
+    /// The copy there has gone on further: left alone.
+    Newer,
 }
 
 /// Whether a process with this id is running.
@@ -725,6 +799,28 @@ mod tests {
         let listed = h.read_dir(&m, &dir.join(".agent")).unwrap();
         assert!(listed.iter().all(|p| !p.ends_with(".credentials.json")));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_log_that_comes_back_is_only_ever_extended() {
+        let dir = tempfile::tempdir().unwrap();
+        let (h, m) = (Host::with_home(dir.path()), manifest());
+        let to = dir.path().join(".agent-b/p/s.jsonl");
+        let is = || std::fs::read_to_string(&to).unwrap();
+        assert_eq!(h.bring(&m, b"1\n", &to).unwrap(), Brought::New);
+        assert_eq!(h.bring(&m, b"1\n2\n", &to).unwrap(), Brought::Longer);
+        assert_eq!(is(), "1\n2\n");
+        assert_eq!(h.bring(&m, b"1\n2\n", &to).unwrap(), Brought::Same);
+        assert_eq!(h.bring(&m, b"1\n", &to).unwrap(), Brought::Newer);
+        assert!(h.bring(&m, b"1\n3\n", &to).is_err());
+        assert_eq!(is(), "1\n2\n");
+        for bad in [
+            ".agent-b/../x.jsonl",
+            ".agent-a/t.jsonl",
+            ".agent-b/auth.json",
+        ] {
+            assert!(h.bring(&m, b"x", &dir.path().join(bad)).is_err(), "{bad}");
+        }
     }
 
     #[test]

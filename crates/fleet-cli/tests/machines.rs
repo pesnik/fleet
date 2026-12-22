@@ -495,3 +495,182 @@ fn signing_in_where_the_agent_is_missing_offers_to_install_it() {
         "{said}"
     );
 }
+
+fn git(dir: &Path, args: &[&str]) {
+    let who = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+    let o = Command::new("git")
+        .args(who)
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env("HOME", dir)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(o.status.success(), "git {args:?}: {err}");
+}
+
+/// One exchange as Claude Code writes it down.
+fn turn(id: &str, cwd: &Path, n: u32) -> String {
+    let both = format!(
+        r#""sessionId":"{id}","cwd":"{}","gitBranch":"feature","version":"2.1.0""#,
+        cwd.display()
+    );
+    let at = chrono::Utc::now().to_rfc3339();
+    format!(
+        r#"{{"type":"user","uuid":"u{n}","timestamp":"{at}","permissionMode":"auto",{both},"message":{{"role":"user","content":"question {n}"}}}}
+{{"type":"assistant","uuid":"a{n}","requestId":"r{n}","timestamp":"{at}",{both},"message":{{"id":"m{n}","role":"assistant","model":"claude-test-1","content":[{{"type":"text","text":"answer {n}"}}],"usage":{{"input_tokens":5,"output_tokens":7}}}}}}
+"#
+    )
+}
+
+fn conversations(home: &Path, folder: &Path) -> PathBuf {
+    let path = folder.to_string_lossy();
+    let slug = path.replace(|c: char| !c.is_ascii_alphanumeric(), "-");
+    home.join(".claude/projects").join(slug)
+}
+
+fn soon(file: &Path) -> String {
+    for _ in 0..60 {
+        match std::fs::read_to_string(file) {
+            Ok(s) if s.ends_with("END\n") => return s,
+            _ => std::thread::sleep(std::time::Duration::from_millis(100)),
+        }
+    }
+    panic!("{} never came", file.display());
+}
+
+#[test]
+fn a_conversation_goes_on_on_another_computer_and_comes_back() {
+    let t = Two::new();
+    let id = "5e55-move-1";
+    let told = r#"{ pwd; printf '%s\n' "$@"; echo END; } > "$HOME/told.new"; mv "$HOME/told.new" "$HOME/told""#;
+    for claude in [t.here.join("bin/claude"), t.there.join(".local/bin/claude")] {
+        exe(&claude, told);
+    }
+    // A project that is pushed, with a branch, and with work that isn't.
+    let (hub, ours) = (t.here.join("hub.git"), t.here.join("code/Shop"));
+    std::fs::create_dir_all(ours.join("api")).unwrap();
+    git(&t.here, &["init", "-q", "--bare", "hub.git"]);
+    git(&ours, &["init", "-q", "-b", "feature"]);
+    std::fs::write(ours.join("api/a.txt"), "1").unwrap();
+    git(&ours, &["add", "."]);
+    git(&ours, &["commit", "-q", "-m", "one"]);
+    let url = "https://me:s3cret@example.invalid/me/shop.git";
+    git(
+        &ours,
+        &["remote", "add", "origin", &hub.display().to_string()],
+    );
+    git(&ours, &["push", "-q", "-u", "origin", "feature"]);
+    git(&ours, &["remote", "set-url", "origin", url]);
+    git(&ours, &["commit", "-q", "--allow-empty", "-m", "two"]);
+    std::fs::write(ours.join("notes.md"), "x").unwrap();
+    // There, the same address leads to the same place.
+    let config = format!(
+        "[url \"{}\"]\n\tinsteadOf = https://example.invalid/me/shop.git\n[safe]\n\tdirectory = *\n",
+        hub.display()
+    );
+    std::fs::write(t.there.join(".gitconfig"), config).unwrap();
+
+    let cwd = ours.join("api");
+    let mine = conversations(&t.here, &cwd).join(format!("{id}.jsonl"));
+    std::fs::create_dir_all(mine.with_extension("").join("subagents")).unwrap();
+    let first = turn(id, &cwd, 1);
+    // The last line isn't finished.
+    std::fs::write(&mine, format!("{first}{{\"type\":\"us")).unwrap();
+    std::fs::write(mine.with_extension("").join("subagents/x.jsonl"), "{}\n").unwrap();
+    t.ok(&["machines", "add", "m"]);
+
+    // What would happen, and nothing happens.
+    let p = t.json(&["move", "5e55", "--to", "m", "--plan"]);
+    let shop = t.there.join("Shop");
+    assert_eq!(
+        (&p["clone"], &p["whole"], &p["project"]),
+        (&true.into(), &true.into(), &"Shop".into())
+    );
+    assert_eq!(p["folder"], shop.display().to_string());
+    assert_eq!(
+        p["stays_behind"],
+        serde_json::json!(["1 file not committed: notes.md", "1 commit not pushed"])
+    );
+    assert!(
+        p["as"].is_string() && !p.to_string().contains("s3cret"),
+        "{p}"
+    );
+    assert!(t
+        .err(&["move", "5e55", "--to", "m"])
+        .contains("needs a yes"));
+    assert!(!shop.exists() && !t.there.join(".claude/projects").exists());
+
+    // It goes: the project, the conversation, and what the agent has to know.
+    let go = ["move", "5e55", "--to", "m", "--yes", "--detach"];
+    let said = t.ok(&[&go[..], &["--prompt", "Then fix it's \"a\"."]].concat());
+    assert!(
+        said.contains("cloned from https://example.invalid/me/shop.git"),
+        "{said}"
+    );
+    let api = shop.join("api");
+    let theirs = conversations(&t.there, &api).join(format!("{id}.jsonl"));
+    assert_eq!(std::fs::read_to_string(&theirs).unwrap(), first);
+    assert!(theirs.with_extension("").join("subagents/x.jsonl").exists());
+    let heard = soon(&t.there.join("told"));
+    let start = format!(
+        "{}\n--resume\n{id}\n--model\nclaude-test-1\n--permission-mode\nauto\nThis conversation has moved",
+        api.display()
+    );
+    assert!(heard.starts_with(&start), "{heard}");
+    for part in [
+        api.display().to_string(),
+        cwd.display().to_string(),
+        "notes.md; 1 commit not pushed".into(),
+        "the latest commit from before isn't there yet".into(),
+        "Then fix it's \"a\".".into(),
+    ] {
+        assert!(heard.contains(&part), "no {part:?} in {heard}");
+    }
+    assert!(!heard.contains("s3cret"));
+
+    // It went on there. Back here it is only extended, in the folder it came from.
+    let second = first.clone() + &turn(id, &api, 2);
+    std::fs::write(&theirs, &second).unwrap();
+    std::fs::write(&mine, &first).unwrap();
+    t.ok(&["move", id, "--on", "m", "--to", "here", "--yes"]);
+    assert_eq!(std::fs::read_to_string(&mine).unwrap(), second);
+    let heard = soon(&t.here.join("told"));
+    assert!(
+        heard.starts_with(&format!("{}\n--resume\n{id}\n", cwd.display())),
+        "{heard}"
+    );
+
+    // Both went on: neither is touched. A brief still can go.
+    let (a, b) = (
+        second.clone() + &turn(id, &cwd, 3),
+        second + &turn(id, &api, 4),
+    );
+    std::fs::write(&mine, &a).unwrap();
+    std::fs::write(&theirs, &b).unwrap();
+    std::fs::remove_file(t.there.join("told")).unwrap();
+    assert!(t.err(&go).contains("each in its own way"));
+    assert_eq!(std::fs::read_to_string(&mine).unwrap(), a);
+    assert_eq!(std::fs::read_to_string(&theirs).unwrap(), b);
+    assert!(!t.there.join("told").exists());
+    let said = t.ok(&[&go[..], &["--fresh"]].concat());
+    assert!(
+        said.contains("in ") && !said.contains("cloned from"),
+        "{said}"
+    );
+    let heard = soon(&t.there.join("told"));
+    assert!(
+        heard.contains("question 1") && !heard.contains("--resume"),
+        "{heard}"
+    );
+    // Read once, then gone.
+    let kept = t.there.join(".cache/fleet/moved");
+    let kept = if kept.exists() {
+        kept
+    } else {
+        t.there.join("Library/Caches/fleet/moved")
+    };
+    assert_eq!(std::fs::read_dir(kept).unwrap().count(), 0);
+}

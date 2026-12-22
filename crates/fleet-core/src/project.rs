@@ -72,6 +72,83 @@ pub fn remote_id(url: &str) -> Option<String> {
     Some(format!("{host}/{path}"))
 }
 
+/// Addresses another computer could clone it from: `origin`'s own, then the
+/// same place over the other of ssh and https. Never with a password in it.
+pub fn clone_from(config: &str) -> Vec<String> {
+    let mut origin = false;
+    for line in config.lines().map(str::trim) {
+        if line.starts_with('[') {
+            origin = line == "[remote \"origin\"]";
+        } else if let (true, Some((k, v))) = (origin, line.split_once('=')) {
+            if k.trim().eq_ignore_ascii_case("url") {
+                return addresses(v.trim().trim_matches('"'));
+            }
+        }
+    }
+    vec![]
+}
+
+fn addresses(url: &str) -> Vec<String> {
+    if remote_id(url).is_none() {
+        return vec![];
+    }
+    let list = match url.split_once("://") {
+        Some((how @ ("https" | "http"), rest)) => {
+            let Some((host, path)) = rest.split_once('/') else {
+                return vec![];
+            };
+            let host = host.rsplit('@').next().unwrap_or(host);
+            let mut list = vec![format!("{how}://{host}/{path}")];
+            // Another port says nothing about where ssh would be.
+            if !host.contains(':') {
+                list.push(format!("git@{host}:{path}"));
+            }
+            list
+        }
+        Some(("ssh", rest)) => {
+            let Some((host, path)) = rest.split_once('/') else {
+                return vec![];
+            };
+            let (user, host) = host.rsplit_once('@').unwrap_or(("", host));
+            let user = user.split(':').next().unwrap_or("");
+            let at = if user.is_empty() { "" } else { "@" };
+            let mut list = vec![format!("ssh://{user}{at}{host}/{path}")];
+            if !host.contains(':') {
+                list.push(format!("https://{host}/{path}"));
+            }
+            list
+        }
+        Some(_) => vec![],
+        None => {
+            let Some((host, path)) = url.split_once(':') else {
+                return vec![];
+            };
+            let name = host.rsplit('@').next().unwrap_or(host);
+            vec![
+                url.to_string(),
+                format!("https://{name}/{}", path.trim_start_matches('/')),
+            ]
+        }
+    };
+    list.into_iter().filter(|u| can_clone(u)).collect()
+}
+
+/// Whether an address that came from elsewhere is one git only fetches from,
+/// not one that runs something or is read as an option.
+pub fn can_clone(url: &str) -> bool {
+    let plain = !url.starts_with('-')
+        && !url.contains("::")
+        && !url.chars().any(|c| c.is_whitespace() || c.is_control());
+    let host = match url.split_once("://") {
+        Some(("https" | "http" | "ssh", rest)) => rest,
+        Some(_) => return false,
+        None => url,
+    };
+    // ssh takes a host that starts with a dash for an option.
+    let host = host.rsplit_once('@').map_or(host, |(_, h)| h);
+    plain && !host.starts_with('-') && remote_id(url).is_some()
+}
+
 /// The remotes in a repository's `config`, `origin` first.
 fn remotes(config: &str) -> Vec<String> {
     let mut found: Vec<(bool, String)> = vec![];
@@ -277,6 +354,45 @@ impl Projects {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn another_computer_gets_addresses_without_passwords() {
+        let from = |u: &str| {
+            clone_from(&format!(
+                "[remote \"up\"]\nurl = x\n[remote \"origin\"]\n\turl = {u}\n"
+            ))
+        };
+        assert_eq!(
+            from("https://me:secret@code.example/Me/Shop.git"),
+            [
+                "https://code.example/Me/Shop.git",
+                "git@code.example:Me/Shop.git"
+            ]
+        );
+        assert_eq!(
+            from("git@code.example:me/shop.git"),
+            [
+                "git@code.example:me/shop.git",
+                "https://code.example/me/shop.git"
+            ]
+        );
+        assert_eq!(
+            from("ssh://git:pw@code.example:2222/me/shop"),
+            ["ssh://git@code.example:2222/me/shop"]
+        );
+        for none in ["/srv/shop.git", "file:///srv/shop", "ext::sh -c x"] {
+            assert!(from(none).is_empty(), "{none}");
+        }
+        for bad in [
+            "-x@h:p/q",
+            "ssh://-oProxyCommand=x/p",
+            "git@-oProxyCommand=x:p",
+            "ext::sh",
+            "https://h/a b",
+        ] {
+            assert!(!can_clone(bad), "{bad}");
+        }
+    }
 
     #[test]
     fn an_address_is_the_same_however_it_is_written_and_carries_no_secret() {

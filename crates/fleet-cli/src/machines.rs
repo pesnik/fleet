@@ -339,6 +339,18 @@ pub(crate) fn talk_with(
     input: Vec<u8>,
     patience: Duration,
 ) -> Result<String, (Trouble, String)> {
+    let said = talk_bytes(way, command, input, patience, MOST)?;
+    Ok(String::from_utf8_lossy(&said).into_owned())
+}
+
+/// The same for an answer that isn't text; no more than `most` bytes of it.
+pub(crate) fn talk_bytes(
+    way: &Way,
+    command: &str,
+    input: Vec<u8>,
+    patience: Duration,
+    most: u64,
+) -> Result<Vec<u8>, (Trouble, String)> {
     let odd = |e: std::io::Error| (Trouble::Unreachable, format!("cannot run ssh: {e}"));
     let mut child = Command::new("ssh")
         .args(way.ssh(false, command))
@@ -353,16 +365,22 @@ pub(crate) fn talk_with(
             let _ = i.write_all(&input);
         }
     });
-    fn all(from: Option<impl Read + Send + 'static>) -> std::thread::JoinHandle<Vec<u8>> {
+    fn all(
+        from: Option<impl Read + Send + 'static>,
+        most: u64,
+    ) -> std::thread::JoinHandle<Vec<u8>> {
         std::thread::spawn(move || {
             let mut b = vec![];
             if let Some(f) = from {
-                let _ = f.take(MOST).read_to_end(&mut b);
+                let _ = f.take(most).read_to_end(&mut b);
             }
             b
         })
     }
-    let (out, err) = (all(child.stdout.take()), all(child.stderr.take()));
+    let (out, err) = (
+        all(child.stdout.take(), most),
+        all(child.stderr.take(), MOST),
+    );
     let until = Instant::now() + patience;
     let status = loop {
         match child.try_wait().map_err(odd)? {
@@ -394,7 +412,7 @@ pub(crate) fn talk_with(
         };
         return Err((kind, why));
     }
-    Ok(String::from_utf8_lossy(&out).into_owned())
+    Ok(out)
 }
 
 fn ask(way: &Way, max_age: Option<i64>) -> Result<Report, (Trouble, String)> {
@@ -466,7 +484,7 @@ pub fn keep_asking() {
 }
 
 /// The machine, asked again if what it said is older than a minute.
-fn heard_lately(store: &Store, name: &str, max_age: Option<i64>) -> Result<Machine> {
+pub(crate) fn heard_lately(store: &Store, name: &str, max_age: Option<i64>) -> Result<Machine> {
     let m = store.machine(name)?;
     if m.paused {
         bail!("{0} is paused: fleet machines resume {0}", m.name);
@@ -538,6 +556,7 @@ pub fn report(store: &Store) -> Result<()> {
             "system": std::env::consts::OS,
             "cores": cores(),
             "load": load(),
+            "moves": true,
         },
         "accounts": accounts,
         "homes": homes,
@@ -680,7 +699,7 @@ pub(crate) fn sh(script: &str) -> String {
     format!("sh -c {}", quote(script))
 }
 
-fn ssh_spec(way: &Way, terminal: bool, command: &str) -> LaunchSpec {
+pub(crate) fn ssh_spec(way: &Way, terminal: bool, command: &str) -> LaunchSpec {
     LaunchSpec {
         program: "ssh".into(),
         args: way.ssh(terminal, command),
@@ -706,7 +725,7 @@ fn folder(p: &str) -> Result<String> {
     })
 }
 
-fn no_terminal() -> bool {
+pub(crate) fn no_terminal() -> bool {
     !std::io::stdin().is_terminal()
 }
 
@@ -762,7 +781,7 @@ fn start_script(way: &Way, s: &Start, tmux: &str) -> Result<String> {
     })
 }
 
-fn start(m: &Machine, s: &Start) -> Result<u8> {
+pub(crate) fn start(m: &Machine, s: &Start) -> Result<u8> {
     let tmux = tmux_name(s.name)?;
     let script = start_script(&m.way, s, &tmux)?;
     if s.plan {
@@ -870,7 +889,7 @@ fn print_clean(said: &str) {
     }
 }
 
-fn after(store: &Store, m: &Machine) {
+pub(crate) fn after(store: &Store, m: &Machine) {
     if let Err(e) = ask_each(store, std::slice::from_ref(m), 0, None) {
         eprintln!("fleet: {e:#}");
     }
@@ -878,7 +897,7 @@ fn after(store: &Store, m: &Machine) {
 
 /// What a name means on that machine: an account signed in there (its key,
 /// which is the same everywhere), or one of its folders (its path).
-fn target(store: &Store, m: &Machine, said: &str) -> Result<(String, String)> {
+pub(crate) fn target(store: &Store, m: &Machine, said: &str) -> Result<(String, String)> {
     let all = accounts_at(store, Place::On(&m.name), Utc::now())?;
     let r = m.report.clone().unwrap_or_default();
     let said = said.trim();
@@ -937,7 +956,7 @@ fn is_home(h: &HomeView, said: &str) -> bool {
 
 /// Whether an agent can be started there, after offering to install it if it
 /// is missing. What is known about the machine is up to date afterwards.
-fn agent_ready(store: &Store, m: &Machine, a: &dyn AgentAdapter) -> Result<bool> {
+pub(crate) fn agent_ready(store: &Store, m: &Machine, a: &dyn AgentAdapter) -> Result<bool> {
     let Some(p) = a.program() else {
         return Ok(true);
     };
@@ -957,7 +976,7 @@ fn agent_ready(store: &Store, m: &Machine, a: &dyn AgentAdapter) -> Result<bool>
     Ok(true)
 }
 
-fn sign_in(store: &Store, m: &Machine, home: &str) -> Result<u8> {
+pub(crate) fn sign_in(store: &Store, m: &Machine, home: &str) -> Result<u8> {
     let mut r = m.report.clone().unwrap_or_default();
     let agent = r
         .homes
@@ -1268,6 +1287,7 @@ pub fn on(cmd: Cmd, name: &str) -> Result<u8> {
             plan,
             folder,
             detach,
+            task_file: _,
             args,
         } => {
             let m = heard_lately(&store, name, None)?;
@@ -1340,6 +1360,7 @@ pub fn on(cmd: Cmd, name: &str) -> Result<u8> {
                 },
             )
         }
+        Cmd::Move(m) => crate::carry::run(&m, Some(name)),
         Cmd::Show { session, print } => show(&store, &session, Some(name), print),
         _ => not_there(),
     }

@@ -125,6 +125,16 @@ pub struct ContinuePlan {
     pub warnings: Vec<String>,
 }
 
+/// A whole conversation, as files that only ever grow.
+#[derive(Debug, Clone, Default)]
+pub struct Conversation {
+    /// Each file's place below [`AgentAdapter::conversations_for`], with `/`,
+    /// and where it is now. The conversation itself is first.
+    pub files: Vec<(String, PathBuf)>,
+    /// The agent's arguments to go on with it.
+    pub resume: Vec<String>,
+}
+
 pub trait AgentAdapter: Send + Sync {
     fn manifest(&self) -> &AdapterManifest;
 
@@ -218,6 +228,18 @@ pub trait AgentAdapter: Send + Sync {
         to: &Home,
         session_id: &str,
     ) -> anyhow::Result<ContinuePlan>;
+
+    /// A conversation as files that can go to another computer. None: only a
+    /// brief of it can.
+    fn conversation(&self, _: &Host, _: &Home, _session_id: &str) -> Option<Conversation> {
+        None
+    }
+
+    /// Where `home` keeps the conversations of work in `folder`; None if they
+    /// can't be put there.
+    fn conversations_for(&self, _home: &Home, _folder: &Path) -> Option<PathBuf> {
+        None
+    }
 
     /// The folder this agent reads a person's Agent Skills (agentskills.io)
     /// from. Several agents may name the same one.
