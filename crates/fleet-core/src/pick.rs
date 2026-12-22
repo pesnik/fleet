@@ -39,7 +39,11 @@ pub struct Pick {
     /// See `AccountView::yours`.
     #[serde(default)]
     pub yours: Option<bool>,
+    /// The folders on this computer that are signed in to it.
     pub homes: Vec<String>,
+    /// The other machines where it is signed in.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub machines: Vec<String>,
     pub five_hour: Option<f64>,
     pub week: Option<f64>,
     pub week_resets_at: Option<DateTime<Utc>>,
@@ -105,6 +109,13 @@ pub fn rank(
             let week = week_window(a);
             let month = month_window(a);
             let pct = |l: Option<&LimitView>| l.and_then(|l| l.window.percent);
+            let here = a.homes_now.iter().filter(|h| h.machine.is_none());
+            let mut machines: Vec<String> = a
+                .homes_now
+                .iter()
+                .filter_map(|h| h.machine.clone())
+                .collect();
+            machines.dedup();
             let mut p = Pick {
                 account: a.account.clone(),
                 name: a.name.clone(),
@@ -112,7 +123,8 @@ pub fn rank(
                 verdict: Verdict::Use,
                 reason: String::new(),
                 yours: a.yours,
-                homes: a.homes_now.iter().map(|h| h.label.clone()).collect(),
+                homes: here.map(|h| h.label.clone()).collect(),
+                machines,
                 five_hour: pct(five),
                 week: pct(week),
                 week_resets_at: week.and_then(|l| l.window.resets_at),
@@ -145,7 +157,7 @@ pub fn rank(
             if policy == "never" {
                 p.verdict = Verdict::Never;
                 parts.insert(0, "set to never".into());
-            } else if p.homes.is_empty() {
+            } else if a.homes_now.is_empty() {
                 p.verdict = Verdict::NotSignedIn;
                 parts.insert(0, "not signed in anywhere".into());
             } else if let Some(t) = blocked {
@@ -240,6 +252,7 @@ mod tests {
             email: None,
             homes_now: if signed_in {
                 vec![HomeRef {
+                    machine: None,
                     id: format!("h-{key}"),
                     label: format!("h-{key}"),
                 }]

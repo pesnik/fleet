@@ -4,6 +4,7 @@ mod brain;
 mod brain_add;
 mod completions;
 mod hooks;
+mod machines;
 mod mcp;
 mod render;
 mod serve;
@@ -39,6 +40,9 @@ use std::sync::Arc;
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
+    /// Do this on another machine (see `fleet machines`).
+    #[arg(long, global = true, value_name = "MACHINE", add = ArgValueCompleter::new(completions::machines))]
+    on: Option<String>,
 }
 
 #[derive(Subcommand)]
@@ -92,6 +96,13 @@ enum Cmd {
         /// Print the command as JSON (argv, env, cwd, shell) instead of running it.
         #[arg(long)]
         plan: bool,
+        /// Start in this folder (with --on, a folder there; `~/` is its home).
+        #[arg(long = "in", value_name = "FOLDER", value_hint = ValueHint::DirPath)]
+        folder: Option<String>,
+        /// With --on: start it in the background there, without a terminal. Give the
+        /// agent its task after `--`; `fleet show` opens it or reads its screen.
+        #[arg(long, requires = "on", conflicts_with = "plan")]
+        detach: bool,
         /// Arguments passed to the agent.
         #[arg(last = true)]
         args: Vec<String>,
@@ -101,6 +112,9 @@ enum Cmd {
         /// Only this agent's accounts, e.g. your own. (Agents can't resume each other's work.)
         #[arg(long, add = ArgValueCompleter::new(completions::agents))]
         agent: Option<String>,
+        /// Also accounts that are signed in only on another machine (`machines` says where).
+        #[arg(long, conflicts_with = "on")]
+        anywhere: bool,
         #[arg(long)]
         json: bool,
     },
@@ -135,6 +149,9 @@ enum Cmd {
         /// conversation can corrupt it).
         #[arg(long)]
         force: bool,
+        /// With --on and --yes: in the background there, without a terminal.
+        #[arg(long, requires = "on")]
+        detach: bool,
         /// Arguments for the agent, replacing the settings carried over from the conversation.
         #[arg(last = true)]
         args: Vec<String>,
@@ -161,6 +178,32 @@ enum Cmd {
         limit: usize,
         #[arg(long)]
         json: bool,
+    },
+    /// Open a running session's screen, here or on another machine, if it runs in tmux.
+    Show {
+        /// Start of the session id, or the tmux session `fleet run --detach` named.
+        #[arg(add = ArgValueCompleter::new(completions::running))]
+        session: String,
+        /// Print what is on its screen instead (it changes nothing).
+        #[arg(long)]
+        print: bool,
+    },
+    /// Other machines you reach with ssh: their accounts, limits and sessions
+    /// next to this computer's, and work started there with --on.
+    Machines {
+        #[command(subcommand)]
+        cmd: Option<machines::MachinesCmd>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// What this computer tells the Fleet of another one, once.
+    #[command(hide = true)]
+    Report {
+        /// Have the agents read limits again that are older than --max-age.
+        #[arg(long, visible_alias = "refresh")]
+        probe: bool,
+        #[arg(long, default_value_t = 60, requires = "probe")]
+        max_age: i64,
     },
     /// Token usage.
     Usage {
@@ -464,6 +507,9 @@ pub struct StatusData {
     /// current login (someone switched login while they ran).
     #[serde(default)]
     pub mixed_homes: Vec<MixedHome>,
+    /// The other machines, if there are any.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub machines: Vec<machines::MachineView>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -499,6 +545,7 @@ fn mixed_homes(store: &Store, homes: &[HomeView]) -> Result<Vec<MixedHome>> {
                 home: HomeRef {
                     id: h.home.id.clone(),
                     label: h.home.label.clone(),
+                    machine: None,
                 },
                 signed_in_as: current.map(|a| account_name(&a, &labels)),
                 sessions_on: other.into_iter().collect(),
@@ -508,7 +555,7 @@ fn mixed_homes(store: &Store, homes: &[HomeView]) -> Result<Vec<MixedHome>> {
     Ok(out)
 }
 
-fn per_provider_agents(store: &Store) -> Vec<String> {
+pub(crate) fn per_provider_agents(store: &Store) -> Vec<String> {
     registry(store, None)
         .adapters()
         .iter()
@@ -526,10 +573,12 @@ pub fn status_data(store: &Store) -> Result<StatusData> {
     let r = |h: &HomeView| HomeRef {
         id: h.home.id.clone(),
         label: h.home.label.clone(),
+        machine: None,
     };
     Ok(StatusData {
         mixed_homes: mixed_homes(store, &homes)?,
-        accounts: accounts(store, Utc::now())?,
+        accounts: machines::accounts(store, Utc::now())?,
+        machines: machines::views(store)?,
         not_signed_in: homes
             .iter()
             .filter(followed)
@@ -574,27 +623,45 @@ pub fn status_json(store: &Store, errors: &[String]) -> Result<Value> {
     Ok(v)
 }
 
-/// Every account, and whether its organization is the person's alone: what they
-/// said, else what the plan tells.
+/// Every account this computer knows, and whether its organization is the
+/// person's alone: what they said, else what the plan tells.
+/// [`machines::accounts`] adds the other machines.
 pub fn accounts(store: &Store, now: DateTime<Utc>) -> Result<Vec<AccountView>> {
-    let reg = registry(store, None);
     let mut all = store.accounts(now)?;
+    fill_yours(store, &mut all);
+    Ok(all)
+}
+
+pub(crate) fn fill_yours(store: &Store, all: &mut [AccountView]) {
+    let reg = registry(store, None);
     for a in all.iter_mut().filter(|a| a.yours.is_none()) {
         let adapter = a.agent.as_deref().and_then(|id| reg.get(id));
         if let (Some(adapter), Some(plan)) = (adapter, &a.plan) {
             a.yours = adapter.personal_plan(plan).then_some(true);
         }
     }
-    Ok(all)
 }
 
-/// The ranked accounts, of one agent if named.
+/// The ranked accounts for work on this computer, of one agent if named.
 pub fn picks(store: &Store, agent: Option<&str>) -> Result<Vec<fleet_core::pick::Pick>> {
+    picks_at(store, agent, machines::Place::Here)
+}
+
+/// The same, for work at `place`.
+pub fn picks_at(
+    store: &Store,
+    agent: Option<&str>,
+    place: machines::Place,
+) -> Result<Vec<fleet_core::pick::Pick>> {
     let id = agent
         .map(|a| Ok::<_, anyhow::Error>(agent_named(&registry(store, None), a)?.manifest().id))
         .transpose()?;
     let now = Utc::now();
-    let mut ranked = fleet_core::pick::rank(&accounts(store, now)?, &store.policies()?, now);
+    let mut ranked = fleet_core::pick::rank(
+        &machines::accounts_at(store, place, now)?,
+        &store.policies()?,
+        now,
+    );
     ranked.retain(|p| id.is_none() || p.agent.as_deref() == id);
     Ok(ranked)
 }
@@ -617,7 +684,7 @@ pub fn accounts_json(store: &Store) -> Result<Value> {
 }
 
 pub fn homes_json(store: &Store) -> Result<Value> {
-    Ok(serde_json::to_value(store.homes()?)?)
+    Ok(serde_json::to_value(machines::homes(store)?)?)
 }
 
 pub fn usage_json(store: &Store, since: &str, by: &str, agent: Option<&str>) -> Result<Value> {
@@ -634,7 +701,9 @@ pub fn usage_json(store: &Store, since: &str, by: &str, agent: Option<&str>) -> 
 }
 
 pub fn sessions_json(store: &Store, all: bool, waiting: bool) -> Result<Value> {
-    Ok(serde_json::to_value(store.sessions(!all, waiting)?)?)
+    Ok(serde_json::to_value(machines::sessions(
+        store, !all, waiting,
+    )?)?)
 }
 
 /// Recent conversations with their titles, read through each agent's adapter.
@@ -678,7 +747,7 @@ fn mode(probe: bool) -> LimitMode {
 }
 
 /// Run the agent's own command with the terminal attached; returns its exit code.
-fn run_spec(spec: &LaunchSpec) -> Result<i32> {
+pub(crate) fn run_spec(spec: &LaunchSpec) -> Result<i32> {
     let mut cmd = std::process::Command::new(&spec.program);
     cmd.args(&spec.args);
     for (k, v) in &spec.env {
@@ -775,7 +844,7 @@ pub(crate) fn confirm(question: &str) -> Result<bool> {
     Ok(matches!(line.trim().to_lowercase().as_str(), "y" | "yes"))
 }
 
-fn exit_code(code: i32) -> u8 {
+pub(crate) fn exit_code(code: i32) -> u8 {
     u8::try_from(code).unwrap_or(1)
 }
 
@@ -907,7 +976,7 @@ fn fleet_homes_dir(agent: &str) -> PathBuf {
 
 /// An agent the user named: its id ("grok-build"), the id's first word
 /// ("grok"), or its name ("Grok Build").
-fn agent_named(reg: &Registry, name: &str) -> Result<Arc<dyn fleet_core::AgentAdapter>> {
+pub(crate) fn agent_named(reg: &Registry, name: &str) -> Result<Arc<dyn fleet_core::AgentAdapter>> {
     let n = name.trim().to_lowercase();
     reg.adapters()
         .iter()
@@ -1521,7 +1590,10 @@ fn home_login(store: &Store, home: &str) -> Result<u8> {
     Ok(exit_code(code))
 }
 
-fn run(cmd: Cmd) -> Result<u8> {
+fn run(cmd: Cmd, on: Option<&str>) -> Result<u8> {
+    if let Some(machine) = on {
+        return machines::on(cmd, machine);
+    }
     match cmd {
         Cmd::Status {
             probe,
@@ -1532,7 +1604,15 @@ fn run(cmd: Cmd) -> Result<u8> {
         } => {
             let st = Store::open_default()?;
             let report = if probe {
-                run_sync_fresh(&st, max_age)?
+                // The other machines answer while the agents here do.
+                let there = std::thread::spawn(move || {
+                    Store::open_default().and_then(|s| machines::ask_all(&s, Some(max_age)))
+                });
+                let r = run_sync_fresh(&st, max_age)?;
+                if let Ok(Err(e)) = there.join() {
+                    eprintln!("fleet: {e:#}");
+                }
+                r
             } else {
                 run_sync(&st, LimitMode::Cached, false)?
             };
@@ -1543,7 +1623,7 @@ fn run(cmd: Cmd) -> Result<u8> {
                 print!("{}", render::status(&data, show_email, Utc::now()));
             }
             Ok(if check {
-                render::check_code(&data.accounts)
+                render::check_code(&accounts(&st, Utc::now())?)
             } else {
                 0
             })
@@ -1553,8 +1633,12 @@ fn run(cmd: Cmd) -> Result<u8> {
             ..
         } => {
             let st = Store::open_default()?;
-            let key = st.resolve_account(&account)?;
-            let was = account_name(&key, &st.names()?);
+            let key = machines::account_key(&st, &account)?;
+            let known = machines::accounts(&st, Utc::now())?;
+            let was = known
+                .into_iter()
+                .find(|a| a.account == key)
+                .map_or_else(|| account_name(&key, &Default::default()), |a| a.name);
             st.set_label(&key, &label)?;
             println!("{was} is now called '{}'", label.trim());
             Ok(0)
@@ -1596,7 +1680,7 @@ fn run(cmd: Cmd) -> Result<u8> {
             } else {
                 named
                     .iter()
-                    .map(|a| st.resolve_account(a))
+                    .map(|a| machines::account_key(&st, a))
                     .collect::<Result<Vec<_>>>()?
             };
             let names = st.names()?;
@@ -1636,7 +1720,7 @@ fn run(cmd: Cmd) -> Result<u8> {
             ..
         } => {
             let st = Store::open_default()?;
-            let key = st.resolve_account(&account)?;
+            let key = machines::account_key(&st, &account)?;
             st.set_policy(&key, &policy)?;
             println!("{}: {policy}", account_name(&key, &st.names()?));
             Ok(0)
@@ -1686,10 +1770,35 @@ fn run(cmd: Cmd) -> Result<u8> {
         Cmd::Think { show } => brain::think(show),
         Cmd::Brain { cmd: None, json } => brain::list(json),
         Cmd::Brain { cmd: Some(c), .. } => brain::run(c),
-        Cmd::Pick { agent, json } => {
+        Cmd::Machines { cmd, json } => machines::run(cmd, json),
+        Cmd::Show { session, print } => {
             let st = Store::open_default()?;
             run_sync(&st, LimitMode::Cached, false)?;
-            let picks = picks(&st, agent.as_deref())?;
+            machines::show(&st, &session, None, print)
+        }
+        Cmd::Report { probe, max_age } => {
+            let st = Store::open_default()?;
+            if probe {
+                run_sync_fresh(&st, max_age)?;
+            } else {
+                run_sync(&st, LimitMode::Cached, false)?;
+            }
+            machines::report(&st)?;
+            Ok(0)
+        }
+        Cmd::Pick {
+            agent,
+            anywhere,
+            json,
+        } => {
+            let st = Store::open_default()?;
+            run_sync(&st, LimitMode::Cached, false)?;
+            let place = if anywhere {
+                machines::Place::Anywhere
+            } else {
+                machines::Place::Here
+            };
+            let picks = picks_at(&st, agent.as_deref(), place)?;
             if json {
                 print_json(&serde_json::to_value(&picks)?);
             } else {
@@ -1704,7 +1813,7 @@ fn run(cmd: Cmd) -> Result<u8> {
         } => {
             let st = Store::open_default()?;
             run_sync(&st, LimitMode::Cached, false)?;
-            let accounts = st.accounts(Utc::now())?;
+            let accounts = machines::accounts(&st, Utc::now())?;
             if json {
                 print_json(&serde_json::to_value(&accounts)?);
             } else {
@@ -1723,7 +1832,7 @@ fn run(cmd: Cmd) -> Result<u8> {
         } => {
             let st = Store::open_default()?;
             run_sync(&st, LimitMode::Cached, false)?;
-            let homes = st.homes()?;
+            let homes = machines::homes(&st)?;
             if json {
                 print_json(&serde_json::to_value(&homes)?);
             } else {
@@ -1737,6 +1846,8 @@ fn run(cmd: Cmd) -> Result<u8> {
         Cmd::Run {
             account,
             plan,
+            folder,
+            detach: _,
             args,
         } => {
             let st = Store::open_default()?;
@@ -1748,7 +1859,14 @@ fn run(cmd: Cmd) -> Result<u8> {
                 .get(&home.agent)
                 .cloned()
                 .context("no adapter for that home's agent")?;
-            let spec = adapter.launch_command(&home.to_home(), &args);
+            let mut spec = adapter.launch_command(&home.to_home(), &args);
+            if let Some(f) = folder {
+                let f = expand_tilde(Path::new(&f));
+                if !f.is_dir() {
+                    bail!("{} is not a folder", f.display());
+                }
+                spec.cwd = Some(f);
+            }
             if plan {
                 let account = st.current_login(&home.id)?.and_then(|l| l.account);
                 print_json(&plan_json(
@@ -1772,6 +1890,7 @@ fn run(cmd: Cmd) -> Result<u8> {
             plan,
             yes,
             force,
+            detach: _,
             args,
         } => continue_as(&ContinueOpts {
             plan,
@@ -1810,7 +1929,7 @@ fn run(cmd: Cmd) -> Result<u8> {
         } => {
             let st = Store::open_default()?;
             run_sync(&st, LimitMode::Cached, false)?;
-            let mut list = st.sessions(!all, waiting)?;
+            let mut list = machines::sessions(&st, !all, waiting)?;
             if limited {
                 list.retain(|s| s.session.status == fleet_core::SessionStatus::Limited);
             }
@@ -1864,7 +1983,8 @@ fn run(cmd: Cmd) -> Result<u8> {
 
 fn main() -> ExitCode {
     completions::answer_shell(Cli::command);
-    match run(Cli::parse().cmd) {
+    let cli = Cli::parse();
+    match run(cli.cmd, cli.on.as_deref()) {
         Ok(code) => ExitCode::from(code),
         Err(e) => {
             eprintln!("fleet: {e:#}");

@@ -114,7 +114,7 @@ CREATE TABLE IF NOT EXISTS cursors(
 ";
 
 pub struct Store {
-    conn: Connection,
+    pub(crate) conn: Connection,
 }
 
 // ---------------------------------------------------------------- views
@@ -177,6 +177,9 @@ impl HomeRecord {
 pub struct HomeRef {
     pub id: String,
     pub label: String,
+    /// Which other machine it is on; absent for this computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
 }
 
 /// One interval of the login timeline: the home was signed in as `account`
@@ -267,6 +270,9 @@ pub struct HomeView {
     /// Why Fleet can't tell who is signed in here, until a reading works.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problem: Option<HomeProblem>,
+    /// Which other machine it is on; absent for this computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
 }
 
 /// The last failed reading of who is signed in at a home.
@@ -288,6 +294,12 @@ pub struct SessionView {
     /// What people call the limit it stopped at (see [`crate::model::window_name`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit_name: Option<String>,
+    /// Which other machine it is on; absent for this computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
+    /// Set when that machine hasn't answered lately: this is how it was then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub as_of: Option<DateTime<Utc>>,
 }
 
 /// A conversation seen in the request history, alive or not.
@@ -579,6 +591,7 @@ impl Store {
         conn.query_row("PRAGMA journal_mode=WAL", [], |_| Ok(()))?;
         conn.execute_batch("PRAGMA synchronous=NORMAL;")?;
         conn.execute_batch(SCHEMA)?;
+        conn.execute_batch(crate::machine::SCHEMA)?;
         conn.execute_batch(&format!("PRAGMA user_version={SCHEMA_VERSION};"))?;
         Ok(Self { conn })
     }
@@ -1577,6 +1590,7 @@ impl Store {
                     v.homes_now.push(HomeRef {
                         id: r.id.clone(),
                         label: r.label.clone(),
+                        machine: None,
                     });
                 }
             }
@@ -1673,6 +1687,7 @@ impl Store {
                 last_seen: i.last_seen,
             });
             out.push(HomeView {
+                machine: None,
                 login_changes: mine.len().saturating_sub(1),
                 problem: self.home_problem(&home.id)?,
                 home,
@@ -1735,6 +1750,8 @@ impl Store {
                     },
                 };
                 out.push(SessionView {
+                    machine: None,
+                    as_of: None,
                     limit_name: s.limit_kind.as_deref().map(crate::model::window_name),
                     account_name: account
                         .as_ref()

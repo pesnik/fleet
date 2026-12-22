@@ -44,18 +44,28 @@ pub fn snapshot(store: &Store) -> Result<Snapshot> {
         .map(|h| (h.id, h.label))
         .collect();
     let mut snap = Snapshot::default();
-    for s in store.sessions(true, false)? {
-        let extra = json!({
+    for s in crate::machines::sessions(store, true, false)? {
+        let mut extra = json!({
             "name": s.session.name,
             "cwd": s.session.cwd,
             "limit_kind": s.session.limit_kind,
             "limit_resets_at": s.session.limit_resets_at,
         });
+        if let Some(m) = &s.machine {
+            extra["machine"] = json!(m);
+        }
+        let home = match &s.machine {
+            Some(m) => {
+                let folder = s.session.home_id.rsplit('/').next().unwrap_or("");
+                format!("{folder} on {m}")
+            }
+            None => homes.get(&s.session.home_id).cloned().unwrap_or_default(),
+        };
         snap.sessions.insert(
             s.session.session_id.clone(),
             (
                 status_name(&s.session.status).into(),
-                homes.get(&s.session.home_id).cloned().unwrap_or_default(),
+                home,
                 s.account_name.clone(),
                 extra,
             ),
@@ -195,6 +205,9 @@ pub fn run(interval_secs: u64, json_out: bool, once: bool) -> Result<u8> {
     let store = Store::open_default()?;
     let mut prev: Option<Snapshot> = None;
     let mut out = std::io::stdout().lock();
+    if !once {
+        crate::machines::keep_asking();
+    }
     loop {
         crate::run_sync(&store, LimitMode::Cached, false)?;
         let snap = snapshot(&store)?;

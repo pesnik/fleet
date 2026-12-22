@@ -329,8 +329,9 @@ impl AgentAdapter for ClaudeCode {
         activity::scan(&self.manifest, host, home, cursor)
     }
 
-    fn login_command(&self, home: &Home) -> LaunchSpec {
-        self.launch_command_args(home, vec!["auth".into(), "login".into()])
+    /// The same everywhere: without a browser it takes a pasted code.
+    fn login_args(&self, _browser: bool) -> Vec<String> {
+        vec!["auth".into(), "login".into()]
     }
 
     fn launch_command(&self, home: &Home, args: &[String]) -> LaunchSpec {

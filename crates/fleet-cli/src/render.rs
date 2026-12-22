@@ -2,6 +2,7 @@
 
 use crate::StatusData;
 use chrono::{DateTime, Utc};
+use fleet_core::machine::clean_text;
 use fleet_core::store::{
     account_name, AccountView, Conversation, HomeRecord, HomeView, LoginInterval, SessionView,
     UsageRow,
@@ -71,7 +72,10 @@ fn details(
 
 fn labels_of(refs: &[fleet_core::store::HomeRef]) -> String {
     refs.iter()
-        .map(|h| h.label.as_str())
+        .map(|h| match &h.machine {
+            Some(m) => format!("{} on {m}", h.label),
+            None => h.label.clone(),
+        })
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -153,6 +157,14 @@ pub fn status(data: &StatusData, show_email: bool, now: DateTime<Utc>) -> String
             labels_of(&data.login_unknown)
         )
         .ok();
+    }
+    if let [one] = data.machines.as_slice() {
+        writeln!(o, "{}: {}", one.name, crate::machines::line(one, now)).ok();
+    } else if !data.machines.is_empty() {
+        writeln!(o, "Machines:").ok();
+        for m in &data.machines {
+            writeln!(o, "  {}: {}", m.name, crate::machines::line(m, now)).ok();
+        }
     }
     if data.proposed_homes > 0 {
         writeln!(
@@ -243,7 +255,10 @@ pub fn homes(
             "{:<14} {status:<9} {:<12} {}",
             h.home.label,
             h.home.layout,
-            h.home.path.display()
+            match &h.machine {
+                Some(m) => format!("{} on {m}", h.home.path.display()),
+                None => h.home.path.display().to_string(),
+            }
         )
         .ok();
         match &h.current {
@@ -397,13 +412,20 @@ pub fn sessions(list: &[SessionView], now: DateTime<Utc>) -> String {
             ),
             _ => String::new(),
         };
+        let on = v.machine.as_deref().map_or(String::new(), |m| {
+            let then = v
+                .as_of
+                .map_or(String::new(), |t| format!(", as of {}", ago(t, now)));
+            format!("  [on {m}{then}]")
+        });
+        // Names are other programs' text.
         writeln!(
             o,
-            "{status:<8} {since:>6}  {}  {:<14} {}  {}{limit}{alive}",
-            &s.session_id[..s.session_id.len().min(8)],
+            "{status:<8} {since:>6}  {}  {:<14} {}  {}{on}{limit}{alive}",
+            s.session_id.chars().take(8).collect::<String>(),
             v.account_name.as_deref().unwrap_or("-"),
-            s.name.as_deref().unwrap_or(&s.session_id),
-            cwd
+            clean_text(s.name.as_deref().unwrap_or(&s.session_id)),
+            clean_text(&cwd)
         )
         .ok();
     }
@@ -477,6 +499,13 @@ pub fn sync_summary(r: &SyncReport, labels: &BTreeMap<String, String>) -> String
 }
 
 /// `fleet pick`: the recommendation first, then everything else with why.
+/// Where an account can be used: its folders here, and other machines.
+fn places(p: &fleet_core::pick::Pick) -> String {
+    let there = p.machines.iter().map(|m| format!("on {m}"));
+    let all: Vec<String> = p.homes.iter().cloned().chain(there).collect();
+    all.join(", ")
+}
+
 pub fn picks(list: &[fleet_core::pick::Pick]) -> String {
     use fleet_core::pick::Verdict;
     let mut o = String::new();
@@ -497,19 +526,14 @@ pub fn picks(list: &[fleet_core::pick::Pick]) -> String {
         .collect();
     for p in &best {
         {
+            writeln!(o, "Use {}{} ({}): {}", p.name, of(p), places(p), p.reason).ok();
+            let on = match (&p.homes[..], &p.machines[..]) {
+                ([], [m, ..]) => format!(" --on {m}"),
+                _ => String::new(),
+            };
             writeln!(
                 o,
-                "Use {}{} ({}): {}",
-                p.name,
-                of(p),
-                p.homes.join(", "),
-                p.reason
-            )
-            .ok();
-            writeln!(
-                o,
-                "  fleet run {}   or   fleet continue <session> --as {}",
-                crate::sh_quote(&p.name),
+                "  fleet run {0}{on}   or   fleet continue <session> --as {0}{on}",
                 crate::sh_quote(&p.name)
             )
             .ok();
@@ -552,6 +576,7 @@ mod tests {
             yours: None,
             email: Some("a.b@example.com".into()),
             homes_now: vec![HomeRef {
+                machine: None,
                 id: "h".into(),
                 label: "default".into(),
             }],
@@ -603,19 +628,23 @@ mod tests {
     #[test]
     fn status_hides_emails_unless_asked() {
         let data = StatusData {
+            machines: vec![],
             accounts: vec![account(&[42.0])],
             not_signed_in: vec![HomeRef {
+                machine: None,
                 id: "x".into(),
                 label: "old".into(),
             }],
             per_provider_agents: vec![],
             login_unknown: vec![HomeRef {
+                machine: None,
                 id: "g".into(),
                 label: "grok".into(),
             }],
             proposed_homes: 2,
             mixed_homes: vec![crate::MixedHome {
                 home: HomeRef {
+                    machine: None,
                     id: "h".into(),
                     label: "work".into(),
                 },

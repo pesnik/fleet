@@ -447,7 +447,11 @@ fn short(n: u64) -> String {
 fn facts(store: &Store, now: DateTime<Utc>) -> Result<(String, Vec<Offer>)> {
     let names = crate::agent_names(store);
     let agent = |id: &str| names.get(id).cloned().unwrap_or_else(|| id.to_string());
-    let overview = crate::stuck::overview(store)?;
+    let mut overview = crate::stuck::overview(store)?;
+    // What other machines call things was written there: of them only numbers.
+    let all = overview.suggestions.len();
+    overview.suggestions.retain(|s| s.machine.is_none());
+    let elsewhere = all - overview.suggestions.len();
     let accounts = crate::accounts(store, now)?;
     let picks = crate::picks(store, None)?;
 
@@ -462,7 +466,9 @@ fn facts(store: &Store, now: DateTime<Utc>) -> Result<(String, Vec<Offer>)> {
     for s in overview.suggestions.iter().take(4) {
         f.push_str(&format!("- {}: {}\n", quoted(&s.title), s.why));
     }
-    if overview.suggestions.is_empty() {
+    if elsewhere > 0 {
+        f.push_str(&format!("- {elsewhere} more on other machines\n"));
+    } else if overview.suggestions.is_empty() {
         f.push_str("- nothing\n");
     }
 

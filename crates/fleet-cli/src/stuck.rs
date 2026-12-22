@@ -5,7 +5,7 @@
 use anyhow::Result;
 use chrono::Utc;
 use fleet_core::store::Store;
-use fleet_core::stuck::{decide, Overview, Situation};
+use fleet_core::stuck::{decide, CantTell, Overview, Situation};
 use fleet_core::sync::SessionWatch;
 use fleet_core::{Host, LimitMode};
 use std::io::Write;
@@ -23,17 +23,33 @@ pub fn overview(store: &Store) -> Result<Overview> {
         .filter(|a| a.may_move_at_limit())
         .map(|a| a.manifest().id.to_string())
         .collect();
-    let accounts = crate::accounts(store, now)?;
-    let picks = fleet_core::pick::rank(&accounts, &store.policies()?, now);
-    let mut o = decide(
-        &store.sessions(true, false)?,
-        &accounts,
-        &picks,
-        &may_move,
-        now,
-    );
+    use crate::machines::{self, Place};
+    let accounts = machines::accounts(store, now)?;
+    let there = store.machines()?;
+    let mut picks = std::collections::BTreeMap::from([(None, crate::picks(store, None)?)]);
+    let mut cant_tell = vec![];
+    for m in there.iter().filter(|m| !m.paused) {
+        if m.current(now) {
+            let p = crate::picks_at(store, None, Place::On(&m.name))?;
+            picks.insert(Some(m.name.clone()), p);
+        } else {
+            cant_tell.push(CantTell {
+                machine: m.name.clone(),
+                last_seen: m.last_seen,
+                why: match &m.trouble {
+                    Some((_, why)) => why.clone(),
+                    None => "it hasn't been asked lately".into(),
+                },
+            });
+        }
+    }
+    let mut sessions = machines::sessions(store, true, false)?;
+    // How it was is no reason to act now.
+    sessions.retain(|s| s.as_of.is_none());
+    let mut o = decide(&sessions, &accounts, &picks, &may_move, now);
     let gone = store.dismissed()?;
     o.suggestions.retain(|s| !gone.contains(&s.id));
+    o.cant_tell = cant_tell;
     Ok(o)
 }
 
@@ -47,13 +63,21 @@ pub fn settle(store: &Store, session_id: &str) -> Result<()> {
     Ok(())
 }
 
-fn text(o: &Overview) -> String {
+pub fn text(o: &Overview) -> String {
     let mut t = format!(
         "{} working, {} waiting for you, {} stopped at a limit\n",
         o.working, o.waiting, o.stopped
     );
-    if o.suggestions.is_empty() {
-        t.push_str("Nothing needs you.\n");
+    match (o.suggestions.is_empty(), o.cant_tell.is_empty()) {
+        (true, true) => t.push_str("Nothing needs you.\n"),
+        (true, false) => t.push_str("Nothing needs you as far as Fleet can tell.\n"),
+        _ => {}
+    }
+    for c in &o.cant_tell {
+        let seen = c.last_seen.map_or("never seen".into(), |t| {
+            format!("last seen {}", crate::render::ago(t, Utc::now()))
+        });
+        t.push_str(&format!("Can't tell for {} ({seen}).\n", c.machine));
     }
     for s in &o.suggestions {
         let head = match s.situation {
@@ -62,7 +86,9 @@ fn text(o: &Overview) -> String {
             Situation::RunningLow => "RUNNING LOW",
             Situation::CanGoOn => "CAN GO ON",
         };
-        t.push_str(&format!("\n{head:<12} {}\n{:13}{}\n", s.title, "", s.why));
+        let on = s.machine.as_deref().map(|m| format!("  on {m}"));
+        let (title, on) = (&s.title, on.unwrap_or_default());
+        t.push_str(&format!("\n{head:<12} {title}{on}\n{:13}{}\n", "", s.why));
         for c in s.choices.iter().filter_map(|c| c.command.as_ref()) {
             let line: Vec<_> = c.iter().map(|a| crate::sh_quote(a)).collect();
             t.push_str(&format!("{:13}$ {}\n", "", line.join(" ")));
@@ -79,6 +105,10 @@ pub fn run(json: bool, follow: bool) -> Result<u8> {
     let mut last_full: Option<Instant> = None;
     let mut shown: Option<Overview> = None;
     let mut dismissed = 0;
+    let mut heard = None;
+    if follow {
+        crate::machines::keep_asking();
+    }
     #[cfg(unix)]
     let parent = std::os::unix::process::parent_id();
     loop {
@@ -97,6 +127,13 @@ pub fn run(json: bool, follow: bool) -> Result<u8> {
             let n = store.dismissed()?.len();
             look |= n != dismissed;
             dismissed = n;
+            // Another machine said something, or stopped answering.
+            let machines = store.machines()?.into_iter();
+            let now: Vec<_> = machines
+                .map(|m| (m.name, m.last_seen, m.failures, m.paused))
+                .collect();
+            look |= heard.as_ref() != Some(&now);
+            heard = Some(now);
         }
         if look {
             let now = overview(&store)?;

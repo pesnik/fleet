@@ -59,6 +59,9 @@ pub struct Suggestion {
     pub id: String,
     pub situation: Situation,
     pub agent: String,
+    /// Which other machine the work is on; absent for this computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
     /// The session it is about; None when it is about an account.
     pub session_id: Option<String>,
     pub pid: Option<u32>,
@@ -79,6 +82,16 @@ pub struct Overview {
     /// Percent left in the account with the most room, in steps of 5.
     pub room: Option<u8>,
     pub suggestions: Vec<Suggestion>,
+    /// Machines that haven't answered lately: nothing above speaks for them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cant_tell: Vec<CantTell>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CantTell {
+    pub machine: String,
+    pub last_seen: Option<DateTime<Utc>>,
+    pub why: String,
 }
 
 /// "2d 14h", "3h", "12m".
@@ -114,31 +127,35 @@ pub fn title(v: &SessionView) -> String {
 
 /// `may_move`: the agents whose provider's terms leave moving work to another
 /// account at a limit to the person (see `AgentAdapter::may_move_at_limit`).
+/// `picks`: the ranked accounts of each machine (None: this computer), because
+/// work only moves to an account that is signed in where it runs.
 pub fn decide(
     sessions: &[SessionView],
     accounts: &[AccountView],
-    picks: &[Pick],
+    picks: &BTreeMap<Option<String>, Vec<Pick>>,
     may_move: &BTreeSet<String>,
     now: DateTime<Utc>,
 ) -> Overview {
     let count = |s: SessionStatus| sessions.iter().filter(|v| v.session.status == s).count();
     let room = picks
-        .iter()
+        .values()
+        .flatten()
         .filter(|p| p.verdict == Verdict::Use)
         .map(|p| {
             let used = [p.five_hour, p.week, p.month];
             100.0 - used.into_iter().flatten().fold(0.0, f64::max)
         })
         .reduce(f64::max);
-    let free = |agent: &str, not: Option<&str>| {
-        picks.iter().find(|p| {
+    let free = |at: &Option<String>, agent: &str, not: Option<&str>| {
+        picks.get(at)?.iter().find(|p| {
             p.verdict == Verdict::Use
                 && p.agent.as_deref() == Some(agent)
                 && Some(p.account.as_str()) != not
         })
     };
     let blocked: BTreeSet<&str> = picks
-        .iter()
+        .values()
+        .flatten()
         .filter(|p| p.verdict == Verdict::Blocked)
         .map(|p| p.account.as_str())
         .collect();
@@ -148,11 +165,16 @@ pub fn decide(
         let s = &v.session;
         let from = v.account_name.as_deref().unwrap_or("Its account");
         let make = |situation, key: String, why, choices| Suggestion {
-            id: format!("{}:{}:{key}", s.agent, s.session_id),
+            id: match &v.machine {
+                Some(m) => format!("{m}/{}:{}:{key}", s.agent, s.session_id),
+                None => format!("{}:{}:{key}", s.agent, s.session_id),
+            },
             situation,
             agent: s.agent.clone(),
+            machine: v.machine.clone(),
             session_id: Some(s.session_id.clone()),
-            pid: s.pid,
+            // A number that means something on one machine only.
+            pid: s.pid.filter(|_| v.machine.is_none()),
             cwd: s.cwd.clone(),
             title: title(v),
             why,
@@ -162,12 +184,17 @@ pub fn decide(
         let show = Choice {
             step: Step::Show,
             label: "Show me".into(),
-            command: None,
+            command: v.machine.as_ref().map(|m| {
+                let c = ["fleet", "show", &s.session_id, "--on", m];
+                c.map(String::from).to_vec()
+            }),
         };
         match (s.status, s.limit_resets_at) {
             (SessionStatus::Waiting, _) => {
                 let at = s.status_updated_at.map_or(0, |t| t.timestamp());
-                let why = "It asked something and waits for your answer.".into();
+                let on = v.machine.as_deref().map(|m| format!(" on {m}"));
+                let on = on.unwrap_or_default();
+                let why = format!("It asked something{on} and waits for your answer.");
                 let key = format!("waiting:{at}");
                 out.push(make(Situation::NeedsYou, key, why, vec![show]));
             }
@@ -184,7 +211,7 @@ pub fn decide(
                     command: None,
                 }];
                 let to = if may_move.contains(&s.agent) {
-                    free(&s.agent, v.account.as_deref())
+                    free(&v.machine, &s.agent, v.account.as_deref())
                 } else {
                     None
                 };
@@ -197,21 +224,22 @@ pub fn decide(
                     } else {
                         "."
                     });
+                    // Names are this computer's; elsewhere only the key is sure.
+                    let to_as = match &v.machine {
+                        Some(_) => &to.account,
+                        None => &to.name,
+                    };
+                    let mut command =
+                        ["fleet", "continue", &s.session_id, "--as", to_as, "--fresh"]
+                            .map(String::from)
+                            .to_vec();
+                    if let Some(m) = &v.machine {
+                        command.extend(["--on".into(), m.clone()]);
+                    }
                     let go = Choice {
                         step: Step::Move,
                         label: format!("Move to {}", to.name),
-                        command: Some(
-                            [
-                                "fleet",
-                                "continue",
-                                &s.session_id,
-                                "--as",
-                                &to.name,
-                                "--fresh",
-                            ]
-                            .map(String::from)
-                            .to_vec(),
-                        ),
+                        command: Some(command),
                     };
                     choices.insert(if left <= SOON { 1 } else { 0 }, go);
                 }
@@ -263,6 +291,7 @@ pub fn decide(
         }
         why.push_str(". Bring it to a good stopping point.");
         let agent = work[0].session.agent.clone();
+        let one_place = work.iter().all(|v| v.machine == work[0].machine);
         out.push(Suggestion {
             id: format!(
                 "{account}:low:{}:{}",
@@ -271,6 +300,7 @@ pub fn decide(
             ),
             situation: Situation::RunningLow,
             agent,
+            machine: work[0].machine.clone().filter(|_| one_place),
             session_id: None,
             pid: None,
             cwd: None,
@@ -294,6 +324,7 @@ pub fn decide(
         stopped: count(SessionStatus::Limited),
         room: room.map(|r| (r / 5.0).round().clamp(0.0, 20.0) as u8 * 5),
         suggestions: out,
+        cant_tell: vec![],
     }
 }
 
@@ -308,6 +339,8 @@ mod tests {
 
     fn session(status: SessionStatus, account: &str, resets_in: Option<i64>) -> SessionView {
         SessionView {
+            machine: None,
+            as_of: None,
             limit_name: None,
             session: Session {
                 agent: "a".into(),
@@ -339,6 +372,7 @@ mod tests {
             reason: "week 12% used".into(),
             yours: None,
             homes: vec![],
+            machines: vec![],
             five_hour: None,
             week: Some(12.0),
             week_resets_at: None,
@@ -351,7 +385,13 @@ mod tests {
 
     fn run(s: &[SessionView], p: &[Pick], moves: bool) -> Overview {
         let may = if moves { vec!["a".to_string()] } else { vec![] };
-        decide(s, &[], p, &may.into_iter().collect(), now())
+        decide(
+            s,
+            &[],
+            &BTreeMap::from([(None, p.to_vec())]),
+            &may.into_iter().collect(),
+            now(),
+        )
     }
 
     fn steps(o: &Overview) -> Vec<Step> {
@@ -401,6 +441,30 @@ mod tests {
         // Not while the account is at another limit.
         let full = [pick("v:a:o1", Verdict::Blocked)];
         assert!(run(&[back], &full, true).suggestions.is_empty());
+    }
+
+    #[test]
+    fn work_elsewhere_moves_only_to_accounts_signed_in_there() {
+        let mut there = session(SessionStatus::Limited, "v:a:o1", Some(2 * 86_400));
+        there.machine = Some("build".into());
+        let may = BTreeSet::from(["a".to_string()]);
+        let look = |picks| decide(&[there.clone()], &[], &picks, &may, now());
+        let here = BTreeMap::from([(None, vec![pick("v:b:o2", Verdict::Use)])]);
+        let o = look(here);
+        assert_eq!(steps(&o), [Step::Wait], "room here is no help there");
+        assert_eq!((o.suggestions[0].pid, o.stopped), (None, 1));
+        let both = BTreeMap::from([(Some("build".into()), vec![pick("v:b:o2", Verdict::Use)])]);
+        let o = look(both);
+        let s = &o.suggestions[0];
+        assert_eq!(s.machine.as_deref(), Some("build"));
+        assert!(s.id.starts_with("build/"));
+        let cmd = s.choices[0].command.as_ref().unwrap().join(" ");
+        assert_eq!(cmd, "fleet continue s1 --as v:b:o2 --fresh --on build");
+        let mut asks = there.clone();
+        asks.session.status = SessionStatus::Waiting;
+        let o = decide(&[asks], &[], &BTreeMap::new(), &may, now());
+        let show = o.suggestions[0].choices[0].command.as_ref().unwrap();
+        assert_eq!(show.join(" "), "fleet show s1 --on build");
     }
 
     #[test]

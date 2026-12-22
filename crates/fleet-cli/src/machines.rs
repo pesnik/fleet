@@ -1,0 +1,1567 @@
+//! Other machines: asking them over the person's own ssh, and running Fleet's
+//! ordinary commands there (`docs/MACHINES.md`).
+//!
+//! A report only ever tells. Everything that does something is `fleet` itself,
+//! run on that machine: in the person's terminal, or in tmux there so that the
+//! work outlives the connection.
+
+use crate::{print_json, AccountCmd, Cmd, HomesCmd};
+use anyhow::{anyhow, bail, Context, Result};
+use chrono::{DateTime, Utc};
+use clap::Subcommand;
+use fleet_core::machine::{
+    clean_text, homes_there, merge_accounts, next_hop, quote, read_report, sessions_there,
+    trouble_in, Machine, Report, Trouble, Way, MARK,
+};
+use fleet_core::store::{
+    default_db_path, AccountView, HomeRef, HomeStatus, HomeView, SessionView, Store,
+};
+use fleet_core::{LaunchSpec, SessionStatus};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::io::{IsTerminal, Read, Write};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+/// The longest a report may take, with agents asked for their limits.
+const PATIENCE: Duration = Duration::from_secs(45);
+/// More than any report; whatever sends more isn't one.
+const MOST: u64 = 16 * 1024 * 1024;
+
+#[derive(Subcommand)]
+pub enum MachinesCmd {
+    /// Add a machine you reach with ssh, and ask it once.
+    Add {
+        /// What to call it. Also what ssh is given, unless --ssh says otherwise.
+        name: String,
+        /// What `ssh` is given to reach it: a name from your ssh config, or user@host.
+        #[arg(long, value_name = "HOST")]
+        ssh: Option<String>,
+        /// A machine to go through that itself has the key for this one.
+        #[arg(long, value_name = "HOST")]
+        via: Option<String>,
+        /// A line of shell to run there before Fleet, e.g. '. /data/env.sh'.
+        #[arg(long, value_name = "LINE", allow_hyphen_values = true)]
+        first: Option<String>,
+        /// Where Fleet is there, if a plain shell doesn't find it.
+        #[arg(long, value_name = "PATH")]
+        fleet: Option<String>,
+        /// Add it even if it doesn't answer now.
+        #[arg(long)]
+        anyway: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Ask machines now how things are there (all of them, or those named).
+    Check {
+        machines: Vec<String>,
+        /// Only those whose turn it is (for the menu bar app).
+        #[arg(long, hide = true)]
+        due: bool,
+        /// Also have the agents there read limits again that are older than this many seconds.
+        #[arg(long, value_name = "SECONDS")]
+        max_age: Option<i64>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Stop asking a machine, and leave it out of every list, until `resume`.
+    Pause { machine: String },
+    /// Ask a paused machine again.
+    Resume { machine: String },
+    /// Forget a machine. Nothing changes on it.
+    Remove { machine: String },
+    /// Open a shell there, with Fleet and the agents in reach.
+    Shell { machine: String },
+    /// Names in your ssh config that aren't added yet.
+    Found {
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+// ----------------------------------------------------------------- one machine
+
+/// How a machine is, for people and programs.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MachineView {
+    pub name: String,
+    /// ok, late, unreachable, needs_login, no_fleet, bad_answer, never or paused.
+    pub state: String,
+    pub last_seen: Option<DateTime<Utc>>,
+    /// What went wrong, in ssh's or Fleet's own words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+    pub ssh: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
+    /// Fleet's version there.
+    pub fleet: Option<String>,
+    pub system: Option<String>,
+    pub cores: Option<u32>,
+    pub load: Option<f64>,
+    pub working: usize,
+    pub waiting: usize,
+    pub stopped: usize,
+    pub sessions: usize,
+    pub accounts: usize,
+    pub not_signed_in: Vec<HomeRef>,
+    pub proposed_homes: usize,
+}
+
+fn view(m: &Machine, now: DateTime<Utc>) -> MachineView {
+    let none = Report::default();
+    let r = m.report.as_ref().unwrap_or(&none);
+    let count = |s: SessionStatus| r.sessions.iter().filter(|v| v.session.status == s).count();
+    let text = |s: &str| Some(s.to_string()).filter(|s| !s.is_empty());
+    let state = match &m.trouble {
+        _ if m.paused => "paused",
+        Some((Trouble::Unreachable, _)) => "unreachable",
+        Some((Trouble::NeedsLogin, _)) => "needs_login",
+        Some((Trouble::NoFleet, _)) => "no_fleet",
+        Some((Trouble::BadAnswer, _)) => "bad_answer",
+        None if m.last_seen.is_none() => "never",
+        None if m.current(now) => "ok",
+        None => "late",
+    };
+    MachineView {
+        name: m.name.clone(),
+        state: state.into(),
+        last_seen: m.last_seen,
+        problem: m.trouble.as_ref().map(|t| t.1.clone()),
+        ssh: m.way.reach.clone(),
+        via: m.way.via.clone(),
+        fleet: text(&r.machine.fleet),
+        system: text(&r.machine.system),
+        cores: r.machine.cores,
+        load: r.machine.load,
+        working: count(SessionStatus::Working),
+        waiting: count(SessionStatus::Waiting),
+        stopped: count(SessionStatus::Limited),
+        sessions: r.sessions.len(),
+        accounts: r.accounts.len(),
+        not_signed_in: r
+            .homes
+            .iter()
+            .filter(|h| h.home.status == HomeStatus::Followed)
+            .filter(|h| matches!(&h.current, Some(c) if c.account.is_none()))
+            .map(|h| HomeRef {
+                id: h.home.id.clone(),
+                label: h.home.label.clone(),
+                machine: Some(m.name.clone()),
+            })
+            .collect(),
+        proposed_homes: r
+            .homes
+            .iter()
+            .filter(|h| h.home.status == HomeStatus::Proposed)
+            .count(),
+    }
+}
+
+pub fn views(store: &Store) -> Result<Vec<MachineView>> {
+    let now = Utc::now();
+    Ok(store.machines()?.iter().map(|m| view(m, now)).collect())
+}
+
+/// One line about a machine, for lists.
+pub fn line(v: &MachineView, now: DateTime<Utc>) -> String {
+    let seen = v.last_seen.map_or("never seen".into(), |t| {
+        format!("last seen {}", ago(t, now))
+    });
+    let why = v.problem.as_deref().unwrap_or("no reason given");
+    match v.state.as_str() {
+        "ok" => {
+            let mut s = match v.sessions {
+                0 => "no sessions".to_string(),
+                1 => "1 session".into(),
+                n => format!("{n} sessions"),
+            };
+            for (n, what) in [(v.waiting, "waiting for you"), (v.stopped, "at a limit")] {
+                if n > 0 {
+                    s.push_str(&format!(", {n} {what}"));
+                }
+            }
+            if let (Some(l), Some(c)) = (v.load, v.cores) {
+                s.push_str(&format!(" · load {l:.1} on {c} cores"));
+            }
+            s
+        }
+        "late" => format!("hasn't been asked lately, {seen}"),
+        "never" => "not asked yet".into(),
+        "paused" => format!("paused, {seen}"),
+        "needs_login" => format!(
+            "needs you to log in over ssh once ({why}), {seen}. Try: ssh {}",
+            v.via.as_deref().unwrap_or(&v.ssh)
+        ),
+        "no_fleet" => format!("{why}, {seen}"),
+        _ => format!("can't be reached ({why}), {seen}"),
+    }
+}
+
+fn ago(t: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    crate::render::ago(t, now)
+}
+
+// --------------------------------------------------------------------- asking
+
+fn last_line(b: &[u8]) -> String {
+    let text = String::from_utf8_lossy(b);
+    let l = text.lines().rev().find(|l| !l.trim().is_empty());
+    clean_text(l.unwrap_or("").trim())
+}
+
+/// Run `ssh` with `script` on its standard input; what it printed.
+fn talk(way: &Way, script: &str, patience: Duration) -> Result<String, (Trouble, String)> {
+    let odd = |e: std::io::Error| (Trouble::Unreachable, format!("cannot run ssh: {e}"));
+    let mut child = Command::new("ssh")
+        .args(way.ssh(false, "sh -s"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(odd)?;
+    let mut stdin = child.stdin.take();
+    let script = script.to_string();
+    std::thread::spawn(move || {
+        if let Some(mut i) = stdin.take() {
+            let _ = i.write_all(script.as_bytes());
+        }
+    });
+    fn all(from: Option<impl Read + Send + 'static>) -> std::thread::JoinHandle<Vec<u8>> {
+        std::thread::spawn(move || {
+            let mut b = vec![];
+            if let Some(f) = from {
+                let _ = f.take(MOST).read_to_end(&mut b);
+            }
+            b
+        })
+    }
+    let (out, err) = (all(child.stdout.take()), all(child.stderr.take()));
+    let until = Instant::now() + patience;
+    let status = loop {
+        match child.try_wait().map_err(odd)? {
+            Some(s) => break s,
+            None if Instant::now() >= until => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let s = patience.as_secs();
+                return Err((Trouble::Unreachable, format!("no answer in {s} seconds")));
+            }
+            None => std::thread::sleep(Duration::from_millis(30)),
+        }
+    };
+    let (out, err) = (
+        out.join().unwrap_or_default(),
+        err.join().unwrap_or_default(),
+    );
+    // 255 is ssh's own failure; anything else is the script's, passed on.
+    if !status.success() {
+        let why = last_line(&err);
+        let kind = match status.code() {
+            Some(255) | None => trouble_in(&String::from_utf8_lossy(&err)),
+            _ => Trouble::BadAnswer,
+        };
+        let why = if why.is_empty() {
+            "the connection failed".into()
+        } else {
+            why
+        };
+        return Err((kind, why));
+    }
+    Ok(String::from_utf8_lossy(&out).into_owned())
+}
+
+fn ask(way: &Way, max_age: Option<i64>) -> Result<Report, (Trouble, String)> {
+    let said = talk(way, &way.report_script(max_age), PATIENCE)?;
+    read_report(&said, Utc::now()).map_err(|e| match e.to_string().as_str() {
+        "no fleet there" => (
+            Trouble::NoFleet,
+            "Fleet isn't installed there, or a plain shell doesn't find it".into(),
+        ),
+        other => (Trouble::BadAnswer, other.to_string()),
+    })
+}
+
+fn keep(store: &Store, name: &str, got: &Result<Report, (Trouble, String)>) -> Result<()> {
+    match got {
+        Ok(r) => store.machine_answered(name, r, Utc::now()),
+        Err((kind, why)) => store.machine_failed(name, *kind, why),
+    }
+}
+
+/// Ask these machines at the same time, unless something else just did.
+fn ask_each(store: &Store, which: &[Machine], gap: i64, max_age: Option<i64>) -> Result<()> {
+    let mut asked = vec![];
+    for m in which {
+        if store.claim_machine(&m.name, gap, Utc::now())? {
+            asked.push((m.name.clone(), m.way.clone()));
+        }
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    for (name, way) in asked {
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send((name, ask(&way, max_age)));
+        });
+    }
+    drop(tx);
+    // Each is kept as it comes: a slow one holds up nobody.
+    for (name, got) in rx {
+        keep(store, &name, &got)?;
+    }
+    Ok(())
+}
+
+/// Ask every machine whose turn it is.
+pub fn ask_due(store: &Store, max_age: Option<i64>) -> Result<()> {
+    let now = Utc::now();
+    let mut due = store.machines()?;
+    due.retain(|m| m.due(now));
+    ask_each(store, &due, 20, max_age)
+}
+
+/// Ask every machine that isn't paused.
+pub fn ask_all(store: &Store, max_age: Option<i64>) -> Result<()> {
+    let mut all = store.machines()?;
+    all.retain(|m| !m.paused);
+    ask_each(store, &all, 5, max_age)
+}
+
+/// Keep asking in the background, for commands that keep running.
+pub fn keep_asking() {
+    std::thread::spawn(|| loop {
+        if let Err(e) = Store::open_default().and_then(|s| ask_due(&s, None)) {
+            eprintln!("fleet: {e:#}");
+        }
+        std::thread::sleep(Duration::from_secs(20));
+    });
+}
+
+/// The machine, asked again if what it said is older than a minute.
+fn heard_lately(store: &Store, name: &str, max_age: Option<i64>) -> Result<Machine> {
+    let m = store.machine(name)?;
+    if m.paused {
+        bail!("{0} is paused: fleet machines resume {0}", m.name);
+    }
+    let old = m
+        .last_seen
+        .is_none_or(|t| (Utc::now() - t).num_seconds() > 60);
+    if old || max_age.is_some() || m.trouble.is_some() {
+        ask_each(store, std::slice::from_ref(&m), 0, max_age)?;
+    }
+    let m = store.machine(name)?;
+    if let Some((_, why)) = &m.trouble {
+        let seen = m.last_seen.map_or("never seen".into(), |t| {
+            format!("last seen {}", ago(t, Utc::now()))
+        });
+        bail!("can't reach {}: {why} ({seen})", m.name);
+    }
+    Ok(m)
+}
+
+// ------------------------------------------------------------- what it tells us
+
+/// A random number that stays with this computer's Fleet.
+fn machine_id() -> Result<String> {
+    let path = default_db_path().with_file_name("machine-id");
+    if let Ok(id) = std::fs::read_to_string(&path) {
+        if !id.trim().is_empty() {
+            return Ok(id.trim().to_string());
+        }
+    }
+    let mut raw = [0u8; 16];
+    getrandom::getrandom(&mut raw).map_err(|e| anyhow!("no randomness: {e}"))?;
+    let id: String = raw.iter().map(|b| format!("{b:02x}")).collect();
+    std::fs::write(&path, &id).with_context(|| format!("writing {}", path.display()))?;
+    Ok(id)
+}
+
+fn load() -> Option<f64> {
+    let o = Command::new("uptime").output().ok()?;
+    let t = String::from_utf8_lossy(&o.stdout).to_string();
+    let after = t.rsplit("average").next()?;
+    let number = after.trim_start_matches(['s', ':', ' ']);
+    let end = number.find([' ', ',']).unwrap_or(number.len());
+    number[..end].trim().parse().ok()
+}
+
+/// `fleet report`: what this computer tells another one's Fleet, once.
+pub fn report(store: &Store) -> Result<()> {
+    let mut accounts = crate::accounts(store, Utc::now())?;
+    accounts.retain(|a| !a.homes_now.is_empty());
+    accounts.iter_mut().for_each(|a| a.email = None);
+    let mut homes = store.homes()?;
+    for h in &mut homes {
+        h.accounts_seen.clear();
+        if let Some(c) = &mut h.current {
+            c.email = None;
+        }
+    }
+    let doc = json!({
+        "clock": Utc::now(),
+        "machine": {
+            "id": machine_id()?,
+            "fleet": env!("CARGO_PKG_VERSION"),
+            "system": std::env::consts::OS,
+            "cores": std::thread::available_parallelism().map(usize::from).ok(),
+            "load": load(),
+        },
+        "accounts": accounts,
+        "homes": homes,
+        "sessions": store.sessions(true, false)?,
+    });
+    let mut out = std::io::stdout().lock();
+    writeln!(out, "\n{MARK}1\n{doc}")?;
+    Ok(())
+}
+
+// ------------------------------------------------------------------- one view
+
+/// Every account on every machine.
+pub fn accounts(store: &Store, now: DateTime<Utc>) -> Result<Vec<AccountView>> {
+    let here = crate::accounts(store, now)?;
+    let machines = store.machines()?;
+    if machines.is_empty() {
+        return Ok(here);
+    }
+    let mut all = merge_accounts(here, &machines, &store.labels()?, now);
+    // What the person said about an organization holds for its accounts there.
+    let answers = store.org_answers()?;
+    for a in all.iter_mut().filter(|a| a.yours.is_none()) {
+        a.yours = answers.get(fleet_core::store::org_of(&a.account)).copied();
+    }
+    crate::fill_yours(store, &mut all);
+    Ok(all)
+}
+
+fn names(accounts: &[AccountView]) -> BTreeMap<String, String> {
+    let pair = |a: &AccountView| (a.account.clone(), a.name.clone());
+    accounts.iter().map(pair).collect()
+}
+
+/// Every session on every machine; this computer's first.
+pub fn sessions(store: &Store, alive: bool, waiting: bool) -> Result<Vec<SessionView>> {
+    let mut all = store.sessions(alive, waiting)?;
+    let machines = store.machines()?;
+    if !machines.is_empty() {
+        let now = Utc::now();
+        let mut there = sessions_there(&machines, &names(&accounts(store, now)?), now);
+        there.retain(|s| {
+            (!alive || s.session.alive) && (!waiting || s.session.status == SessionStatus::Waiting)
+        });
+        all.extend(there);
+    }
+    Ok(all)
+}
+
+/// Every folder on every machine; this computer's first.
+pub fn homes(store: &Store) -> Result<Vec<HomeView>> {
+    let mut all = store.homes()?;
+    let machines = store.machines()?;
+    if !machines.is_empty() {
+        let names = names(&accounts(store, Utc::now())?);
+        all.extend(homes_there(&machines, &names));
+    }
+    Ok(all)
+}
+
+/// Where work is to run.
+#[derive(Clone, Copy)]
+pub enum Place<'a> {
+    Here,
+    On(&'a str),
+    Anywhere,
+}
+
+/// The accounts as they stand for work at `place`: signed in means there.
+pub fn accounts_at(store: &Store, place: Place, now: DateTime<Utc>) -> Result<Vec<AccountView>> {
+    let mut all = accounts(store, now)?;
+    match place {
+        Place::Anywhere => {}
+        Place::Here => {
+            let known: std::collections::BTreeSet<String> = crate::accounts(store, now)?
+                .into_iter()
+                .map(|a| a.account)
+                .collect();
+            all.retain(|a| known.contains(&a.account));
+            for a in &mut all {
+                a.homes_now.retain(|h| h.machine.is_none());
+            }
+        }
+        Place::On(m) => {
+            for a in &mut all {
+                a.homes_now.retain(|h| h.machine.as_deref() == Some(m));
+            }
+            all.retain(|a| !a.homes_now.is_empty());
+        }
+    }
+    Ok(all)
+}
+
+/// The key of the account a person means, on whatever machine it is.
+pub fn account_key(store: &Store, said: &str) -> Result<String> {
+    let first = store.resolve_account(said);
+    if first.is_ok() || store.machines()?.is_empty() {
+        return first;
+    }
+    let all = accounts(store, Utc::now())?;
+    let hits: Vec<_> = all
+        .iter()
+        .filter(|a| a.account == said || a.name.eq_ignore_ascii_case(said.trim()))
+        .collect();
+    match hits.as_slice() {
+        [one] => Ok(one.account.clone()),
+        _ => first,
+    }
+}
+
+// ------------------------------------------------------------ doing things there
+
+/// A terminal type the other machine may never have heard of.
+const TERM: &str = "infocmp \"$TERM\" >/dev/null 2>&1 || { TERM=xterm-256color; export TERM; }\n";
+
+fn sh(script: &str) -> String {
+    format!("sh -c {}", quote(script))
+}
+
+fn ssh_spec(way: &Way, terminal: bool, command: &str) -> LaunchSpec {
+    LaunchSpec {
+        program: "ssh".into(),
+        args: way.ssh(terminal, command),
+        env: vec![],
+        cwd: None,
+    }
+}
+
+fn words(args: &[String]) -> String {
+    let q: Vec<String> = args.iter().map(|a| quote(a)).collect();
+    q.join(" ")
+}
+
+/// A folder there: `~/` is that machine's home.
+fn folder(p: &str) -> Result<String> {
+    if p.is_empty() || p.starts_with('-') || p.chars().any(char::is_control) {
+        bail!("that isn't a folder's path");
+    }
+    Ok(match p.strip_prefix("~/") {
+        Some(rest) => format!("\"$HOME\"/{}", quote(rest)),
+        None if p == "~" => "\"$HOME\"".into(),
+        None => quote(p),
+    })
+}
+
+fn no_terminal() -> bool {
+    !std::io::stdin().is_terminal()
+}
+
+/// Work to start there with `fleet <args>`.
+pub struct Start<'a> {
+    pub args: Vec<String>,
+    /// What tells this piece of work apart, in its tmux session's name.
+    pub name: &'a str,
+    pub folder: Option<&'a str>,
+    pub detach: bool,
+    pub plan: bool,
+}
+
+fn tmux_name(name: &str) -> Result<String> {
+    let mut raw = [0u8; 2];
+    getrandom::getrandom(&mut raw).map_err(|e| anyhow!("no randomness: {e}"))?;
+    let slug: String = name
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .take(20)
+        .collect();
+    let slug = slug.trim_matches('-');
+    Ok(format!("fleet-{slug}-{:02x}{:02x}", raw[0], raw[1]))
+}
+
+/// The script that starts work there in tmux, so that it stays when the
+/// connection goes.
+fn start_script(way: &Way, s: &Start, tmux: &str) -> Result<String> {
+    let prelude = way.prelude();
+    let cd = match s.folder {
+        Some(f) => format!("cd {} || exit 42\n", folder(f)?),
+        None => "cd || exit 42\n".into(),
+    };
+    let fleet = format!("\"$F\" {}", words(&s.args));
+    // A tmux that already runs has its own surroundings, so it is all set again.
+    let inside = sh(&format!(
+        "{prelude}{cd}{fleet} || {{ c=$?; printf '\\nThat ended with status %s. Press Enter to close. ' \"$c\"; read -r _; }}"
+    ));
+    let have = "command -v tmux >/dev/null 2>&1";
+    Ok(if s.detach {
+        format!(
+            "{{\n{prelude}{have} || {{ echo 'tmux is not installed there, and work without a terminal needs it' >&2; exit 41; }}\n\
+             {cd}tmux new-session -d -s {tmux} {} && echo started\n}} </dev/null\n",
+            quote(&inside)
+        )
+    } else {
+        format!(
+            "{prelude}{TERM}{cd}if {have}; then exec tmux new-session -s {tmux} {}; fi\n\
+             echo 'There is no tmux there: this stops when the connection does.'\nexec {fleet}",
+            quote(&inside)
+        )
+    })
+}
+
+fn start(m: &Machine, s: &Start) -> Result<u8> {
+    let tmux = tmux_name(s.name)?;
+    let script = start_script(&m.way, s, &tmux)?;
+    if s.plan {
+        // Always the one for a terminal: whoever asks for a plan opens one.
+        let script = start_script(
+            &m.way,
+            &Start {
+                detach: false,
+                args: s.args.clone(),
+                ..*s
+            },
+            &tmux,
+        )?;
+        let spec = ssh_spec(&m.way, true, &sh(&script));
+        print_json(&crate::plan_json(
+            &spec,
+            json!({"machine": m.name, "tmux": tmux}),
+        ));
+        return Ok(0);
+    }
+    if s.detach {
+        let said = talk(&m.way, &script, Duration::from_secs(45))
+            .map_err(|(_, why)| anyhow!("{}: {why}", m.name))?;
+        if !said.lines().any(|l| l == "started") {
+            bail!("{} didn't start it", m.name);
+        }
+        println!(
+            "Started on {0}, in tmux session {tmux}.\n\
+             Read its screen:  fleet show {tmux} --on {0} --print\n\
+             Open it:          fleet show {tmux} --on {0}",
+            m.name
+        );
+        return Ok(0);
+    }
+    if no_terminal() {
+        bail!("this opens the agent on {}, and no terminal is attached. Add --detach to start it in the background there, or --plan for the command.", m.name);
+    }
+    eprintln!("On {} (it stays there if the connection drops):", m.name);
+    Ok(crate::exit_code(crate::run_spec(&ssh_spec(
+        &m.way,
+        true,
+        &sh(&script),
+    ))?))
+}
+
+/// Run `fleet <args>` there with this terminal attached.
+fn attached(m: &Machine, args: &[String]) -> Result<u8> {
+    attached_to(m, None, args)
+}
+
+/// The same for an agent's own `program`.
+fn attached_to(m: &Machine, program: Option<&str>, args: &[String]) -> Result<u8> {
+    if no_terminal() {
+        bail!(
+            "this needs a person at a terminal, for {}, and none is attached",
+            m.name
+        );
+    }
+    let program = program.map_or("\"$F\"".to_string(), quote);
+    let script = format!("{}{TERM}exec {program} {}", m.way.prelude(), words(args));
+    Ok(crate::exit_code(crate::run_spec(&ssh_spec(
+        &m.way,
+        true,
+        &sh(&script),
+    ))?))
+}
+
+/// Printed before the output that is wanted; a login may say things first.
+const SAID: &str = "fleet-said";
+
+/// What `script` prints there, without a login's own words.
+fn hear(m: &Machine, script: &str) -> Result<String> {
+    let script = format!(
+        "{{\n{}echo {SAID}\n{script}\n}} </dev/null\n",
+        m.way.prelude()
+    );
+    let said = talk(&m.way, &script, PATIENCE).map_err(|(_, why)| {
+        let why = why.strip_prefix("fleet: ").unwrap_or(&why);
+        anyhow!("{}: {why}", m.name)
+    })?;
+    let mark = format!("{SAID}\n");
+    Ok(said.split_once(&mark).map_or(String::new(), |x| x.1.into()))
+}
+
+/// Run `fleet <args>` there and print what it says, cleaned.
+fn relayed(m: &Machine, args: &[String]) -> Result<u8> {
+    print_clean(&hear(m, &format!("\"$F\" {}", words(args)))?);
+    Ok(0)
+}
+
+fn print_clean(said: &str) {
+    for l in said.lines() {
+        println!("{}", clean_text(l));
+    }
+}
+
+fn after(store: &Store, m: &Machine) {
+    if let Err(e) = ask_each(store, std::slice::from_ref(m), 0, None) {
+        eprintln!("fleet: {e:#}");
+    }
+}
+
+/// What a name means on that machine: an account signed in there (its key,
+/// which is the same everywhere), or one of its folders (its path).
+fn target(store: &Store, m: &Machine, said: &str) -> Result<(String, String)> {
+    let all = accounts_at(store, Place::On(&m.name), Utc::now())?;
+    let r = m.report.clone().unwrap_or_default();
+    let said = said.trim();
+    let by_folder = |h: &&HomeView| {
+        h.home.id == said || h.home.label == said || h.home.path.to_string_lossy() == said
+    };
+    if let Some(h) = r.homes.iter().find(by_folder) {
+        return Ok((h.home.path.display().to_string(), h.home.label.clone()));
+    }
+    let key = account_key(store, said).ok();
+    if let Some(a) = all
+        .iter()
+        .find(|a| Some(&a.account) == key.as_ref() || a.name.eq_ignore_ascii_case(said))
+    {
+        return Ok((a.account.clone(), a.name.clone()));
+    }
+    let there: Vec<&str> = all.iter().map(|a| a.name.as_str()).collect();
+    bail!(
+        "{} isn't signed in on {}{}. Sign it in there: fleet account add {} --agent <agent> --on {}",
+        clean_text(said),
+        m.name,
+        if there.is_empty() {
+            " (nobody is)".into()
+        } else {
+            format!(" (these are: {})", there.join(", "))
+        },
+        quote(said),
+        m.name
+    )
+}
+
+/// The command line as it was typed, without `--on`.
+fn typed() -> Vec<String> {
+    without_on(std::env::args().skip(1))
+}
+
+fn without_on(args: impl Iterator<Item = String>) -> Vec<String> {
+    let mut out = vec![];
+    let mut args = args;
+    while let Some(a) = args.next() {
+        if a == "--" {
+            out.push(a);
+            out.extend(args.by_ref());
+        } else if a == "--on" {
+            args.next();
+        } else if !a.starts_with("--on=") {
+            out.push(a);
+        }
+    }
+    out
+}
+
+fn sign_in(store: &Store, m: &Machine, home: &str) -> Result<u8> {
+    let r = m.report.clone().unwrap_or_default();
+    let h = r
+        .homes
+        .iter()
+        .find(|h| {
+            h.home.id == home || h.home.label == home || h.home.path.to_string_lossy() == home
+        })
+        .with_context(|| format!("{} has no folder called {}", m.name, clean_text(home)))?;
+    let path = h.home.path.display().to_string();
+    let args = if r.machine.format == 0 {
+        // That Fleet would open a browser. It can still start the agent with
+        // the sign-in that needs none.
+        let reg = crate::registry(store, None);
+        let adapter = reg
+            .get(&h.home.agent)
+            .context("this Fleet doesn't know that agent")?;
+        let mut a = vec!["run".to_string(), path, "--".into()];
+        a.extend(adapter.login_args(false));
+        a
+    } else {
+        vec!["homes".into(), "login".into(), path]
+    };
+    eprintln!(
+        "Signing in on {}, with the agent's own login. Fleet never sees your password or token.",
+        m.name
+    );
+    let code = attached(m, &args)?;
+    after(store, m);
+    let m = store.machine(&m.name)?;
+    let now_as = m
+        .report
+        .iter()
+        .flat_map(|r| &r.homes)
+        .find(|x| x.home.id == h.home.id);
+    match now_as.and_then(|h| h.current.as_ref()?.account_name.clone()) {
+        Some(n) => println!("Signed in on {} as {n}.", m.name),
+        None => println!("Not signed in on {} yet.", m.name),
+    }
+    Ok(code)
+}
+
+/// `--on <machine>`: the same command, for there.
+pub fn on(cmd: Cmd, name: &str) -> Result<u8> {
+    let store = Store::open_default()?;
+    let not_there = || -> Result<u8> {
+        bail!("that is kept on this computer or can't be done elsewhere: run it without --on")
+    };
+    let name = store.machine(name)?.name;
+    let name = name.as_str();
+    let now = Utc::now();
+    match cmd {
+        Cmd::Status {
+            probe,
+            max_age,
+            check,
+            json,
+            show_email,
+        } => {
+            let m = heard_lately(&store, name, probe.then_some(max_age))?;
+            let v = view(&m, now);
+            let data = crate::StatusData {
+                accounts: accounts_at(&store, Place::On(name), now)?,
+                not_signed_in: v.not_signed_in.clone(),
+                login_unknown: vec![],
+                per_provider_agents: vec![],
+                proposed_homes: v.proposed_homes,
+                mixed_homes: vec![],
+                machines: vec![v],
+            };
+            if json {
+                print_json(&serde_json::to_value(&data)?);
+            } else {
+                print!("{}", crate::render::status(&data, show_email, now));
+            }
+            Ok(if check {
+                crate::render::check_code(&data.accounts)
+            } else {
+                0
+            })
+        }
+        Cmd::Accounts {
+            cmd: None,
+            json,
+            show_email,
+        } => {
+            heard_lately(&store, name, None)?;
+            let list = accounts_at(&store, Place::On(name), now)?;
+            if json {
+                print_json(&serde_json::to_value(&list)?);
+            } else {
+                print!("{}", crate::render::accounts(&list, show_email));
+            }
+            Ok(0)
+        }
+        Cmd::Pick { agent, json, .. } => {
+            heard_lately(&store, name, None)?;
+            let list = crate::picks_at(&store, agent.as_deref(), Place::On(name))?;
+            if json {
+                print_json(&serde_json::to_value(&list)?);
+            } else {
+                print!("{}", crate::render::picks(&list));
+            }
+            Ok(0)
+        }
+        Cmd::Homes {
+            cmd: None,
+            json,
+            show_email,
+        } => {
+            heard_lately(&store, name, None)?;
+            let mut list = homes(&store)?;
+            list.retain(|h| h.machine.as_deref() == Some(name));
+            if json {
+                print_json(&serde_json::to_value(&list)?);
+            } else {
+                print!(
+                    "{}",
+                    crate::render::homes(
+                        &list,
+                        &crate::per_provider_agents(&store),
+                        show_email,
+                        now
+                    )
+                );
+            }
+            Ok(0)
+        }
+        Cmd::Sessions {
+            recent: false,
+            all: _,
+            waiting,
+            limited,
+            json,
+            ..
+        } => {
+            heard_lately(&store, name, None)?;
+            let mut list = sessions(&store, true, waiting)?;
+            list.retain(|s| s.machine.as_deref() == Some(name));
+            if limited {
+                list.retain(|s| s.session.status == SessionStatus::Limited);
+            }
+            if json {
+                print_json(&serde_json::to_value(&list)?);
+            } else {
+                print!("{}", crate::render::sessions(&list, now));
+            }
+            Ok(0)
+        }
+        Cmd::Stuck {
+            follow: false,
+            dismiss: None,
+            json,
+        } => {
+            heard_lately(&store, name, None)?;
+            let mut o = crate::stuck::overview(&store)?;
+            o.suggestions.retain(|s| s.machine.as_deref() == Some(name));
+            o.cant_tell.retain(|c| c.machine == name);
+            if json {
+                print_json(&serde_json::to_value(&o)?);
+            } else {
+                print!("{}", crate::stuck::text(&o));
+            }
+            Ok(0)
+        }
+        Cmd::Usage { .. } | Cmd::Sessions { recent: true, .. } => {
+            let m = heard_lately(&store, name, None)?;
+            relayed(&m, &typed())
+        }
+        Cmd::Account {
+            cmd: AccountCmd::Add { label, agent, .. },
+        } => {
+            let m = heard_lately(&store, name, None)?;
+            let old = m.report.as_ref().is_some_and(|r| r.machine.format == 0);
+            let reg = crate::registry(&store, None);
+            let there = |id: &str| {
+                let homes = m.report.iter().flat_map(|r| &r.homes);
+                homes
+                    .filter(|h| h.home.agent == id && h.home.layout == "default")
+                    .find_map(|h| h.current.as_ref()?.account_name.clone())
+            };
+            let mut args = typed();
+            let mut program = None;
+            if let (true, Some(a)) = (old, &agent) {
+                let a = crate::agent_named(&reg, a)?;
+                let (id, called) = (a.manifest().id, a.manifest().name);
+                if a.login_args(true) != a.login_args(false) {
+                    // That Fleet would wait for a browser. The agent's own folder
+                    // needs no Fleet to sign in to, as long as nobody is in it.
+                    if let Some(who) = there(id) {
+                        bail!(
+                            "{called} is signed in on {name} as {who}, and the Fleet there is too old to add a \
+                             second one without a browser. Update Fleet there first."
+                        );
+                    }
+                    program = a.manifest().runs.first().cloned();
+                    args = a.login_args(false);
+                }
+            }
+            let was = names(&accounts(&store, now)?);
+            let code = attached_to(&m, program.as_deref(), &args)?;
+            after(&store, &m);
+            // The name goes to an account that is new here, as it would locally.
+            let new: Vec<_> = accounts_at(&store, Place::On(name), Utc::now())?
+                .into_iter()
+                .filter(|a| !was.contains_key(&a.account))
+                .collect();
+            if let [one] = new.as_slice() {
+                if store.set_label(&one.account, &label).is_ok() {
+                    println!("Called '{}' here too.", label.trim());
+                }
+            }
+            Ok(code)
+        }
+        Cmd::Homes { cmd: Some(c), .. } => {
+            let m = heard_lately(&store, name, None)?;
+            match c {
+                HomesCmd::Login { home } => sign_in(&store, &m, &home),
+                _ => {
+                    let code = relayed(&m, &typed())?;
+                    after(&store, &m);
+                    Ok(code)
+                }
+            }
+        }
+        Cmd::Setup { print: None, .. } => {
+            let m = heard_lately(&store, name, None)?;
+            attached(&m, &typed())
+        }
+        Cmd::Run {
+            account,
+            plan,
+            folder,
+            detach,
+            args,
+        } => {
+            let m = heard_lately(&store, name, None)?;
+            let (to, called) = target(&store, &m, &account)?;
+            let mut a = vec!["run".to_string(), to];
+            if !args.is_empty() {
+                a.push("--".into());
+                a.extend(args);
+            }
+            let s = Start {
+                args: a,
+                name: &called,
+                folder: folder.as_deref(),
+                detach,
+                plan,
+            };
+            let code = start(&m, &s)?;
+            if detach {
+                after(&store, &m);
+            }
+            Ok(code)
+        }
+        Cmd::Continue {
+            session,
+            account,
+            fresh,
+            prompt,
+            print_brief,
+            plan,
+            yes,
+            force,
+            detach,
+            args,
+        } => {
+            if detach && !yes && !plan {
+                bail!("--detach has nobody to answer Fleet's question: add --yes once the person agreed");
+            }
+            let m = heard_lately(&store, name, None)?;
+            let (to, called) = target(&store, &m, &account)?;
+            let session = session_there(&m, &session)?.0;
+            let mut a = vec!["continue".to_string(), session.clone(), "--as".into(), to];
+            for (on, flag) in [
+                (fresh, "--fresh"),
+                (yes, "--yes"),
+                (force, "--force"),
+                (print_brief, "--print-brief"),
+            ] {
+                if on {
+                    a.push(flag.into());
+                }
+            }
+            if let Some(p) = prompt {
+                a.push(format!("--prompt={p}"));
+            }
+            if !args.is_empty() {
+                a.push("--".into());
+                a.extend(args);
+            }
+            if print_brief {
+                return relayed(&m, &a);
+            }
+            start(
+                &m,
+                &Start {
+                    args: a,
+                    name: &called,
+                    folder: None,
+                    detach,
+                    plan,
+                },
+            )
+        }
+        Cmd::Show { session, print } => show(&store, &session, Some(name), print),
+        _ => not_there(),
+    }
+}
+
+/// The id a session's start stands for there, and its process.
+fn session_there(m: &Machine, said: &str) -> Result<(String, Option<u32>)> {
+    let ok = |c: char| c.is_ascii_alphanumeric() || "-_.".contains(c);
+    if said.is_empty() || said.starts_with('-') || !said.chars().all(ok) {
+        bail!("that isn't a session's id");
+    }
+    let r = m.report.iter().flat_map(|r| &r.sessions);
+    let hits: Vec<_> = r
+        .filter(|s| s.session.session_id.starts_with(said))
+        .collect();
+    match hits.as_slice() {
+        // Ended ones aren't in the report; Fleet there knows them.
+        [] => Ok((said.to_string(), None)),
+        [one] if one.session.session_id.chars().all(ok) => {
+            Ok((one.session.session_id.clone(), one.session.pid))
+        }
+        many => {
+            let ids: Vec<_> = many.iter().map(|s| s.session.session_id.as_str()).collect();
+            bail!(
+                "'{said}' matches several sessions on {}: {}",
+                m.name,
+                ids.join(", ")
+            )
+        }
+    }
+}
+
+/// Finds the tmux pane a process runs in, as `$t`.
+fn find_pane(pid: u32) -> String {
+    format!(
+        "p={pid}; t=\nwhile [ \"$p\" -gt 1 ]; do\n\
+         t=$(tmux list-panes -a -F '#{{pane_pid}} #{{pane_id}}' 2>/dev/null | awk -v p=\"$p\" '$1==p{{print $2; exit}}')\n\
+         [ -n \"$t\" ] && break\n\
+         p=$(ps -o ppid= -p \"$p\" 2>/dev/null | tr -d ' '); [ -n \"$p\" ] || p=0\ndone\n\
+         [ -n \"$t\" ] || {{ echo 'it does not run in tmux, so only the terminal it was started in can show it' >&2; exit 44; }}\n"
+    )
+}
+
+/// `fleet show`: a session's screen, wherever it runs, if tmux has it.
+pub fn show(store: &Store, said: &str, on: Option<&str>, print: bool) -> Result<u8> {
+    let ok = |c: char| c.is_ascii_alphanumeric() || "-_.".contains(c);
+    if said.is_empty() || said.starts_with('-') || !said.chars().all(ok) {
+        bail!("that isn't a session's id");
+    }
+    let machine = match on {
+        Some(m) => Some(heard_lately(store, m, None)?),
+        None => {
+            let all = sessions(store, true, false)?;
+            let hits: Vec<_> = all
+                .iter()
+                .filter(|s| s.session.session_id.starts_with(said))
+                .collect();
+            match hits.as_slice() {
+                [one] => one
+                    .machine
+                    .as_deref()
+                    .map(|m| store.machine(m))
+                    .transpose()?,
+                [] if said.starts_with("fleet-") => None,
+                [] => bail!("no running session starts with '{said}'"),
+                many => {
+                    let at = |s: &&&SessionView| {
+                        let m = s.machine.as_deref().unwrap_or("this computer");
+                        format!("{} on {m}", s.session.session_id)
+                    };
+                    let list: Vec<String> = many.iter().map(|s| at(&s)).collect();
+                    bail!(
+                        "'{said}' matches several sessions: {}. Add --on <machine>.",
+                        list.join(", ")
+                    )
+                }
+            }
+        }
+    };
+    let find = if said.starts_with("fleet-") {
+        format!("t={}\n", quote(said))
+    } else {
+        let pid = match &machine {
+            Some(m) => session_there(m, said)?.1,
+            None => store
+                .sessions(true, false)?
+                .iter()
+                .find(|s| s.session.session_id.starts_with(said))
+                .and_then(|s| s.session.pid),
+        };
+        find_pane(pid.context("no running session starts with that, or its process isn't known")?)
+    };
+    let way = machine.as_ref().map(|m| m.way.clone()).unwrap_or_default();
+    let prelude = if machine.is_some() {
+        way.prelude()
+    } else {
+        String::new()
+    };
+    if print {
+        let script = format!("{find}tmux capture-pane -p -S -200 -t \"$t\"");
+        let said = match &machine {
+            Some(m) => hear(m, &script)?,
+            None => {
+                let o = Command::new("sh").args(["-c", &script]).output()?;
+                if !o.status.success() {
+                    bail!("{}", last_line(&o.stderr));
+                }
+                String::from_utf8_lossy(&o.stdout).into_owned()
+            }
+        };
+        print_clean(said.trim_end());
+        return Ok(0);
+    }
+    if no_terminal() {
+        bail!("no terminal is attached: add --print to read its screen");
+    }
+    // Inside tmux already, a client can only switch.
+    let script = format!(
+        "{prelude}{TERM}{find}tmux select-window -t \"$t\" 2>/dev/null; tmux select-pane -t \"$t\" 2>/dev/null\n\
+         if [ -n \"$TMUX\" ]; then exec tmux switch-client -t \"$t\"; fi\nexec tmux attach-session -t \"$t\""
+    );
+    let spec = match &machine {
+        Some(_) => ssh_spec(&way, true, &sh(&script)),
+        None => LaunchSpec {
+            program: "sh".into(),
+            args: vec!["-c".into(), script],
+            env: vec![],
+            cwd: None,
+        },
+    };
+    Ok(crate::exit_code(crate::run_spec(&spec)?))
+}
+
+// ------------------------------------------------------------- fleet machines
+
+/// ssh's own reading of its configuration for a name.
+fn ssh_config(name: &str) -> BTreeMap<String, String> {
+    let o = Command::new("ssh").args(["-G", "--", name]).output();
+    let Ok(o) = o else {
+        return BTreeMap::new();
+    };
+    String::from_utf8_lossy(&o.stdout)
+        .lines()
+        .filter_map(|l| l.split_once(' '))
+        .map(|(k, v)| (k.to_lowercase(), v.trim().to_string()))
+        .collect()
+}
+
+/// Somebody's alias may be a step to the next machine: `ssh -t next` as its
+/// command. Then the next one is meant, and the alias is the way there.
+fn as_meant(way: &mut Way) -> Result<Option<String>> {
+    if way.via.is_some() {
+        return Ok(None);
+    }
+    let config = ssh_config(&way.reach);
+    let Some(command) = config.get("remotecommand").filter(|c| *c != "none") else {
+        return Ok(None);
+    };
+    let Some(next) = next_hop(command) else {
+        return Ok(Some(format!(
+            "ssh runs '{}' at {}; Fleet's own connections leave that out.",
+            clean_text(command),
+            way.reach
+        )));
+    };
+    let gate = std::mem::replace(&mut way.reach, next);
+    let note = format!(
+        "{gate} opens a shell on {}, so Fleet goes there through {gate}.",
+        way.reach
+    );
+    way.via = Some(gate);
+    way.check()?;
+    Ok(Some(note))
+}
+
+fn add(store: &Store, name: &str, mut way: Way, anyway: bool, json: bool) -> Result<u8> {
+    let taken = store
+        .machines()?
+        .iter()
+        .any(|m| m.name.eq_ignore_ascii_case(name));
+    if taken {
+        bail!("there already is a machine called {name}");
+    }
+    way.check()?;
+    let note = as_meant(&mut way)?;
+    if let (Some(n), false) = (&note, json) {
+        println!("{n}");
+    }
+    let got = ask(&way, None);
+    match &got {
+        Err((kind, why)) if !anyway => {
+            let gate = way.via.as_deref().unwrap_or(&way.reach);
+            let help = match kind {
+                Trouble::NeedsLogin => format!(
+                    "Fleet uses your own ssh and never asks for a password: run `ssh {gate}` once and make it work with a key"
+                ),
+                Trouble::NoFleet => "Install Fleet there (https://github.com/pesnik/fleet#install). If it is there, \
+                     say where with --fleet <path>, or give the line that sets it up with --first '<line>'".into(),
+                Trouble::Unreachable => format!("Check that `ssh {gate}` works, or add --anyway to keep it for later"),
+                Trouble::BadAnswer => "Run `fleet status` there to see what is wrong".into(),
+            };
+            bail!("{name} wasn't added: {why}. {help}.");
+        }
+        Ok(r) => {
+            let id = &r.machine.id;
+            if id.is_some() && *id == machine_id().ok() {
+                bail!("{name} is this computer");
+            }
+            let same = |m: &&Machine| {
+                id.is_some() && m.report.as_ref().is_some_and(|o| o.machine.id == *id)
+            };
+            if let Some(m) = store.machines()?.iter().find(same) {
+                bail!("{name} is the machine you already have as {}", m.name);
+            }
+        }
+        Err(_) => {}
+    }
+    store.add_machine(name, &way)?;
+    store.claim_machine(name, 0, Utc::now())?;
+    keep(store, name, &got)?;
+    let v = view(&store.machine(name)?, Utc::now());
+    if json {
+        let mut j = serde_json::to_value(&v)?;
+        j["note"] = json!(note);
+        print_json(&j);
+        return Ok(0);
+    }
+    println!("Added {name}: {}", line(&v, Utc::now()));
+    if v.accounts == 0 && v.state == "ok" {
+        println!("Nobody is signed in there yet:");
+        match v.not_signed_in.first() {
+            Some(h) => println!("  fleet homes login {} --on {name}", quote(&h.label)),
+            None => println!("  fleet account add <name> --agent <agent> --on {name}"),
+        }
+    }
+    Ok(0)
+}
+
+/// The plain names in the person's ssh configuration.
+fn configured() -> Vec<String> {
+    fn read(file: &std::path::Path, ssh: &std::path::Path, depth: u8, out: &mut Vec<String>) {
+        let Ok(text) = std::fs::read_to_string(file) else {
+            return;
+        };
+        for l in text.lines() {
+            let mut w = l.split([' ', '\t', '=']).filter(|w| !w.is_empty());
+            match w.next().map(str::to_lowercase).as_deref() {
+                Some("host") => out.extend(
+                    w.map(|n| n.trim_matches('"').to_string())
+                        .filter(|n| !n.contains(['*', '?', '!', '%'])),
+                ),
+                Some("include") if depth < 4 => {
+                    for p in w {
+                        let p = match p.strip_prefix("~/") {
+                            Some(r) => ssh.with_file_name(r),
+                            None => ssh.join(p),
+                        };
+                        let found = glob::glob(&p.to_string_lossy()).ok();
+                        for f in found.into_iter().flatten().flatten() {
+                            read(&f, ssh, depth + 1, out);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = vec![];
+    if let Some(ssh) = dirs::home_dir().map(|h| h.join(".ssh")) {
+        read(&ssh.join("config"), &ssh, 0, &mut out);
+    }
+    // Places for code, not for agents.
+    let code = [
+        "github.com",
+        "gitlab.com",
+        "bitbucket.org",
+        "ssh.github.com",
+    ];
+    out.retain(|n| {
+        let way = Way {
+            reach: n.clone(),
+            ..Way::default()
+        };
+        way.check().is_ok() && !code.contains(&n.as_str())
+    });
+    // Names before bare addresses.
+    out.sort_by_key(|n| (!n.chars().any(char::is_alphabetic), n.clone()));
+    out.dedup();
+    out
+}
+
+fn list(store: &Store, json: bool) -> Result<u8> {
+    let all = views(store)?;
+    if json {
+        print_json(&serde_json::to_value(&all)?);
+        return Ok(0);
+    }
+    if all.is_empty() {
+        println!("No other machines yet. Add one you reach with ssh: fleet machines add <name>");
+    }
+    let wide = all.iter().map(|v| v.name.len()).max().unwrap_or(0);
+    for v in &all {
+        println!("{:<wide$}  {}", v.name, line(v, Utc::now()));
+    }
+    Ok(0)
+}
+
+pub fn run(cmd: Option<MachinesCmd>, json: bool) -> Result<u8> {
+    let store = Store::open_default()?;
+    let Some(cmd) = cmd else {
+        return list(&store, json);
+    };
+    match cmd {
+        MachinesCmd::Add {
+            name,
+            ssh,
+            via,
+            first,
+            fleet,
+            anyway,
+            json: j,
+        } => {
+            let some =
+                |s: Option<String>| s.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+            let way = Way {
+                reach: some(ssh).unwrap_or_else(|| name.clone()),
+                via: some(via),
+                first: some(first),
+                fleet: some(fleet),
+            };
+            add(&store, &name, way, anyway, json || j)
+        }
+        MachinesCmd::Check {
+            machines,
+            due,
+            max_age,
+            json: j,
+        } => {
+            if due {
+                ask_due(&store, max_age)?;
+            } else if machines.is_empty() {
+                ask_all(&store, max_age)?;
+            } else {
+                let some: Vec<Machine> = machines
+                    .iter()
+                    .map(|m| store.machine(m))
+                    .collect::<Result<_>>()?;
+                ask_each(&store, &some, 0, max_age)?;
+            }
+            list(&store, json || j)
+        }
+        MachinesCmd::Pause { machine } => {
+            let m = store.machine(&machine)?;
+            store.pause_machine(&m.name, true)?;
+            println!(
+                "{} is paused: Fleet doesn't ask it, and leaves it out of every list.",
+                m.name
+            );
+            Ok(0)
+        }
+        MachinesCmd::Resume { machine } => {
+            let m = store.machine(&machine)?;
+            store.pause_machine(&m.name, false)?;
+            ask_each(&store, std::slice::from_ref(&m), 0, None)?;
+            println!(
+                "{}: {}",
+                m.name,
+                line(&view(&store.machine(&m.name)?, Utc::now()), Utc::now())
+            );
+            Ok(0)
+        }
+        MachinesCmd::Remove { machine } => {
+            let m = store.machine(&machine)?;
+            store.remove_machine(&m.name)?;
+            println!("Forgot {}. Nothing changed on it.", m.name);
+            Ok(0)
+        }
+        MachinesCmd::Shell { machine } => {
+            let m = store.machine(&machine)?;
+            if no_terminal() {
+                bail!("a shell needs a terminal, and none is attached");
+            }
+            let script = format!("{}{TERM}cd; exec \"${{SHELL:-sh}}\" -l", m.way.prelude());
+            Ok(crate::exit_code(crate::run_spec(&ssh_spec(
+                &m.way,
+                true,
+                &sh(&script),
+            ))?))
+        }
+        MachinesCmd::Found { json: j } => {
+            let have: Vec<String> = store
+                .machines()?
+                .into_iter()
+                .flat_map(|m| [Some(m.name), Some(m.way.reach), m.way.via])
+                .flatten()
+                .collect();
+            let mut found = configured();
+            found.retain(|n| !have.contains(n));
+            if json || j {
+                print_json(&Value::from(found));
+            } else {
+                found.iter().for_each(|n| println!("{n}"));
+            }
+            Ok(0)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn on_is_taken_out_of_what_was_typed_and_nothing_else_is() {
+        let args = |s: &str| without_on(s.split(' ').map(String::from)).join(" ");
+        assert_eq!(args("homes login .codex --on build"), "homes login .codex");
+        assert_eq!(args("--on=build usage --json"), "usage --json");
+        assert_eq!(args("run a --on b -- --on c"), "run a -- --on c");
+    }
+
+    #[test]
+    fn a_folder_there_is_one_word_and_its_home_is_theirs() {
+        assert_eq!(folder("~/my repo").unwrap(), "\"$HOME\"/'my repo'");
+        assert_eq!(folder("/w/$(x)").unwrap(), "'/w/$(x)'");
+        assert!(folder("-x").is_err() && folder("a\nb").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn work_starts_in_its_folder_with_its_words_kept() {
+        // tmux itself is replaced by a shell that runs what it is given.
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let exe = |name: &str, body: &str| {
+            let p = dir.path().join(name);
+            std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        exe("tmux", "for a; do l=$a; done; exec sh -c \"$l\"");
+        exe("fleet", "pwd >&2; for a; do printf '[%s]' \"$a\" >&2; done");
+        std::fs::create_dir(dir.path().join("my repo")).unwrap();
+        let way = Way {
+            reach: "x".into(),
+            first: Some(format!("HOME={0}; PATH={0}:$PATH", dir.path().display())),
+            ..Way::default()
+        };
+        let s = Start {
+            args: ["run", "v:a:o", "--", "fix it's \"$HOME\" `x`"]
+                .map(String::from)
+                .to_vec(),
+            name: "Work · 1",
+            folder: Some("~/my repo"),
+            detach: true,
+            plan: false,
+        };
+        let script = start_script(&way, &s, "fleet-x").unwrap();
+        let o = Command::new("sh").args(["-c", &script]).output().unwrap();
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(String::from_utf8_lossy(&o.stdout), "started\n", "{err}");
+        let mut l = err.lines();
+        assert!(l.next().unwrap().ends_with("/my repo"), "{err}");
+        assert_eq!(l.next(), Some("[run][v:a:o][--][fix it's \"$HOME\" `x`]"));
+        assert!(tmux_name("Work · 1")
+            .unwrap()
+            .starts_with("fleet-work---1-"));
+    }
+
+    #[test]
+    fn a_machine_out_of_reach_says_since_when() {
+        let s = Store::open_in_memory().unwrap();
+        let way = Way {
+            reach: "build".into(),
+            ..Way::default()
+        };
+        s.add_machine("build", &way).unwrap();
+        let now = Utc::now();
+        let look = || view(&s.machine("build").unwrap(), now);
+        assert_eq!(look().state, "never");
+        s.machine_answered(
+            "build",
+            &Report::default(),
+            now - chrono::Duration::hours(2),
+        )
+        .unwrap();
+        assert_eq!(look().state, "late");
+        s.machine_failed("build", Trouble::Unreachable, "Operation timed out")
+            .unwrap();
+        let l = line(&look(), now);
+        assert_eq!(
+            l,
+            "can't be reached (Operation timed out), last seen 2h00m ago"
+        );
+    }
+}

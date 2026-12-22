@@ -188,20 +188,20 @@ footer{display:flex;align-items:center;gap:var(--s2);padding:6px 10px 8px 16px;f
   <footer><span id="foot"></span><span class="sp"></span><button class="ghost small" id="quit">Quit Fleet</button></footer>
 </div>
 <script>
-const S={tab:'accounts',pick:null,hist:{},confirm:null,status:null,sessions:null,recent:null,sview:'running',homes:null,usage:{},range:'7d',busy:{},err:{},edit:null,add:null,agent:null,prov:{}};
+const S={tab:'accounts',pick:null,hist:{},confirm:null,status:null,sessions:null,recent:null,sview:'running',homes:null,usage:{},range:'7d',busy:{},err:{},edit:null,add:null,agent:null,prov:{},machines:[],found:null,mf:null};
 let seq=0;const pend={};
 function call(cmd,args={}){return new Promise(res=>{const id=++seq;pend[id]=res;window.ipc.postMessage(JSON.stringify({id,cmd,args}))})}
 window.fleet={recv(id,r){const f=pend[id];delete pend[id];f&&f(r)},
-  push(kind,r){if(kind==='stuck'&&r.ok){S.stuck=r.data;render()}if(kind==='status'&&r.ok){S.status=r.data;S.statusAt=Date.now();load('pick');load('stuck');render()}},
+  push(kind,r){if(kind==='machines'&&r.ok){S.machines=r.data;if(document.hasFocus()){load('status');load('sessions');load('homes');load('stuck')}render()}if(kind==='stuck'&&r.ok){S.stuck=r.data;render()}if(kind==='status'&&r.ok){S.status=r.data;S.statusAt=Date.now();load('pick');load('stuck');render()}},
   shown(){$('#main').scrollTop=0;loadAll();load('probe')},
-  tab(t){if(t==='settings')return openSettings();if(t==='recent'){S.tab='sessions';S.sview='recent';load('recent')}else S.tab=t;if(t==='usage')load('usage');render()}};
+  tab(t){if(t==='settings')return openSettings();if(t==='machines')return openMachines();if(t==='recent'){S.tab='sessions';S.sview='recent';load('recent')}else S.tab=t;if(t==='usage')load('usage');render()}};
 function openSettings(){
   if(S.tab!=='settings')S.prev=S.tab;S.tab='settings';load('settings');
   // What fleet setup would change takes a few seconds (it asks each agent that has plugins).
   if(!S.setupplan||Date.now()-(S.planAt||0)>300000){S.planAt=Date.now();load('setupplan')}
   render();$('#main').scrollTop=0;
 }
-function closeSettings(){S.tab=S.prev||'accounts';render();$('#main').scrollTop=0}
+function closeSettings(){S.mf=S.mnote=null;S.tab=S.prev||'accounts';render();$('#main').scrollTop=0}
 function applyPrefs(){const p=S.settings?.settings;if(p)document.documentElement.dataset.accent=p.accent}
 async function setPref(key,value){const r=await call('set',{key,value});if(r.ok){S.err.settings=null;S.settings=r.data;applyPrefs()}else S.err.settings=r.error;render()}
 const $=s=>document.querySelector(s);
@@ -243,6 +243,13 @@ const agentName=id=>S.status?.agents?.[id]||id||'agent';
 const agentsInUse=()=>new Set((S.homes||[]).filter(h=>h.status==='followed').map(h=>h.agent));
 const agentChip=id=>id&&agentsInUse().size>1?`<span class="chip">${esc(agentName(id))}</span>`:'';
 // Agents that sign in per model provider (no account per folder).
+// Other machines. A row says where it is only when that isn't this computer.
+const machineOf=n=>(S.machines||[]).find(m=>m.name===n);
+const reachable=n=>!n||['ok','late'].includes(machineOf(n)?.state);
+const seen=m=>m.last_seen?'last seen '+ago(m.last_seen):'never seen';
+const onM=m=>m?` data-m="${esc(m)}"${reachable(m)?'':` disabled title="Can’t reach ${esc(m)} right now"`}`:'';
+const homeName=h=>h.label+(h.machine?' on '+h.machine:'');
+const homeOf=(id,m)=>(S.homes||[]).find(x=>x.id===id&&(x.machine||'')===(m||''));
 const perProvider=id=>(S.status?.per_provider_agents||[]).includes(id);
 // The filter above every tab; no choice means all agents.
 const shows=id=>!S.agent||!agentsInUse().has(S.agent)||id===S.agent;
@@ -264,6 +271,8 @@ async function load(kind,force){
   else if(kind==='pick')r=await call('pick');
   else if(kind==='stuck')r=await call('stuck');
   else if(kind==='homes')r=await call('homes');
+  else if(kind==='machines')r=await call('machines');
+  else if(kind==='found')r=await call('found');
   else if(kind==='settings')r=await call('settings');
   else if(kind==='setupplan')r=await call('setupplan');
   else if(kind==='usage'){
@@ -281,18 +290,18 @@ const usageKey=()=>S.range+'|'+(S.agent||'');
 // Which providers an agent without accounts of its own has used this week.
 async function loadProviders(){
   for(const g of S.status?.per_provider_agents||[]){
-    if(!agentsInUse().has(g))continue;
+    if(!(S.homes||[]).some(h=>h.agent===g&&h.status==='followed'&&!h.machine))continue;
     const r=await call('usage',{since:'7d',by:'provider',agent:g});
     if(r.ok){S.prov[g]=r.data;render()}
   }
 }
-function loadAll(){load('status');load('pick');load('stuck');load('sessions');load('homes');if(S.tab==='sessions'&&S.sview==='recent')load('recent');if(S.tab==='usage')load('usage')}
+function loadAll(){load('machines');load('status');load('pick');load('stuck');load('sessions');load('homes');if(S.tab==='sessions'&&S.sview==='recent')load('recent');if(S.tab==='usage')load('usage')}
 
 function tabs(){
   const waiting=(S.sessions||[]).filter(s=>s.status==='waiting'||s.status==='limited').length;
   const proposed=S.status?.proposed_homes||0;
   const t=[['accounts','Accounts',0],['sessions','Sessions',waiting],['usage','Usage',0],['homes','Homes',proposed]];
-  $('#nav').style.display=S.tab==='settings'||S.tab==='brain'?'none':'';
+  $('#nav').style.display=['settings','brain','machines'].includes(S.tab)?'none':'';
   $('#nav').innerHTML=t.map(([k,l,b])=>`<button data-tab="${k}" class="${S.tab===k?'on':''}">${l}${b?`<span class="badge">${b}</span>`:''}</button>`).join('');
 }
 
@@ -301,19 +310,21 @@ function policySel(a){const v=policyOf(a);return ` · <select class="pol" data-a
 // Asked only where there is an organization, and somebody could look in.
 function whoSel(a){if(!a.account.split(':')[2])return '';const v=a.yours===true?'me':a.yours===false?'others':'';
   return ` · <select class="pol who" data-a="${esc(a.account)}" title="Who can look into this account’s organization. If only you, Fleet and your agents stop warning about moving work there.">${[['','who runs it?'],['me','only I run it'],['others','others run it too']].filter(([k])=>k||!v).map(([k,l])=>`<option value="${k}" ${v===k?'selected':''}>${l}</option>`).join('')}</select>`}
+// The machine to open an account on, when it isn't signed in here.
+const onlyAt=a=>a.homes_now.some(h=>!h.machine)?'':a.homes_now.find(h=>reachable(h.machine))?.machine||a.homes_now[0]?.machine||'';
 function accountCard(a){
   const editing=S.edit===a.account;
   let h=`<div class="card"><div class="row">`+
     (editing?`<input class="edit" id="ed" value="${esc(a.label||'')}" placeholder="name this account">`:`<div class="name" title="${esc(a.name)}">${esc(aname(a))}</div>`)+
     `<span style="flex:1"></span>`+
     (editing?`<button class="ghost" data-act="savelabel" data-a="${esc(a.account)}">Save</button>`:`<button class="ghost" data-act="label" data-a="${esc(a.account)}" title="Rename" aria-label="Rename">${I.pencil}</button>`)+
-    (a.homes_now.length?`<button data-act="run" data-a="${esc(a.account)}" title="Open ${esc(agentName(a.agent))} signed in as this account">Open</button>`
+    (a.homes_now.length?`<button data-act="run" data-a="${esc(a.account)}"${onM(onlyAt(a))||` title="Open ${esc(agentName(a.agent))} signed in as this account"`}>Open${onlyAt(a)?' on '+esc(onlyAt(a)):''}</button>`
       :S.confirm===a.account?`<span class="small mut">Leave it out of every list?</span><button class="ghost small" data-act="nocancel">Cancel</button><button class="small" data-act="forget" data-a="${esc(a.account)}">Forget</button>`
       :`<button class="ghost" data-act="askforget" data-a="${esc(a.account)}" title="An old sign-in: leave it out of every list. It comes back if it is signed in somewhere again.">Forget</button>`)+
     `</div><div class="row" style="margin-top:4px;flex-wrap:wrap;gap:5px">`+
     (a.plan?`<span class="chip">${esc(a.plan)}</span>`:'')+
     (a.org_name&&!a.org_name.includes('@')?`<span class="chip">${esc(a.org_name)}</span>`:'')+
-    `</div><div class="where">${a.homes_now.length?'Signed in at '+esc(a.homes_now.map(x=>x.label).join(', ')):'Not signed in anywhere right now'}${policySel(a)}${a.homes_now.length?whoSel(a):''}</div>`;
+    `</div><div class="where">${a.homes_now.length?'Signed in at '+esc(a.homes_now.map(homeName).join(', ')):'Not signed in anywhere right now'}${policySel(a)}${a.homes_now.length?whoSel(a):''}</div>`;
   if(!a.limits.length)h+=`<div class="small mut">No limit data yet. Refresh (↻) to read it.</div>`;
   for(const l of a.limits){
     const f=fresh(l),p=l.percent??0,age=ageOf(l),old=f&&age>LIVE;
@@ -327,7 +338,7 @@ function accountCard(a){
 }
 
 function providerCard(g){
-  const home=(S.homes||[]).find(x=>x.agent===g&&x.status==='followed');if(!home)return '';
+  const home=(S.homes||[]).find(x=>x.agent===g&&x.status==='followed'&&!x.machine);if(!home)return '';
   const rows=S.prov[g];
   let h=`<div class="card"><div class="row"><div class="name">${esc(agentName(g))}</div><span style="flex:1"></span><button data-act="login" data-h="${esc(home.id)}" title="Runs ${esc(agentName(g))}'s own provider sign-in">Connect…</button><button data-act="openhome" data-h="${esc(home.id)}">Open</button></div>`+
     `<div class="where">Signs in per provider. It reports no plan limits.</div>`;
@@ -340,7 +351,7 @@ function providerCard(g){
 }
 function addAccount(){
   const f=S.add;
-  if(!f)return `<div class="row" style="justify-content:center;margin:2px 0 8px"><button data-act="addopen">Add account…</button></div>`;
+  if(!f)return `<div class="row" style="justify-content:center;margin:2px 0 8px"><button data-act="addopen">Add account…</button><button data-act="machines">${S.machines.length?'Machines…':'Add a machine…'}</button></div>`;
   const ids=Object.entries(S.status?.agents||{});
   return `<div class="card"><div class="row"><div class="name">Add account</div><span style="flex:1"></span>${ids.length>1?`<div class="seg">${ids.map(([id,n])=>`<button data-addagent="${esc(id)}" class="${f.agent===id?'on':''}">${esc(n)}</button>`).join('')}</div>`:''}</div>`+
     (perProvider(f.agent)?`<div class="small mut" style="margin:8px 0">${esc(agentName(f.agent))} keeps all its accounts in one folder, one or more per provider. Its own picker opens in Terminal. Fleet never sees your keys.</div><div class="row"><span style="flex:1"></span><button data-act="addcancel">Cancel</button><button class="pri" data-act="addgo">Connect…</button></div></div>`:
@@ -350,7 +361,7 @@ function addAccount(){
 async function addGo(){
   const f=S.add;if(!f)return;
   if(perProvider(f.agent)){
-    const home=(S.homes||[]).find(x=>x.agent===f.agent&&x.status==='followed');
+    const home=(S.homes||[]).find(x=>x.agent===f.agent&&x.status==='followed'&&!x.machine);
     const r=home?await call('login',{home:home.id}):{ok:false,error:`Follow ${agentName(f.agent)}'s folder first (Homes)`};
     if(r.ok)S.add=null;else S.err.probe=r.error;render();return;
   }
@@ -362,14 +373,15 @@ async function addGo(){
 const HEAD={needs_you:'Needs you',stopped:'Stopped',running_low:'Running low',can_go_on:'Can go on'};
 function stuckCard(s){
   const b=s.choices.map((c,i)=>`<button class="${i?'':'pri'}" data-act="step" data-id="${esc(s.id)}" data-step="${c.step}">${esc(c.label)}</button>`).join('');
-  return `<div class="card"><div class="row"><span class="dot ${s.situation==='stopped'?'limited':s.situation==='can_go_on'?'busy':'waiting'}" style="margin:0 2px"></span><div class="name" style="flex:1" title="${esc(s.title)}">${esc(s.title)}</div><span class="chip">${HEAD[s.situation]||''}</span></div>`+
+  return `<div class="card"><div class="row"><span class="dot ${s.situation==='stopped'?'limited':s.situation==='can_go_on'?'busy':'waiting'}" style="margin:0 2px"></span><div class="name" style="flex:1" title="${esc(s.title)}">${esc(s.title)}</div>${s.machine?`<span class="chip">on ${esc(s.machine)}</span>`:''}<span class="chip">${HEAD[s.situation]||''}</span></div>`+
     `<div class="small mut" style="margin:5px 0 8px">${esc(s.why)}</div><div class="row">${b||`<button data-act="step" data-id="${esc(s.id)}" data-step="wait">OK</button>`}</div></div>`;
 }
 function vAccounts(){
   const st=S.status;if(!st)return S.err.status?`<div class="err">${esc(S.err.status)}</div>`:`<div class="empty"><span class="spin"></span></div>`;
   let h=agentFilter();
   for(const s of S.stuck?.suggestions||[])if(shows(s.agent))h+=stuckCard(s);
-  const prop=S.homes?S.homes.filter(x=>x.status==='proposed'&&shows(x.agent)).length:st.proposed_homes;
+  for(const m of S.machines)if(!['ok','late','paused'].includes(m.state))h+=`<div class="note row"><span style="flex:1">${mstate(m)}. What it shows is from then.</span><button class="small" data-act="mcheck" data-m="${esc(m.name)}">${S.busy['m:'+m.name]?'<span class="spin"></span>':'Try again'}</button></div>`;
+  const prop=S.homes?S.homes.filter(x=>x.status==='proposed'&&!x.machine&&shows(x.agent)).length:st.proposed_homes;
   if(prop>0)h+=`<div class="banner"><div style="flex:1"><b>${prop} more folders found</b><div class="small mut">Fleet only reads folders you confirm. Follow them to see every account.</div></div><button class="pri" data-act="adoptall">Follow all</button></div>`;
   if(S.err.probe)h+=`<div class="err">${esc(S.err.probe)}</div>`;
   // One "use next" per agent: they can't take over each other's conversations.
@@ -378,7 +390,7 @@ function vAccounts(){
   for(const g of groups){const best=byAgent[g].find(p=>p.verdict==='use');
    if(!shows(g))continue;
    if(groups.length>1&&byAgent[g].length<2)continue; // nothing to choose between
-   if(best)h+=`<div class="banner ok"><div style="flex:1;min-width:0"><div class="small mut">Use next${groups.length>1?' · '+esc(agentName(g)):''}</div><b>${esc(accountName(best.account)||best.name)}</b> <span class="small mut">in ${esc(best.homes.join(', '))}</span><div class="small mut">${esc(best.reason)}</div></div><button data-act="run" data-a="${esc(best.account)}">Open</button></div>`;
+   if(best)h+=`<div class="banner ok"><div style="flex:1;min-width:0"><div class="small mut">Use next${groups.length>1?' · '+esc(agentName(g)):''}</div><b>${esc(accountName(best.account)||best.name)}</b> <span class="small mut">${best.homes.length?'in '+esc(best.homes.join(', ')):'on '+esc((best.machines||[]).join(', '))}</span><div class="small mut">${esc(best.reason)}</div></div><button data-act="run" data-a="${esc(best.account)}"${best.homes.length?'':onM(best.machines?.[0])}>Open</button></div>`;
    else h+=`<div class="banner"><div class="small">No ${groups.length>1?esc(agentName(g))+' ':''}account is free right now.</div></div>`;
   }
   for(const m of st.mixed_homes||[])if(shows((S.homes||[]).find(x=>x.id===m.home.id)?.agent))h+=`<div class="note"><b>${esc(m.home.label)}</b> is signed in as ${esc(m.signed_in_as||'nobody')}, but its running sessions use ${esc(m.sessions_on.map(([a,n])=>n+' on '+a).join(', '))}.</div>`;
@@ -412,9 +424,10 @@ function vAccounts(){
   return h;
 }
 
-function contSelect(sid,homeId,always){
-  const agent=(S.homes||[]).find(x=>x.id===homeId)?.agent;
-  const targets=(S.homes||[]).filter(x=>x.agent===agent&&x.status==='followed'&&x.current?.account&&x.id!==homeId);
+function contSelect(sid,homeId,always,m){
+  if(!reachable(m))return '';
+  const agent=homeOf(homeId,m)?.agent;
+  const targets=(S.homes||[]).filter(x=>x.agent===agent&&x.status==='followed'&&x.current?.account&&x.id!==homeId&&(x.machine||'')===(m||''));
   if(!targets.length)return '';
   // Accounts by how much room they have; the folder's id says exactly where to go.
   const rank=x=>{const i=(S.pick||[]).findIndex(p=>p.account===x.current.account);return i<0?99:i};
@@ -422,7 +435,7 @@ function contSelect(sid,homeId,always){
   const opt=(x,f)=>{const p=full(x),until=p?.available_at?`, resets in ${dur((Date.parse(p.available_at)-Date.now())/1000)}`:'';
     return `<option value="${f?'fresh:':''}${esc(x.id)}">${esc(accountName(x.current.account)||x.current.account_name)}${p?` · at its limit${until}`:''} · ${esc(x.label)}</option>`};
   const list=targets.sort((a,b)=>rank(a)-rank(b)),group=(t,f)=>`<optgroup label="${t}">${list.map(x=>opt(x,f)).join('')}</optgroup>`;
-  return `<select class="cont${always?' show':''}" data-s="${esc(sid)}" title="Move this conversation to another account"><option value="">Continue as…</option>${group('Continue (re-sends the whole conversation)',false)}${group('Fresh start with a brief (cheaper)',true)}</select>`;
+  return `<select class="cont${always?' show':''}" data-s="${esc(sid)}"${m?` data-m="${esc(m)}"`:''} title="Move this conversation to another account"><option value="">Continue as…</option>${group('Continue (re-sends the whole conversation)',false)}${group('Fresh start with a brief (cheaper)',true)}</select>`;
 }
 function viewSeg(){
   return `<div class="seg">${[['running','Running'],['waiting','Waiting'],['recent','Recent']].map(([k,l])=>`<button data-sview="${k}" class="${S.sview===k?'on':''}">${l}</button>`).join('')}</div>`;
@@ -455,19 +468,19 @@ function vSessions(){
     const proj=(s.cwd||'').split('/').filter(Boolean).pop()||'';
     const home=(s.home_id||'').split('/').pop();
     const acct=accountName(s.account)||s.account_name||'unknown account';
-    const cont=contSelect(s.session_id,s.home_id,s.status==='limited');
-    h+=`<div class="sess"><div class="dot ${s.status==='limited'?'limited':s.status==='waiting'?'waiting':(s.status==='busy'||s.status==='working')?'busy':'idle'}"></div><div style="flex:1;min-width:0"><div class="row"><div class="name" style="font-size:12.5px">${esc(s.name||proj)}</div><span style="flex:1"></span><span class="small mut" style="white-space:nowrap">${s.status==='limited'?'hit '+esc(s.limit_name||(s.limit_kind||'usage').replace('seven_day','weekly').replace('five_hour','5-hour'))+' limit'+(s.limit_resets_at?' · resets in '+dur((Date.parse(s.limit_resets_at)-Date.now())/1000):''):esc(s.status||'')+(s.status_updated_at?' · '+ago(s.status_updated_at):'')}</span></div><div class="small mut" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${agentText(s.agent)}${esc(proj)} · ${esc(acct)} · ${esc(home)}</div>${cont}</div></div>`;
+    const cont=contSelect(s.session_id,s.home_id,s.status==='limited',s.machine),old=s.as_of;
+    h+=`<div class="sess"><div class="dot ${old?'idle':s.status==='limited'?'limited':s.status==='waiting'?'waiting':(s.status==='busy'||s.status==='working')?'busy':'idle'}"></div><div style="flex:1;min-width:0"><div class="row"><div class="name" style="font-size:12.5px">${esc(s.name||proj)}</div><span style="flex:1"></span><span class="small mut" style="white-space:nowrap">${s.status==='limited'?'hit '+esc(s.limit_name||(s.limit_kind||'usage').replace('seven_day','weekly').replace('five_hour','5-hour'))+' limit'+(s.limit_resets_at?' · resets in '+dur((Date.parse(s.limit_resets_at)-Date.now())/1000):''):esc(s.status||'')+(old?', as of '+ago(old):s.status_updated_at?' · '+ago(s.status_updated_at):'')}</span>${s.machine&&!old?`<button class="small" data-act="showthere" data-s="${esc(s.session_id)}" data-m="${esc(s.machine)}" title="Opens its screen in Terminal, if it runs in tmux there">Show</button>`:''}</div><div class="small mut" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${agentText(s.agent)}${s.machine?`<b>${esc(s.machine)}</b> · `:''}${esc(proj)} · ${esc(acct)} · ${esc(home)}</div>${cont}</div></div>`;
   }
   return h+`</div>`;
 }
 
 function vUsage(){
   const seg=agentFilter()+`<div class="row"><div class="seg">${['1d','7d','30d','90d'].map(r=>`<button data-range="${r}" class="${S.range===r?'on':''}">${r}</button>`).join('')}</div><span style="flex:1"></span>${S.busy.usage?'<span class="spin"></span>':''}</div>`;
-  const u=S.usage[usageKey()];
+  const u=S.usage[usageKey()],only=S.machines.length?`<div class="small mut" style="margin:8px 4px 0">On this computer. Usage on other machines isn’t added in.</div>`:'';
   if(!u)return seg+(S.err.usage?`<div class="err">${esc(S.err.usage)}</div>`:`<div class="empty"><span class="spin"></span></div>`);
   const sum=k=>u.account.reduce((t,r)=>t+(r[k]||0),0);
   const req=sum('requests'),unk=sum('unknown'),out=sum('output_tokens'),cache=sum('cache_read_tokens');
-  let h=seg+`<div class="stats"><div class="stat"><b>${num(req)}</b><span>requests</span></div><div class="stat"><b>${num(out)}</b><span>output tokens</span></div><div class="stat"><b>${num(cache)}</b><span>cache reads</span></div></div>`;
+  let h=seg+only+`<div class="stats"><div class="stat"><b>${num(req)}</b><span>requests</span></div><div class="stat"><b>${num(out)}</b><span>output tokens</span></div><div class="stat"><b>${num(cache)}</b><span>cache reads</span></div></div>`;
   const days=[...u.day].sort((a,b)=>a.key<b.key?-1:1);
   if(days.length>1){
     const W=372,H=90,max=Math.max(...days.map(d=>d.requests)),bw=W/days.length;
@@ -490,6 +503,7 @@ function vUsage(){
 }
 
 function homeActions(x,cur){
+  if(x.machine)return `<div class="row" style="margin-top:7px"><button class="ghost small" data-act="login" data-h="${esc(x.id)}"${onM(x.machine)}>${perProvider(x.agent)?'Connect a provider':cur?'Switch account':'Sign in'}</button></div>`;
   const id=esc(x.id),sure=S.confirm===x.id;
   let h=`<div class="row" style="margin-top:7px;gap:4px;flex-wrap:wrap">`+
     `<button class="ghost small" data-act="login" data-h="${id}" title="Runs ${esc(agentName(x.agent))}'s own login in this folder">${perProvider(x.agent)?'Connect a provider':cur?'Switch account':'Sign in'}</button>`+
@@ -515,16 +529,16 @@ function homeActions(x,cur){
 function vHomes(){
   if(!S.homes)return S.err.homes?`<div class="err">${esc(S.err.homes)}</div>`:`<div class="empty"><span class="spin"></span></div>`;
   const order={proposed:0,followed:1,ignored:2};
-  const list=S.homes.filter(x=>shows(x.agent)).sort((a,b)=>(order[a.status]??3)-(order[b.status]??3)||a.label.localeCompare(b.label));
-  const prop=list.filter(h=>h.status==='proposed').length;
+  const list=S.homes.filter(x=>shows(x.agent)).sort((a,b)=>(a.machine||'').localeCompare(b.machine||'')||(order[a.status]??3)-(order[b.status]??3)||a.label.localeCompare(b.label));
+  const prop=list.filter(h=>h.status==='proposed'&&!h.machine).length;
   let h=agentFilter()+(S.err.homes?`<div class="err">${esc(S.err.homes)}</div>`:'');
   h+=`<div class="row" style="margin-bottom:8px"><div class="small mut" style="flex:1">Folders where your agents keep their login and history. Fleet reads only the ones you follow.</div>${prop?'<button class="pri" data-act="adoptall">Follow all</button>':''}</div>`;
   for(const x of list){
     const cur=x.current?.account?(accountName(x.current.account)||x.current.account_name):null;
-    h+=`<div class="card" style="padding:9px 12px"><div class="row"><div class="name" style="flex:1" title="${esc(x.path)}">${esc(x.label)}</div>`+
-      (x.status==='proposed'?`<button class="ghost" data-act="ignore" data-h="${esc(x.id)}">Ignore</button><button class="pri" data-act="adopt" data-h="${esc(x.id)}">Follow</button>`:'')+
-      (x.status==='ignored'?`<button class="ghost" data-act="adopt" data-h="${esc(x.id)}">Follow</button>`:'')+
-      (x.status==='followed'?`<button data-act="openhome" data-h="${esc(x.id)}" title="Start ${esc(agentName(x.agent))} in this folder">Open</button>`:'')+
+    h+=`<div class="card" style="padding:9px 12px"><div class="row"><div class="name" style="flex:1" title="${esc(x.path)}">${esc(x.label)}</div>${x.machine?`<span class="chip">on ${esc(x.machine)}</span>`:''}`+
+      (x.status==='proposed'?`<button class="ghost" data-act="ignore" data-h="${esc(x.id)}"${onM(x.machine)}>Ignore</button><button class="pri" data-act="adopt" data-h="${esc(x.id)}"${onM(x.machine)}>Follow</button>`:'')+
+      (x.status==='ignored'?`<button class="ghost" data-act="adopt" data-h="${esc(x.id)}"${onM(x.machine)}>Follow</button>`:'')+
+      (x.status==='followed'?`<button data-act="openhome" data-h="${esc(x.id)}"${onM(x.machine)} title="Start ${esc(agentName(x.agent))} in this folder">Open</button>`:'')+
       `</div><div class="small mut" style="margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(x.path)}">${S.agent?'':esc(agentName(x.agent))+' · '}${x.status==='followed'?'':esc(x.status)+' · '}${esc(x.path)}</div>`+
       `<div class="small" style="margin-top:3px">${cur?'Signed in as <b>'+esc(cur)+'</b>':`<span class="mut">${x.status!=='followed'?'Follow it to see its account':perProvider(x.agent)?'Signs in per provider':x.current?'Not signed in':'Account not read yet (↻)'}</span>`}`+
       (x.accounts_seen?.length>1?` <span class="mut">· ${x.accounts_seen.length} accounts over time</span>`:'')+`</div>`+
@@ -593,6 +607,113 @@ function bdo(what){
   if(what==='key'){if(B.key.trim())bconnect(B.place,B.key.trim());return}
   if(what==='list'){B.step='list';render();$('#main').scrollTop=0;return}
   if(what==='use')return buse()}
+/* Other machines: a card for each, and a form that S.mf holds while it is open:
+   {is:'add'|'work'|'signin', m, …what was typed}. */
+function mstate(m){
+  const why=esc(m.problem||''),n=esc(m.name);
+  if(m.state==='ok')return [m.sessions?`${m.sessions} session${m.sessions===1?'':'s'}`:'No sessions',m.waiting?`${m.waiting} waiting for you`:'',m.stopped?`${m.stopped} at a limit`:''].filter(Boolean).join(' · ');
+  if(m.state==='late')return `Not asked lately, ${seen(m)}`;
+  if(m.state==='paused')return `Paused, ${seen(m)}`;
+  if(m.state==='never')return 'Not asked yet';
+  if(m.state==='needs_login')return `${n} needs you to log in over ssh once (${why}), ${seen(m)}`;
+  if(m.state==='no_fleet'||m.state==='bad_answer')return `${n}: ${why}, ${seen(m)}`;
+  return `Can’t reach ${n} (${why}), ${seen(m)}`;
+}
+function openMachines(){if(!['settings','machines'].includes(S.tab))S.prev=S.tab;S.tab='machines';S.mf=S.machines.length?null:{is:'add',name:''};load('machines');load('found');render();$('#main').scrollTop=0}
+const mfield=(k,ph,more='')=>`<input class="field" data-mf="${k}" value="${esc(S.mf[k]||'')}" placeholder="${esc(ph)}" aria-label="${esc(ph)}" spellcheck="false" autocomplete="off" ${more}>`;
+function mForm(){
+  const f=S.mf,err=f.err?`<div class="err">${esc(f.err)}</div>`:'';
+  const go=(l,a,off)=>f.busy?`<span class="small mut"><span class="spin"></span> ${esc(f.busy)}</span>`:`<button data-act="mcancel">Cancel</button><button class="pri" data-act="${a}" ${off?'disabled':''}>${l}</button>`;
+  if(f.is==='add'){
+    const names=(S.found||[]).slice(0,12);
+    return `<div class="card"><div class="name">Add a machine</div><div class="small mut" style="margin:3px 0 9px">Fleet uses your own ssh, and needs Fleet installed there. It keeps no password or key.</div>`+
+      `<div class="row">${mfield('name','its name in ssh, e.g. build')}</div>`+
+      (names.length?`<div class="small mut" style="margin:9px 0 5px">From your ssh config</div><div class="row" style="flex-wrap:wrap;gap:5px">${names.map(n=>`<button class="small" data-act="mname" data-n="${esc(n)}">${esc(n)}</button>`).join('')}</div>`:'')+
+      (f.more?`<div class="small mut" style="margin:10px 0 5px">Only if it needs them</div><div style="display:grid;gap:6px">${mfield('first','run first there, e.g. . /data/env.sh')}${mfield('via','go through this machine')}${mfield('fleet','where Fleet is there, e.g. ~/bin/fleet')}</div>`:'')+
+      err+`<div class="row" style="margin-top:10px">${f.more||f.busy?'':'<button class="ghost small" data-act="mmore">More…</button>'}<span class="sp"></span>${go('Add','madd')}</div></div>`;
+  }
+  if(f.is==='signin'){
+    const ids=Object.entries(S.status?.agents||{}).filter(([id])=>!perProvider(id)),out=(S.homes||[]).find(h=>h.machine===f.m&&h.agent===f.agent&&h.status==='followed'&&h.current&&!h.current.account);
+    return `<div style="margin-top:10px"><div class="seg" style="margin-bottom:8px">${ids.map(([id,n])=>`<button data-act="magent" data-n="${esc(id)}" class="${f.agent===id?'on':''}">${esc(n)}</button>`).join('')}</div>`+
+      (out?`<div class="small mut">In ${esc(out.label)}, where nobody is signed in yet.</div>`:`<div class="row">${mfield('label','name it, e.g. work')}</div>`)+
+      `<div class="small mut" style="margin-top:6px">Opens ${esc(agentName(f.agent))}’s own login for ${esc(f.m)} in Terminal. It shows a link or a code that you open here. Fleet never sees your password.</div>`+
+      err+`<div class="row" style="margin-top:8px"><span class="sp"></span>${go('Sign in…','msignin')}</div></div>`;
+  }
+  const accts=(S.status?.accounts||[]).filter(a=>a.homes_now.some(h=>h.machine===f.m)),dirs=[...new Set((S.sessions||[]).filter(s=>s.machine===f.m).map(s=>s.cwd).filter(Boolean))];
+  return `<div style="margin-top:10px;display:grid;gap:6px"><span class="pop"><select data-mf="account" aria-label="Account">${accts.map(a=>`<option value="${esc(a.account)}" ${f.account===a.account?'selected':''}>${esc(aname(a))} · ${esc(agentName(a.agent))}</option>`).join('')}</select>${I.chev}</span>`+
+    `<div class="row">${mfield('folder','folder there, e.g. ~/work/shop','list="mdirs"')}</div><datalist id="mdirs">${dirs.map(d=>`<option value="${esc(d)}">`).join('')}</datalist>`+
+    `<div class="row">${mfield('task','what to do (to start in the background)')}</div></div>`+err+
+    `<div class="row" style="margin-top:8px"><span class="sp"></span>${f.busy?go():`<button data-act="mcancel">Cancel</button><button data-act="mopen">Open in Terminal</button><button class="pri" data-act="mstart" ${f.task?.trim()?'':'disabled'}>Start in background</button>`}</div>`+
+    `<div class="small mut" style="margin-top:6px">Either way it runs in tmux there and goes on when you close this computer.</div>`;
+}
+function vMachines(){
+  let h=`<div class="row" style="margin:0 6px 8px"><b style="flex:1;font-size:13px">Machines</b>${S.mf?.is==='add'||!S.machines.length?'':'<button class="small" data-act="mnew">Add…</button>'}<button class="small" data-act="closeset">Done</button></div>`;
+  if(S.err.machines)h+=`<div class="err">${esc(S.err.machines)}</div>`;
+  if(S.mnote)h+=`<div class="note">${esc(S.mnote)}</div>`;
+  if(S.mf?.is==='add')h+=mForm();
+  for(const m of S.machines){
+    const n=esc(m.name),ok=m.state==='ok'||m.state==='late',busy=S.busy['m:'+m.name],mine=S.mf&&S.mf.m===m.name;
+    const accts=(S.status?.accounts||[]).filter(a=>a.homes_now.some(x=>x.machine===m.name)),homes=(S.homes||[]).filter(x=>x.machine===m.name);
+    h+=`<div class="card"><div class="row"><span class="dot ${ok?'busy':m.state==='paused'||m.state==='never'?'idle':'limited'}" style="margin:0 2px"></span><div class="name" style="flex:1">${n}</div>`+
+      (m.state==='paused'?`<button class="small" data-act="mresume" data-m="${n}">${busy?'<span class="spin"></span>':'Resume'}</button>`:`<button class="small" data-act="mcheck" data-m="${n}">${busy?'<span class="spin"></span>':ok?'Check':'Try again'}</button>`)+`</div>`+
+      `<div class="small" style="margin-top:4px">${mstate(m)}${ok&&m.last_seen?` <span class="mut">· answered ${ago(m.last_seen)}</span>`:''}</div>`+
+      `<div class="small mut" style="margin-top:2px">${[`ssh ${esc(m.ssh)}${m.via?' through '+esc(m.via):''}`,m.fleet?'Fleet '+esc(m.fleet):'',m.cores?`load ${m.load==null?'?':m.load.toFixed(1)} on ${m.cores} cores`:''].filter(Boolean).join(' · ')}</div>`;
+    if(m.state!=='paused'){
+      let rows='';
+      for(const a of accts){const p=peak(a);rows+=`<div class="row" style="padding:5px 0"><div style="flex:1;min-width:0"><div class="name" style="font-size:12.5px">${esc(aname(a))}</div><div class="small mut">${esc(agentName(a.agent))}${p>=0?` · ${Math.round(p)}% used`:' · no limits read yet'}</div></div><button class="small" data-act="mwork" data-a="${esc(a.account)}"${onM(m.name)||` data-m="${n}"`}>Start work…</button></div>`}
+      for(const x of homes.filter(x=>x.status==='followed'&&!x.current?.account&&!perProvider(x.agent)))rows+=`<div class="row" style="padding:5px 0"><div style="flex:1;min-width:0"><div class="name" style="font-size:12.5px">${esc(agentName(x.agent))}</div><div class="small mut">${esc(x.label)} · ${x.current?'nobody is signed in':'account not read yet'}</div></div><button class="small" data-act="login" data-h="${esc(x.id)}"${onM(m.name)}>Sign in…</button></div>`;
+      for(const x of homes.filter(x=>x.status==='proposed'))rows+=`<div class="row" style="padding:5px 0"><div style="flex:1;min-width:0"><div class="name" style="font-size:12.5px">${esc(x.label)}</div><div class="small mut">${esc(agentName(x.agent))} · found, not followed yet</div></div><button class="small" data-act="adopt" data-h="${esc(x.id)}"${onM(m.name)}>Follow</button></div>`;
+      if(rows)h+=`<div style="margin-top:8px;border-top:1px solid var(--separator);padding-top:4px">${rows}</div>`;
+    }
+    if(mine)h+=mForm();
+    else h+=`<div class="row" style="margin-top:8px;gap:4px;flex-wrap:wrap">`+
+      (m.state==='paused'?'':`<button class="ghost small" data-act="msign"${onM(m.name)}>Add account…</button><button class="ghost small" data-act="mshell" data-m="${n}">Shell</button><button class="ghost small" data-act="mpause" data-m="${n}" title="Fleet stops asking it and leaves it out of every list">Pause</button>`)+`<span class="sp"></span>`+
+      (S.confirm==='m:'+m.name?`<span class="small mut">Nothing changes on it.</span><button class="ghost small" data-act="nocancel">Cancel</button><button class="small" style="color:var(--bad-text)" data-act="mremove" data-m="${n}">Remove</button>`:`<button class="ghost small" data-act="maskremove" data-m="${n}">Remove</button>`)+`</div>`;
+    h+=`</div>`;
+  }
+  return h;
+}
+const mreload=()=>{load('machines');load('status');load('homes');load('sessions');load('pick');load('stuck')};
+async function mask(m,cmd){S.busy['m:'+m]=true;render();const r=await call(cmd,{machine:m});S.busy['m:'+m]=false;S.err.machines=r.ok?null:r.error;if(r.ok)mreload();else render()}
+async function madd(){
+  const f=S.mf;if(!f.name?.trim()||f.busy)return;
+  f.busy='Asking it, a few seconds…';f.err=null;render();
+  const name=f.name.trim(),plain=/^[\w.-]+$/.test(name)?name:name.split('@').pop().replace(/[^\w.-]/g,'-');
+  const r=await call('machineadd',{name:plain,ssh:name,via:f.via,first:f.first,fleet:f.fleet});
+  f.busy=null;if(S.mf!==f)return;
+  if(!r.ok){f.err=r.error;f.more=true;render();return}
+  S.mf=null;S.mnote=r.data?.note||null;mreload();load('found');
+}
+// What a click on the machines page does; false when it is another page's.
+async function mdo(act,b){
+  const f=S.mf,m=b.dataset.m,set=x=>{S.mf=x;S.mnote=null;render();$('[data-mf]')?.focus()};
+  if(act==='machines')openMachines();
+  else if(act==='mnew')set({is:'add'});
+  else if(act==='mmore'){f.more=true;render()}
+  else if(act==='mname'){f.name=b.dataset.n;render()}
+  else if(act==='mcancel'){S.mf=null;render()}
+  else if(act==='madd')madd();
+  else if(act==='mcheck')mask(m,'machinecheck');
+  else if(act==='mresume')mask(m,'machineresume');
+  else if(act==='mpause')mask(m,'machinepause');
+  else if(act==='mremove'){S.confirm=null;mask(m,'machineremove')}
+  else if(act==='maskremove'){S.confirm='m:'+m;render()}
+  else if(act==='mshell'){const r=await call('machineshell',{machine:m});if(!r.ok){S.err.machines=r.error;render()}}
+  else if(act==='mwork')set({is:'work',m,account:b.dataset.a,folder:'',task:''});
+  else if(act==='msign')set({is:'signin',m,agent:Object.keys(S.status?.agents||{}).find(a=>!perProvider(a))||'',label:''});
+  else if(act==='magent'){f.agent=b.dataset.n;render()}
+  else if(act==='msignin'){
+    const out=(S.homes||[]).find(h=>h.machine===f.m&&h.agent===f.agent&&h.status==='followed'&&h.current&&!h.current.account);
+    if(!out&&!f.label?.trim()){f.err='Give it a name first.';render();return true}
+    const r=out?await call('login',{home:out.id,machine:f.m}):await call('addaccount',{label:f.label.trim(),agent:f.agent,machine:f.m});
+    if(r.ok)S.mf=null;else f.err=r.error;render()}
+  else if(act==='mopen'){const r=await call('run',{account:f.account,machine:f.m,folder:f.folder});if(r.ok)S.mf=null;else f.err=r.error;render()}
+  else if(act==='mstart'){f.busy='Starting it there…';f.err=null;render();const r=await call('startthere',{account:f.account,machine:f.m,folder:f.folder,task:f.task});f.busy=null;
+    if(r.ok){S.mf=null;S.mnote=`Started on ${f.m}. It shows up under Sessions within a minute.`;mreload()}else f.err=r.error;render()}
+  else if(act==='showthere'){const r=await call('showthere',{session:b.dataset.s,machine:m});if(!r.ok){S.err.sessions=r.error;render()}}
+  else return false;
+  return true;
+}
 function vSettings(){
   const d=S.settings;
   if(!d)return S.err.settings?`<div class="err">${esc(S.err.settings)}</div>`:`<div class="empty"><span class="spin"></span></div>`;
@@ -614,6 +735,9 @@ function vSettings(){
   `</div><h3>Menu bar</h3><div class="group">`+
     row('Show a number','Usage of your account with the most room, so you know when to switch',pop('menubar',s.menubar,[['none','Never'],['low','When running low'],['best','Always']]))+
     row('Check limits','In the background, with each agent’s own usage command. No model calls.',pop('refresh_min',s.refresh_min,[[5,'Every 5 min'],[15,'Every 15 min'],[30,'Every 30 min'],[0,'Never']]))+
+  `</div><h3>Machines</h3><div class="group">`+
+    (S.machines.length?S.machines.map(m=>row(esc(m.name),mstate(m),'<button class="small" data-act="machines">Manage…</button>')).join('')
+      :row('Work on other machines','A server or second computer you reach with ssh: sign in there, start work that keeps running, and see its limits and sessions here.','<button class="small pri" data-act="machines">Add…</button>'))+
   `</div><h3>Pet</h3><div class="group">`+
     row('Show the pet','Acts out what your agents are doing, and tells you when work stops or needs you. It replaces notifications.',sw('pet',s.pet))+
     (s.pet?row('Coat','',`<div class="seg">${[['calico','Calico'],['ginger','Ginger'],['grey','Grey'],['black','Black']].map(([v,l])=>`<button data-setv="pet_kind:${v}" class="${s.pet_kind===v?'on':''}">${l}</button>`).join('')}</div>`):'')+
@@ -635,14 +759,15 @@ function vSettings(){
 function render(){
   tabs();
   const st=S.status,n=st?.accounts?.length;
-  $('#sub').textContent=st?`${n} account${n===1?'':'s'} · ${(S.sessions||[]).length} sessions`:'loading…';
+  $('#sub').textContent=st?`${n} account${n===1?'':'s'} · ${(S.sessions||[]).length} sessions${S.machines.length?` · with ${S.machines.length===1?S.machines[0].name:S.machines.length+' machines'}`:''}`:'loading…';
   const busy=S.busy.status||S.busy.probe;$('#refresh').innerHTML=busy?'<span class="spin"></span>':I.refresh;
   $('#foot').textContent='Updated '+new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'});
-  $('#gear').innerHTML=I.gear;$('#gear').classList.toggle('on',S.tab==='settings'||S.tab==='brain');
-  const v={accounts:vAccounts,sessions:vSessions,usage:vUsage,homes:vHomes,settings:vSettings,brain:vBrain}[S.tab]();
-  const m=$('#main'),top=m.scrollTop,at=document.activeElement?.dataset?.bfield,sel=at&&document.activeElement.selectionStart;m.innerHTML=v;m.scrollTop=top;
+  $('#gear').innerHTML=I.gear;$('#gear').classList.toggle('on',['settings','brain','machines'].includes(S.tab));
+  const v={accounts:vAccounts,sessions:vSessions,usage:vUsage,homes:vHomes,settings:vSettings,brain:vBrain,machines:vMachines}[S.tab]();
+  const m=$('#main'),top=m.scrollTop,mf=document.activeElement?.dataset?.mf,msel=mf&&document.activeElement.selectionStart,at=document.activeElement?.dataset?.bfield,sel=at&&document.activeElement.selectionStart;m.innerHTML=v;m.scrollTop=top;
   // What you type in the brain's fields outlives a redraw; the key and the search are what you came for.
   const bf=B&&S.tab==='brain'&&$('#b-'+(at||(B.step==='key'?'key':'q')));if(bf){bf.focus();if(sel!=null)bf.setSelectionRange(sel,sel)}
+  const mi=mf&&S.mf&&$(`[data-mf="${mf}"]`);if(mi){mi.focus();if(msel!=null&&mi.setSelectionRange)mi.setSelectionRange(msel,msel)}
   const an=$('#addname');if(an&&document.activeElement!==an){an.focus();an.setSelectionRange(an.value.length,an.value.length)}
   const ed=$('#ed');if(ed&&document.activeElement!==ed){ed.focus();ed.select();ed.onkeydown=e=>{if(e.key==='Enter')saveLabel(S.edit);if(e.key==='Escape'){S.edit=null;render()}}}
 }
@@ -660,11 +785,12 @@ document.addEventListener('click',async e=>{
   if(b.dataset.range){S.range=b.dataset.range;render();load('usage');return}
   if(b.id==='refresh'){loadAll();if(!S.busy.probe)load('probe');return}
   if(b.id==='quit'){call('quit');return}
-  if(b.id==='gear'){S.tab==='settings'?closeSettings():openSettings();return}
+  if(b.id==='gear'){S.tab==='settings'||S.tab==='machines'?closeSettings():openSettings();return}
   if(b.dataset.setv){const [k,v]=b.dataset.setv.split(':');setPref(k,v);return}
   if(b.dataset.agent!=null){S.agent=b.dataset.agent||null;if(S.tab==='usage')load('usage');render();$('#main').scrollTop=0;return}
   if(b.dataset.addagent){S.add.agent=b.dataset.addagent;render();return}
   const act=b.dataset.act;
+  if(act&&await mdo(act,b))return;
   if(act==='brain')return openBrain();
   if(act==='brainmodel'){const n=S.settings.brain.use;openBrain();B.change=true;return bconnect(n)}
   if(act==='addopen'){S.add={agent:S.agent||Object.keys(S.status?.agents||{})[0]||'',label:''};render();return}
@@ -676,17 +802,18 @@ document.addEventListener('click',async e=>{
   else if(act==='step'){b.disabled=true;const r=await call('step',{id:b.dataset.id,step:b.dataset.step});S.err.probe=r.ok?null:r.error;load('stuck');render()}
   else if(act==='label'){S.edit=b.dataset.a;render()}
   else if(act==='savelabel')saveLabel(b.dataset.a);
-  else if(act==='run'){const r=await call('run',{account:b.dataset.a});if(!r.ok){S.err.status=r.error;render()}}
-  else if(act==='openhome'||act==='login'||act==='reveal'){const r=await call(act,{home:b.dataset.h});if(!r.ok){S.err.homes=r.error;render()}}
+  else if(act==='run'){const r=await call('run',{account:b.dataset.a,machine:b.dataset.m});if(!r.ok){S.err.status=r.error;render()}}
+  else if(act==='openhome'||act==='login'||act==='reveal'){const r=await call(act,{home:b.dataset.h,machine:b.dataset.m});if(!r.ok){S.err.homes=S.err.machines=r.error;render()}}
   else if(act==='history'){const k=b.dataset.h;if(S.hist[k]){delete S.hist[k];render();return}S.hist[k]='loading';render();const r=await call('history',{home:k});S.hist[k]=r.ok?r.data:[];if(!r.ok)S.err.homes=r.error;render()}
   else if(act==='askunfollow'){S.confirm=b.dataset.h;render()}
   else if(act==='askforget'){S.confirm=b.dataset.a;render()}
   else if(act==='forget'){S.confirm=null;const r=await call('forget',{account:b.dataset.a});if(!r.ok)S.err.status=r.error;load('status');load('pick')}
   else if(act==='nocancel'){S.confirm=null;render()}
   else if(act==='unfollow'){S.confirm=null;const r=await call('ignore',{home:b.dataset.h});if(!r.ok)S.err.homes=r.error;load('homes');load('status')}
-  else if(act==='adopt'||act==='ignore'||act==='adoptall'){b.disabled=true;const r=await call(act,{home:b.dataset.h});if(!r.ok)S.err.homes=r.error;load('homes');load('status')}
+  else if(act==='adopt'||act==='ignore'||act==='adoptall'){b.disabled=true;const r=await call(act,{home:b.dataset.h,machine:b.dataset.m});if(!r.ok)S.err.homes=S.err.machines=r.error;load('homes');load('status')}
 });
 document.addEventListener('change',async e=>{
+  if(e.target.dataset.mf&&S.mf){S.mf[e.target.dataset.mf]=e.target.value;return}
   const st=e.target.closest('[data-set]');
   if(st){const k=st.dataset.set;
     if(k==='autostart'){const r=await call('autostart',{on:st.checked});if(r.ok){S.err.settings=null;S.settings.autostart=r.data}else S.err.settings=r.error;render();return}
@@ -699,17 +826,18 @@ document.addEventListener('change',async e=>{
   if(pol){const r=await call('policy',{account:pol.dataset.a,policy:pol.value});if(!r.ok)S.err.status=r.error;load('pick');return}
   const sel=e.target.closest('select.cont');if(!sel||!sel.value)return;
   const fresh=sel.value.startsWith('fresh:'),home=fresh?sel.value.slice(6):sel.value;
-  const r=await call('continue',{session:sel.dataset.s,home,fresh});
+  const r=await call('continue',{session:sel.dataset.s,home,fresh,machine:sel.dataset.m});
   if(!r.ok){S.err.sessions=r.error;render()}else sel.value='';
 });
-document.addEventListener('input',e=>{const bf=e.target.dataset.bfield;if(bf){B[bf]=e.target.value;if(bf==='q')render();return}
+document.addEventListener('input',e=>{const mk=e.target.dataset.mf;if(mk&&S.mf){const had=!!S.mf.task?.trim();S.mf[mk]=e.target.value;if(mk==='task'&&had!==!!S.mf.task.trim())render();return}const bf=e.target.dataset.bfield;if(bf){B[bf]=e.target.value;if(bf==='q')render();return}
   if(e.target.id==='addname'&&S.add)S.add.label=e.target.value});
 document.addEventListener('keydown',e=>{
   const bf=e.target.dataset?.bfield;
   if(bf){if(e.key==='Enter'&&bf!=='q')bdo(bf);if(e.key==='Escape')closeBrain();return}
+  if(e.target.dataset?.mf&&S.mf){if(e.key==='Enter'){const a={add:'madd',signin:'msignin',work:S.mf.task?.trim()?'mstart':'mopen'}[S.mf.is];mdo(a,e.target)}if(e.key==='Escape'){S.mf=null;render()}return}
   if(e.target.id==='addname'){if(e.key==='Enter'){addGo();return}if(e.key==='Escape'){S.add=null;render();return}}
   if(e.metaKey&&e.key===','){e.preventDefault();S.tab==='settings'?closeSettings():openSettings();return}
-  if(e.key==='Escape'&&!S.edit){if(S.tab==='settings')closeSettings();else call('hide')}});
+  if(e.key==='Escape'&&!S.edit){if(S.tab==='settings'||S.tab==='machines')closeSettings();else call('hide')}});
 if(window.__fleetStartTab&&window.__fleetStartTab!=='accounts')fleet.tab(window.__fleetStartTab);
 call('material').then(r=>{if(r.ok)document.documentElement.dataset.material=r.data});
 document.documentElement.dataset.accent='fleet';$('#logo').innerHTML=appIcon('hd',28);load('settings');

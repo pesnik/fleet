@@ -30,7 +30,14 @@ impl Backend for Live {
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
             )?,
-            "fleet_pick" => crate::pick_json(&store, args.get("agent").and_then(Value::as_str))?,
+            "fleet_pick" => {
+                let agent = args.get("agent").and_then(Value::as_str);
+                let place = match args.get("anywhere").and_then(Value::as_bool) {
+                    Some(true) => crate::machines::Place::Anywhere,
+                    _ => crate::machines::Place::Here,
+                };
+                serde_json::to_value(crate::picks_at(&store, agent, place)?)?
+            }
             "fleet_usage" => crate::usage_json(
                 &store,
                 args.get("since").and_then(Value::as_str).unwrap_or("7d"),
@@ -85,7 +92,8 @@ fn tools() -> Value {
             "name": "fleet_pick",
             "description": "Accounts ranked by which to use next, each with its agent, a verdict (use, ask_first, nearly_out, unknown, blocked, not_signed_in, never) and the reason. `yours` true means the person alone runs that account's organization, so its being another one is no reason to ask. Pass your own agent to find an account that can go on with your work; another agent's account can only start new work. A recommendation: switching is up to the user.",
             "inputSchema": {"type": "object", "properties": {
-                "agent": {"type": "string", "description": "Only this agent's accounts: an id from `agents` in fleet_status"}}},
+                "agent": {"type": "string", "description": "Only this agent's accounts: an id from `agents` in fleet_status"},
+                "anywhere": {"type": "boolean", "description": "Also accounts signed in only on another machine; `machines` says where. Work starts there with `fleet run <account> --on <machine>`."}}},
             "annotations": {"readOnlyHint": true}
         },
         {
