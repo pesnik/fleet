@@ -655,14 +655,14 @@ function vMachines(){
     if(m.tmux===false&&m.state!=='paused')h+=`<div class="small mut" style="margin-top:2px">No tmux there: work stops when the connection does.</div>`;
     if(m.state!=='paused'){
       let rows='';
-      for(const a of accts){const p=peak(a);rows+=`<div class="row" style="padding:5px 0"><div style="flex:1;min-width:0"><div class="name" style="font-size:12.5px">${esc(aname(a))}</div><div class="small mut">${esc(agentName(a.agent))}${p>=0?` · ${Math.round(p)}% used`:' · no limits read yet'}</div></div><button class="small" data-act="mwork" data-a="${esc(a.account)}"${onM(m.name)||` data-m="${n}"`}>Start work…</button></div>`}
+      for(const a of accts){const p=peak(a);rows+=`<div class="row" style="padding:5px 0"><div style="flex:1;min-width:0"><div class="name" style="font-size:12.5px">${esc(aname(a))}</div><div class="small mut">${esc(agentName(a.agent))}${p>=0?` · ${Math.round(p)}% used`:' · no limits read yet'}</div></div><button class="ghost small" data-act="mwork" data-a="${esc(a.account)}"${onM(m.name)} title="Choose a folder, or give it a task">Start work…</button><button class="small" data-act="run" data-a="${esc(a.account)}"${onM(m.name)} ${reachable(m.name)?`title="Open ${esc(agentName(a.agent))} on ${n}, signed in as this account"`:''}>Open</button></div>`}
       for(const x of homes.filter(x=>x.status==='followed'&&!x.current?.account&&!perProvider(x.agent)))rows+=`<div class="row" style="padding:5px 0"><div style="flex:1;min-width:0"><div class="name" style="font-size:12.5px">${esc(agentName(x.agent))}</div><div class="small mut">${esc(x.label)} · ${x.current?'nobody is signed in':'account not read yet'}</div></div><button class="small" data-act="login" data-h="${esc(x.id)}"${onM(m.name)}>Sign in…</button></div>`;
       for(const x of homes.filter(x=>x.status==='proposed'))rows+=`<div class="row" style="padding:5px 0"><div style="flex:1;min-width:0"><div class="name" style="font-size:12.5px">${esc(x.label)}</div><div class="small mut">${esc(agentName(x.agent))} · found, not followed yet</div></div><button class="small" data-act="adopt" data-h="${esc(x.id)}"${onM(m.name)}>Follow</button></div>`;
       if(rows)h+=`<div style="margin-top:8px;border-top:1px solid var(--separator);padding-top:4px">${rows}</div>`;
     }
     if(mine)h+=mForm();
     else h+=`<div class="row" style="margin-top:8px;gap:4px;flex-wrap:wrap">`+
-      (m.state==='paused'?'':`<button class="ghost small" data-act="msign"${onM(m.name)}>Add accounts…</button>${m.outdated||m.state==='no_fleet'?`<button class="ghost small" data-act="mupdate" data-m="${n}">${m.outdated?'Update':'Install'} Fleet</button>`:''}<button class="ghost small" data-act="mshell" data-m="${n}">Shell</button><button class="ghost small" data-act="mpause" data-m="${n}" title="Fleet stops asking it and leaves it out of every list">Pause</button>`)+`<span class="sp"></span>`+
+      (m.state==='paused'?'':`<button class="ghost small" data-act="msign"${onM(m.name)}>Add accounts…</button>${m.outdated||m.state==='no_fleet'?`<button class="ghost small" data-act="mupdate" data-m="${n}">${m.outdated?'Update':'Install'} Fleet</button>`:''}<button class="ghost small" data-act="mpause" data-m="${n}" title="Fleet stops asking it and leaves it out of every list">Pause</button><button class="ghost small" data-act="mshell" data-m="${n}" title="A command prompt on ${n}. It starts no agent.">Shell</button>`)+`<span class="sp"></span>`+
       (S.confirm==='m:'+m.name?`<span class="small mut">Nothing changes on it.</span><button class="ghost small" data-act="nocancel">Cancel</button><button class="small" style="color:var(--bad-text)" data-act="mremove" data-m="${n}">Remove</button>`:`<button class="ghost small" data-act="maskremove" data-m="${n}">Remove</button>`)+`</div>`;
     h+=`</div>`;
   }
@@ -794,7 +794,7 @@ document.addEventListener('click',async e=>{
   else if(act==='step'){b.disabled=true;const r=await call('step',{id:b.dataset.id,step:b.dataset.step});S.err.probe=r.ok?null:r.error;load('stuck');render()}
   else if(act==='label'){S.edit=b.dataset.a;render()}
   else if(act==='savelabel')saveLabel(b.dataset.a);
-  else if(act==='run'){const r=await call('run',{account:b.dataset.a,machine:b.dataset.m});if(!r.ok){S.err.status=r.error;render()}}
+  else if(act==='run'){const r=await call('run',{account:b.dataset.a,machine:b.dataset.m});if(!r.ok){S.err.status=S.err.machines=r.error;render()}}
   else if(act==='openhome'||act==='login'||act==='reveal'){const r=await call(act,{home:b.dataset.h,machine:b.dataset.m});if(!r.ok){S.err.homes=S.err.machines=r.error;render()}}
   else if(act==='history'){const k=b.dataset.h;if(S.hist[k]){delete S.hist[k];render();return}S.hist[k]='loading';render();const r=await call('history',{home:k});S.hist[k]=r.ok?r.data:[];if(!r.ok)S.err.homes=r.error;render()}
   else if(act==='askunfollow'){S.confirm=b.dataset.h;render()}
