@@ -395,3 +395,74 @@ printf '{"oauthAccount":{"accountUuid":"u-%s","organizationUuid":"o-%s","organiz
     let names = t.json(&["accounts", "--json"]).to_string();
     assert!(names.contains(r#""name":"work""#) && names.contains(r#""name":"home""#));
 }
+
+fn repo(at: &Path, origin: &str) {
+    std::fs::create_dir_all(at.join(".git")).unwrap();
+    let config = format!("[remote \"origin\"]\n\turl = {origin}\n");
+    std::fs::write(at.join(".git/config"), config).unwrap();
+    std::fs::write(at.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+}
+
+#[test]
+fn a_project_is_one_on_both_computers_and_work_is_offered_where_it_is() {
+    let t = Two::new();
+    let ours = t.here.join("code/Shop");
+    repo(&ours, "https://me:s3cret@example.com/me/shop.git");
+    repo(&t.there.join("work/my shop"), "git@example.com:me/shop.git");
+    t.ok(&["machines", "add", "m"]);
+
+    // Only here so far. Without a project's files a machine is no first choice.
+    let folder = ours.display().to_string();
+    let w = t.json(&["where", &folder, "--json"]);
+    assert_eq!(w["project"]["name"], "Shop");
+    assert_eq!(w["spots"][0].get("machine"), None);
+    assert_eq!(w["spots"][0]["folders"][0]["path"], folder.as_str());
+    let last = &w["spots"][1];
+    assert_eq!(last["machine"], "m");
+    assert!(last["folders"].as_array().unwrap().is_empty());
+
+    // An agent works on it there: the same project, with the folder it has there.
+    let there = t.json(&["where", &folder, "--json"])["spots"][1]["account"].clone();
+    t.ok(&[
+        "run",
+        there.as_str().unwrap(),
+        "--on",
+        "m",
+        "--in",
+        "~/work/my shop",
+        "--detach",
+        "--",
+        "agent-test",
+        "go",
+    ]);
+    let mut found = Value::Null;
+    for _ in 0..20 {
+        t.ok(&["machines", "check", "m"]);
+        found = t.json(&["where", &folder, "--json"]);
+        if found["spots"].to_string().contains("my shop") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    let on = found["spots"].as_array().unwrap();
+    let m = on.iter().find(|s| s["machine"] == "m").unwrap();
+    assert_eq!(m["why"][0], "has the code");
+    assert_eq!(m["folders"][0]["working"], 1);
+    assert!(m["background"] == true && m["command"].to_string().contains("my shop"));
+
+    let sessions = t.json(&["sessions", "--json"]);
+    assert_eq!(sessions[0]["project"]["key"], "example.com/me/shop");
+    let projects = t.json(&["projects", "--json"]);
+    assert_eq!(
+        (&projects[0]["working"], &projects[0]["machines"][0]),
+        (&1.into(), &"m".into())
+    );
+
+    // An address in git's settings can hold a password. It goes nowhere.
+    for said in [&found, &sessions, &projects] {
+        assert!(!said.to_string().contains("s3cret"));
+    }
+    assert!(t
+        .err(&["where", "nothing-like-it"])
+        .contains("knows no project"));
+}

@@ -45,6 +45,18 @@ pub fn targets(typed: &OsStr) -> Vec<CompletionCandidate> {
     accounts_where(typed, |v| v != Verdict::NotSignedIn)
 }
 
+/// Projects by name, the latest first.
+pub fn projects(typed: &OsStr) -> Vec<CompletionCandidate> {
+    let list = store().and_then(|s| crate::work::projects(&s).ok());
+    let on = |m: &Option<String>| m.clone().unwrap_or_else(|| "this computer".into());
+    let list = list.unwrap_or_default().into_iter();
+    list.filter_map(|p| {
+        let places: Vec<String> = p.machines.iter().map(on).collect();
+        offer(&p.name, places.join(", "), typed)
+    })
+    .collect()
+}
+
 pub fn accounts(typed: &OsStr) -> Vec<CompletionCandidate> {
     accounts_where(typed, |_| true)
 }

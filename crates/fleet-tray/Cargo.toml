@@ -15,6 +15,7 @@ path = "src/main.rs"
 serde_json.workspace = true
 chrono.workspace = true
 dirs.workspace = true
+tempfile = "3"
 tray-icon = "0.28"
 tao = "0.38"
 wry = "0.58"

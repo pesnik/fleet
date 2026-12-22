@@ -339,7 +339,8 @@ On build: Claude Code's own login opens here. Fleet never sees your password or 
 - One list, the most urgent first, never sorted by machine. The machine is on the
   row's second line, only for rows that aren't on this computer.
 - This computer shows at once and the others fill in. The panel never waits for ssh.
-- Machines are added and removed in Settings.
+- Machines have a tab of their own, with this computer first (built after 0.5.0; they
+  were in Settings before).
 - **"Show me"** can't bring forward a window on another machine. It opens a terminal
   attached to the session if that runs in tmux or herdr, and otherwise says where it is.
 
@@ -360,6 +361,25 @@ On build: Claude Code's own login opens here. Fleet never sees your password or 
   notification.
 
 ## 9. Moving work, and choosing a machine
+
+**Choosing is built** (`fleet where`, and **New work** in the app). Code:
+`fleet-core/src/project.rs` and `spot.rs`, `fleet-cli/src/work.rs`.
+
+- **A project** is a git repository with its worktrees, and its copies on other machines:
+  two folders are one project when the `origin` of one is a remote of the other. Sharing
+  only another remote, such as a template both were made from, doesn't count. Fleet reads
+  git's own files and never runs git. User names and passwords in a remote's address are
+  dropped before anything is kept, shown or reported.
+- **`fleet report`** also tells the project folders its agents used in the last 14 days. A
+  Fleet too old for that shows only where its sessions are; if a folder there has a
+  project's name, Fleet says "probably has the code" and ranks it below one it is sure of.
+- **The order:** accounts at their limit last; then where the code is, how much room the
+  account has, how busy the computer is, and the agent used last in that project. Each
+  suggestion lists its reasons.
+- **Not built:** bringing the code to a machine that doesn't have it. Fleet says that it
+  knows no folder there.
+
+What follows is the plan as written before.
 
 Two later steps, once people have used the first ones. Moving is asked for more than a
 combined view is: [Claude Code's request](https://github.com/anthropics/claude-code/issues/31992)

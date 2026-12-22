@@ -20,6 +20,7 @@ Add `--json` to any read command; parse that instead of the text output.
 | Which agents there are | `fleet status --json`: `agents` maps each id to its name; every account has its `agent` |
 | Which account can go on with your work | `fleet pick --agent <your own agent id> --json`: the first entry with `"verdict": "use"`; pass its `account` to `--as` or `fleet run` |
 | Who has room for new work, any agent | `fleet pick --json` without `--agent` |
+| Where to start new work on a project: computer, folder and account | `fleet where [project] --json`: the first of `spots`, with its `why` and the `command` to propose |
 | What is stuck, and the best step for each | `fleet stuck --json`: `suggestions`, most urgent first. A choice with a `command` is for the person to approve, not for you to run unasked |
 | Sessions running, waiting on a person, or stopped by a limit | `fleet sessions --json` (`--waiting`, `--limited`) |
 | Recent conversations with titles, to find an id | `fleet sessions --recent --json` |
@@ -77,6 +78,9 @@ ask). Fleet does the ssh: don't open connections yourself.
 - `fleet status`, `sessions` and `stuck` with `--json` cover every machine. An entry
   with `machine` is there, one without is here. `as_of` on a session means its machine
   hasn't answered since: don't report it as how things are now.
+- `fleet where [project] --json` compares all computers: who has the code, room and an idle
+  processor. Propose its first spot with the reasons; an empty `folders` means that Fleet
+  knows no copy of the code there.
 - `fleet pick --on <machine> --json`: the accounts that can work there.
 - In `fleet machines --json`, `tmux: false` means that `--detach` can't work there, and
   `missing_agents` aren't installed. Installing anything there, Fleet too

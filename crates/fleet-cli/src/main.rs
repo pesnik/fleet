@@ -13,6 +13,7 @@ mod setup;
 mod stuck;
 mod teach;
 mod watch;
+mod work;
 
 use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Utc};
@@ -119,6 +120,23 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Where to start work on a project, and why: which computer, folder and
+    /// account. A recommendation; nothing is started.
+    Where {
+        /// The project: its name, or a folder. Without it, the one you are in.
+        #[arg(add = ArgValueCompleter::new(completions::projects))]
+        project: Option<String>,
+        /// Only this agent.
+        #[arg(long, add = ArgValueCompleter::new(completions::agents))]
+        agent: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Projects your agents worked on lately, on all computers.
+    Projects {
+        #[arg(long)]
+        json: bool,
+    },
     /// Continue a conversation in a home signed in to another account.
     Continue {
         /// Start of the session id.
@@ -194,6 +212,9 @@ enum Cmd {
     Machines {
         #[command(subcommand)]
         cmd: Option<machines::MachinesCmd>,
+        /// Also this computer, first in the list.
+        #[arg(long)]
+        all: bool,
         #[arg(long)]
         json: bool,
     },
@@ -683,6 +704,11 @@ pub fn picks_at(
 
 pub fn pick_json(store: &Store, agent: Option<&str>) -> Result<Value> {
     Ok(serde_json::to_value(picks(store, agent)?)?)
+}
+
+/// The id of the agent a person means.
+pub fn agent_id(store: &Store, said: &str) -> Result<&'static str> {
+    Ok(agent_named(&registry(store, None), said)?.manifest().id)
 }
 
 /// Agent id → name, for display.
@@ -1854,7 +1880,33 @@ fn run(cmd: Cmd, on: Option<&str>) -> Result<u8> {
         Cmd::Think { show } => brain::think(show),
         Cmd::Brain { cmd: None, json } => brain::list(json),
         Cmd::Brain { cmd: Some(c), .. } => brain::run(c),
-        Cmd::Machines { cmd, json } => machines::run(cmd, json),
+        Cmd::Machines { cmd, all, json } => machines::run(cmd, all, json),
+        Cmd::Projects { json } => {
+            let st = Store::open_default()?;
+            run_sync(&st, LimitMode::Cached, false)?;
+            let list = work::projects(&st)?;
+            if json {
+                print_json(&serde_json::to_value(&list)?);
+            } else {
+                print!("{}", work::projects_text(&list, Utc::now()));
+            }
+            Ok(0)
+        }
+        Cmd::Where {
+            project,
+            agent,
+            json,
+        } => {
+            let st = Store::open_default()?;
+            run_sync(&st, LimitMode::Cached, false)?;
+            let w = work::best(&st, project.as_deref(), agent.as_deref())?;
+            if json {
+                print_json(&serde_json::to_value(&w)?);
+            } else {
+                print!("{}", work::where_text(&w));
+            }
+            Ok(0)
+        }
         Cmd::Show { session, print } => {
             let st = Store::open_default()?;
             run_sync(&st, LimitMode::Cached, false)?;

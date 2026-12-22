@@ -6,6 +6,8 @@ pub mod host;
 pub mod machine;
 pub mod model;
 pub mod pick;
+pub mod project;
+pub mod spot;
 pub mod store;
 pub mod stuck;
 pub mod sync;

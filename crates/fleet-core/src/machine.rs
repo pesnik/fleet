@@ -6,6 +6,7 @@
 //! wherever they are used and are merged; folders and sessions belong to one
 //! machine and never are.
 
+use crate::project::Checkout;
 use crate::store::{account_name, AccountView, HomeRef, HomeStatus, HomeView, SessionView, Store};
 use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Duration, Utc};
@@ -250,6 +251,9 @@ pub struct Report {
     pub accounts: Vec<AccountView>,
     pub homes: Vec<HomeView>,
     pub sessions: Vec<SessionView>,
+    /// The projects' folders there; `None` when that Fleet is too old to say.
+    #[serde(default)]
+    pub checkouts: Option<Vec<Checkout>>,
 }
 
 /// The items that make sense; a newer Fleet may send some that don't yet.
@@ -312,6 +316,7 @@ pub fn read_report(said: &str, now: DateTime<Utc>) -> Result<Report> {
         accounts: items(&accounts),
         homes: items(&homes),
         sessions: items(&sessions),
+        checkouts: head.get("checkouts").map(items),
     };
     let off = head["clock"]
         .as_str()
@@ -349,6 +354,9 @@ impl Report {
                 fix(&mut c.since);
                 fix(&mut c.last_seen);
             }
+        }
+        for c in self.checkouts.iter_mut().flatten() {
+            fix(&mut c.last_used);
         }
         for s in &mut self.sessions {
             s.machine = None;
