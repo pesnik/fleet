@@ -753,7 +753,7 @@ function machineCard(m,id){
     accts.sort((a,b)=>peak(a)-peak(b));const few=accts.length>4&&!S.open['m:'+id]?accts.slice(0,3):accts;
     for(const a of few){const p=peak(a);rows+=line(esc(aname(a)),esc(agentName(a.agent))+(p>=0?` · ${Math.round(p)}% used`:' · no limits read yet'),openBtn(a,id))}
     if(accts.length>4)rows+=`<button class="ghost small" style="margin-left:-8px" data-act="idle" data-p="m:${esc(id)}">${few===accts?'Fewer ▾':`${accts.length-few.length} more accounts ▸`}</button>`;
-    if(id)for(const x of homes.filter(x=>x.status==='followed'&&!x.current?.account&&!perProvider(x.agent)))rows+=line(esc(agentName(x.agent)),`${esc(x.label)} · ${x.current?'nobody is signed in':'account not read yet'}`,`<button class="small" data-act="login" data-h="${esc(x.id)}"${onM(id)}>Sign in…</button>`);
+    if(id)for(const x of homes.filter(x=>x.status==='followed'&&!x.current?.account&&!perProvider(x.agent))){const gone=(m.missing_agents||[]).includes(x.agent);rows+=line(esc(agentName(x.agent)),`${esc(x.label)} · ${gone?'not installed there':x.current?'nobody is signed in':'account not read yet'}`,`<button class="small" data-act="login" data-h="${esc(x.id)}"${onM(id)}${gone&&reachable(id)?' title="Offers its maker’s own installer first; no sudo"':''}>${gone?'Install and sign in…':'Sign in…'}</button>`)}
     if(id)for(const x of homes.filter(x=>x.status==='proposed'))rows+=line(esc(x.label),esc(agentName(x.agent))+' · found, not followed yet',`<button class="small" data-act="adopt" data-h="${esc(x.id)}"${onM(id)}>Follow</button>`);
     if(rows)h+=`<div style="margin-top:8px;border-top:1px solid var(--separator);padding-top:4px">${rows}</div>`;
     const seen=id?0:homes.filter(x=>x.status==='proposed').length;

@@ -931,20 +931,56 @@ fn without_on(args: impl Iterator<Item = String>) -> Vec<String> {
     out
 }
 
+fn is_home(h: &HomeView, said: &str) -> bool {
+    h.home.id == said || h.home.label == said || h.home.path.to_string_lossy() == said
+}
+
+/// Whether an agent can be started there, after offering to install it if it
+/// is missing. What is known about the machine is up to date afterwards.
+fn agent_ready(store: &Store, m: &Machine, a: &dyn AgentAdapter) -> Result<bool> {
+    let Some(p) = a.program() else {
+        return Ok(true);
+    };
+    if has(m, p.name) != Some(false) {
+        return Ok(true);
+    }
+    // It may have been installed since that was heard.
+    after(store, m);
+    if has(&store.machine(&m.name)?, p.name) != Some(false) {
+        return Ok(true);
+    }
+    if !agent_there(m, a)? {
+        println!("{} isn't installed on {}.", a.manifest().name, m.name);
+        return Ok(false);
+    }
+    after(store, m);
+    Ok(true)
+}
+
 fn sign_in(store: &Store, m: &Machine, home: &str) -> Result<u8> {
-    let r = m.report.clone().unwrap_or_default();
+    let mut r = m.report.clone().unwrap_or_default();
+    let agent = r
+        .homes
+        .iter()
+        .find(|h| is_home(h, home))
+        .map(|h| h.home.agent.clone());
+    let reg = crate::registry(store, None);
+    if let Some(a) = agent.and_then(|a| reg.get(&a).cloned()) {
+        // Its folder can be there without it, e.g. after it was removed.
+        if !agent_ready(store, m, a.as_ref())? {
+            return Ok(1);
+        }
+        r = store.machine(&m.name)?.report.unwrap_or_default();
+    }
     let h = r
         .homes
         .iter()
-        .find(|h| {
-            h.home.id == home || h.home.label == home || h.home.path.to_string_lossy() == home
-        })
+        .find(|h| is_home(h, home))
         .with_context(|| format!("{} has no folder called {}", m.name, clean_text(home)))?;
     let path = h.home.path.display().to_string();
     let args = if r.machine.format == 0 {
         // That Fleet would open a browser. It can still start the agent with
         // the sign-in that needs none.
-        let reg = crate::registry(store, None);
         let adapter = reg
             .get(&h.home.agent)
             .context("this Fleet doesn't know that agent")?;
@@ -983,12 +1019,10 @@ fn account_there(
     let m = store.machine(name)?;
     let a = &w.agent;
     let (id, called) = (a.manifest().id, a.manifest().name);
-    if let Some(p) = a.program() {
-        if has(&m, p.name) == Some(false) && !agent_there(&m, a.as_ref())? {
-            println!("Skipped: {called} isn't installed on {name}.");
-            return Ok(1);
-        }
+    if !agent_ready(store, &m, a.as_ref())? {
+        return Ok(1);
     }
+    let m = store.machine(name)?;
     let r = m.report.clone().unwrap_or_default();
     let of_agent = |h: &&HomeView| h.home.agent == id && h.home.status == HomeStatus::Followed;
     if a.login_model() == LoginModel::PerProvider {
