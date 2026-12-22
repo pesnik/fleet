@@ -69,6 +69,8 @@ fleet projects                       # your agents' work by project, on every co
 fleet move <session> --to build      # go on with a conversation on another computer, with its project (--to here: back)
 fleet accounts mine work             # you alone run its organization: no warnings about admins (--all for every account)
 fleet accounts policy personal ask   # pick may suggest it only with "ask first" (or: never, ok)
+fleet here                           # in a session: which one it is, how large it has grown, and whether to go on
+fleet handoff                        # go on in a new session, with notes the agent writes now (says what to write)
 fleet continue <session> --as personal   # resume a conversation under another account or in another home (asks first)
 fleet continue <session> --as personal --fresh   # start over there with a short brief instead of re-sending the history
 
@@ -119,6 +121,19 @@ Agents use Fleet through its CLI, which costs no context until they need it. Rea
 - **MCP**, for clients without a shell: `claude mcp add fleet -- fleet mcp`. It offers 5 small read-only tools.
 
 Fleet is the capacity layer, not the orchestrator: it says which account has room, what has stopped, and how to move it, and your tools or you decide.
+
+### Long conversations
+
+Every reply sends the whole conversation along, and agents miss more in long ones.
+`fleet here` tells an agent (or you, in its shell) which session it is in, how large
+that is, how often it was summarized, how much room its account has, and whether to
+hand over. It goes by the process that asks, so it is right when ten sessions share
+a folder.
+
+`fleet handoff` moves the work to a new session. The agent writes short notes while
+it still knows: the goal, what changed, what was checked, what is uncertain, what is
+next. Fleet adds the state of the repository and opens the new session in a new tab
+(herdr or tmux; elsewhere it prints the command). Nothing is handed over by itself.
 
 ## Other machines
 

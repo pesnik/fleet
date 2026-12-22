@@ -127,7 +127,7 @@ struct Look {
 
 /// What git has only on the computer the conversation comes from.
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
-struct Behind {
+pub struct Behind {
     /// Some of the files that aren't committed.
     files: Vec<String>,
     files_count: usize,
@@ -179,7 +179,7 @@ struct Kept {
 }
 
 /// Run git without what a repository's own settings could start.
-fn git(dir: &Path, args: &[&str]) -> Option<String> {
+pub fn git(dir: &Path, args: &[&str]) -> Option<String> {
     let o = Command::new("git")
         .args(["--no-optional-locks", "-c", "core.fsmonitor=false"])
         .args([
@@ -224,7 +224,7 @@ fn home_at(store: &Store, path: &str) -> Result<Home> {
     Ok(h.context("Fleet doesn't follow that folder")?.to_home())
 }
 
-fn behind(top: &Path) -> Behind {
+pub fn behind(top: &Path) -> Behind {
     let changed = lines(git(top, &["status", "--porcelain"]));
     let commits = git(top, &["rev-list", "--count", "HEAD", "--not", "--remotes"]);
     Behind {
@@ -599,12 +599,17 @@ fn put(
         let d = adapter.session_digest(&host, &home, session);
         kept.args.extend(d.map(|d| d.settings).unwrap_or_default());
     }
-    let dir = host.cache_dir().join("moved");
+    kept.message = text(&keep_task(message)?);
+    Ok(kept)
+}
+
+/// Keep a message for an agent about to start; [`take_task`] reads it, once.
+pub fn keep_task(message: &str) -> Result<PathBuf> {
+    let dir = Host::new().cache_dir().join("moved");
     std::fs::create_dir_all(&dir)?;
     let mut f = tempfile::Builder::new().prefix("task-").tempfile_in(dir)?;
     f.write_all(message.as_bytes())?;
-    kept.message = text(&f.into_temp_path().keep()?);
-    Ok(kept)
+    Ok(f.into_temp_path().keep()?)
 }
 
 fn answer(ask: Ask, input: &[u8]) -> Result<Vec<u8>> {
@@ -758,7 +763,7 @@ fn count(n: usize, one: &str) -> String {
 }
 
 impl Behind {
-    fn said(&self) -> Vec<String> {
+    pub fn said(&self) -> Vec<String> {
         let mut v = vec![];
         if self.files_count > 0 {
             let names: Vec<String> = self.files.iter().map(|f| clean_text(f)).collect();
@@ -848,7 +853,7 @@ fn first_words(l: &Look, t: &There, prompt: Option<&str>) -> String {
 
 /// What may go with a brief. The other computer said it, so nothing that lets
 /// an agent do more than it would by itself.
-fn tame(settings: &[String]) -> Vec<String> {
+pub fn tame(settings: &[String]) -> Vec<String> {
     let plain = |v: &str| {
         let ok = |c: char| c.is_ascii_alphanumeric() || "-._[]/:".contains(c);
         !v.is_empty() && !v.starts_with('-') && v.chars().all(ok)

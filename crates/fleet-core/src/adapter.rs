@@ -207,6 +207,11 @@ pub trait AgentAdapter: Send + Sync {
         None
     }
 
+    /// The variable in which the agent tells what it runs which session it is.
+    fn session_env(&self) -> Option<&'static str> {
+        None
+    }
+
     /// Arguments of the agent's own sign-in. `browser`: whether one can open
     /// where this runs; without it, the agent's way that needs none.
     fn login_args(&self, browser: bool) -> Vec<String>;

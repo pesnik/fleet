@@ -4,6 +4,7 @@ mod brain;
 mod brain_add;
 mod carry;
 mod completions;
+mod here;
 mod hooks;
 mod install;
 mod machines;
@@ -186,6 +187,23 @@ enum Cmd {
     /// and starts the agent. Where an agent can't take a whole conversation along, it
     /// gets a brief. Works in every direction, also back, and between two machines.
     Move(carry::Move),
+    /// Which session you are in, how large it is, and whether to go on in it.
+    ///
+    /// For an agent to ask about itself, or for you in a session's own shell. The
+    /// session is the one this runs in, also when several share a folder.
+    Here {
+        /// Another running session instead (start of its id).
+        #[arg(add = ArgValueCompleter::new(completions::sessions))]
+        session: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Hand this session's work to a new one, with notes the agent writes now.
+    ///
+    /// Without --notes, it says what to write. Fleet adds the state of the
+    /// repository and opens the new session in a new tab (herdr, tmux), or prints
+    /// the command that starts it.
+    Handoff(here::Handoff),
     /// One end of `fleet move`, asked by another computer's Fleet.
     #[command(hide = true)]
     Carry { ask: String },
@@ -2092,6 +2110,18 @@ fn run(cmd: Cmd, on: Option<&str>) -> Result<u8> {
             extra: args,
         }),
         Cmd::Move(m) => carry::run(&m, None),
+        Cmd::Here { session, json } => {
+            let st = Store::open_default()?;
+            run_sync(&st, LimitMode::Cached, true)?;
+            let h = here::look(&st, session.as_deref())?;
+            if json {
+                print_json(&serde_json::to_value(&h)?);
+            } else {
+                print!("{}", here::text(&h));
+            }
+            Ok(0)
+        }
+        Cmd::Handoff(h) => here::handoff(&h),
         Cmd::Carry { ask } => {
             carry::asked(&ask)?;
             Ok(0)
@@ -2223,6 +2253,7 @@ mod brief_tests {
             last_replies: vec!["Running the tests.".into()],
             cut_off: Some("Bash: cargo test".into()),
             settings: vec![],
+            summarized: 0,
         };
         let b = build_brief("Some Agent", &d, Some("Then open a PR"), false);
         for part in [

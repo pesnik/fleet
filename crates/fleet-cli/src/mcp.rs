@@ -19,7 +19,11 @@ struct Live;
 impl Backend for Live {
     fn call(&self, tool: &str, args: &Value) -> Result<Value> {
         let store = Store::open_default()?;
-        crate::run_sync(&store, LimitMode::Cached, tool == "fleet_usage")?;
+        crate::run_sync(
+            &store,
+            LimitMode::Cached,
+            matches!(tool, "fleet_usage" | "fleet_here"),
+        )?;
         let v = match tool {
             "fleet_status" => crate::status_json(&store, &[])?,
             "fleet_homes" => crate::homes_json(&store)?,
@@ -30,6 +34,7 @@ impl Backend for Live {
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
             )?,
+            "fleet_here" => serde_json::to_value(crate::here::look(&store, None)?)?,
             "fleet_pick" => {
                 let agent = args.get("agent").and_then(Value::as_str);
                 let place = match args.get("anywhere").and_then(Value::as_bool) {
@@ -91,6 +96,12 @@ fn tools() -> Value {
             "description": "Running agent sessions, their state (working, idle, waiting on the user, or limited: stopped by a usage limit, with its reset time) and the account serving them.",
             "inputSchema": {"type": "object", "properties": {
                 "waiting": {"type": "boolean", "description": "Only sessions waiting on the user"}}},
+            "annotations": {"readOnlyHint": true}
+        },
+        {
+            "name": "fleet_here",
+            "description": "The session you are in: its context size, how often it was summarized, its account's room, other sessions at work in the same folder, and `advice` (go_on, hand_over_soon: at the next good stopping point, hand_over_now) with the reasons. `fleet handoff` in a shell hands over, once the person agrees.",
+            "inputSchema": {"type": "object", "properties": {}},
             "annotations": {"readOnlyHint": true}
         },
         {
@@ -255,6 +266,7 @@ mod tests {
                 "fleet_status",
                 "fleet_homes",
                 "fleet_sessions",
+                "fleet_here",
                 "fleet_pick",
                 "fleet_where",
                 "fleet_usage"

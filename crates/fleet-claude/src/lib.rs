@@ -337,6 +337,10 @@ impl AgentAdapter for ClaudeCode {
     }
 
     /// The same everywhere: without a browser it takes a pasted code.
+    fn session_env(&self) -> Option<&'static str> {
+        Some("CLAUDE_CODE_SESSION_ID")
+    }
+
     fn login_args(&self, _browser: bool) -> Vec<String> {
         vec!["auth".into(), "login".into()]
     }
@@ -587,6 +591,10 @@ fn digest(host: &Host, m: &AdapterManifest, path: &Path) -> Option<SessionDigest
     let mut pending: Vec<(String, String)> = Vec::new();
     for line in rd.lines().map_while(|l| l.ok()) {
         let is_user = line.contains("\"type\":\"user\"");
+        if line.contains("\"subtype\":\"compact_boundary\"") {
+            let v: Value = serde_json::from_str(&line).unwrap_or_default();
+            d.summarized += usize::from(v["subtype"] == "compact_boundary");
+        }
         if !is_user && !line.contains("\"type\":\"assistant\"") {
             continue;
         }

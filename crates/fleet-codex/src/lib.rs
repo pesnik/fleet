@@ -752,6 +752,10 @@ impl AgentAdapter for Codex {
 
     /// Its browser login waits for an answer on this computer's own port, which
     /// a browser elsewhere can't give; the device login shows a code instead.
+    fn session_env(&self) -> Option<&'static str> {
+        Some("CODEX_THREAD_ID")
+    }
+
     fn login_args(&self, browser: bool) -> Vec<String> {
         let mut a = vec!["login".to_string()];
         if !browser {
@@ -820,6 +824,7 @@ impl AgentAdapter for Codex {
             let p = &v["payload"];
             match (v["type"].as_str(), p["type"].as_str()) {
                 (Some("session_meta"), _) if meta.id.is_empty() => meta = Meta::from(p),
+                (Some("compacted"), _) => d.summarized += 1,
                 (Some("turn_context"), _) => model = text(&p["model"]).or(model),
                 (Some("response_item"), Some("message")) => {
                     let said: Vec<&str> = p["content"]

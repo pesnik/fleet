@@ -1,6 +1,6 @@
 ---
 name: fleet
-description: See every coding agent and account on this machine and on others the person added, their usage limits and their sessions, with the fleet CLI. Use when a session hit or is near a usage limit, when choosing which account or which agent should do new work, when a conversation must continue under another account, when asked which agents are available or which sessions are waiting, stuck or running, when work should run on another machine or server, or when reporting token usage per account, agent, project or model.
+description: See every coding agent and account on this machine and on others the person added, their usage limits and their sessions, with the fleet CLI. Use when a session hit or is near a usage limit, when choosing which account or which agent should do new work, when a conversation must continue under another account, when asked which agents are available or which sessions are waiting, stuck or running, when work should run on another machine or server, when your own conversation has grown long or its account is running out and the work should be handed to a new session, or when reporting token usage per account, agent, project or model.
 ---
 
 # Fleet
@@ -21,6 +21,7 @@ Add `--json` to any read command; parse that instead of the text output.
 | Which account can go on with your work | `fleet pick --agent <your own agent id> --json`: the first entry with `"verdict": "use"`; pass its `account` to `--as` or `fleet run` |
 | Who has room for new work, any agent | `fleet pick --json` without `--agent` |
 | Where to start new work on a project: computer, folder and account | `fleet where [project] --json`: the first of `spots`, with its `why` and the `command` to propose |
+| Which session you are, how large it is, and whether to go on in it | `fleet here --json`: `advice` with its reasons in `why`. Never work this out from the folder: several sessions may share one |
 | What is stuck, and the best step for each | `fleet stuck --json`: `suggestions`, most urgent first. A choice with a `command` is for the person to approve, not for you to run unasked |
 | Sessions running, waiting on a person, or stopped by a limit | `fleet sessions --json` (`--waiting`, `--limited`) |
 | Recent conversations with titles, to find an id | `fleet sessions --recent --json` |
@@ -53,6 +54,29 @@ its real name or path; the account signed in there can change.
   running anything. Start that in a new terminal or pane. Without `--plan`,
   `fleet continue` runs the agent in the current terminal and asks first.
 - `fleet run <account> --plan -- <agent args>` does the same for a new session.
+
+## Hand your work to a new session
+
+When a long piece of work reaches a natural stop (a commit, a finished step, the
+person changes the subject) or the person asks how full your context is, run
+`fleet here --json`. Not on every turn.
+
+- `go_on`: carry on, and don't bring it up.
+- `hand_over_soon`: finish the step you are in, then tell the person in one line
+  and offer to hand over.
+- `hand_over_now`: the account is about to stop you: offer it at once, while you
+  can still write notes.
+
+After a yes:
+
+1. `fleet handoff` says what to write. Write it from what you know and have
+   checked, and say what you never tested. No passwords or keys.
+2. `fleet handoff --notes -`, with the notes on standard input. Fleet adds the
+   repository's state and opens the new session in a new tab, or prints a command:
+   give that to the person. `--as <account>` picks another account, of any agent.
+3. Stop working on it here, and say where it goes on.
+
+For another computer, use `fleet move <session> --to <machine>`.
 
 ## Give new work to another agent
 

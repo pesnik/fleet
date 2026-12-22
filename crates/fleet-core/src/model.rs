@@ -276,6 +276,8 @@ pub struct SessionDigest {
     pub last_replies: Vec<String>,
     /// A tool call that was started but got no result (the cut-off step).
     pub cut_off: Option<String>,
+    /// How often the agent replaced older parts of it by a summary.
+    pub summarized: usize,
     /// Agent arguments that keep the conversation's model, effort and mode.
     pub settings: Vec<String>,
 }

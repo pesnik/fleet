@@ -675,3 +675,101 @@ fn a_conversation_goes_on_on_another_computer_and_comes_back() {
     };
     assert_eq!(std::fs::read_dir(kept).unwrap().count(), 0);
 }
+
+/// An agent asks from inside its session, in a folder that several share.
+#[test]
+fn a_session_knows_itself_and_hands_over_with_notes() {
+    let t = Two::new();
+    let shop = t.here.join("shop");
+    std::fs::create_dir_all(&shop).unwrap();
+    git(&shop, &["init", "-q", "-b", "feature"]);
+    git(
+        &shop,
+        &["commit", "-q", "--allow-empty", "-m", "first step"],
+    );
+    std::fs::write(shop.join("a.txt"), "x").unwrap();
+    let (mine, other) = ("aaaa-mine", "bbbb-other");
+    let logs = conversations(&t.here, &shop);
+    std::fs::create_dir_all(&logs).unwrap();
+    for id in [mine, other] {
+        let more = "{\"type\":\"system\",\"subtype\":\"compact_boundary\"}\n";
+        std::fs::write(
+            logs.join(format!("{id}.jsonl")),
+            turn(id, &shop, 1).replace("\"input_tokens\":5", "\"input_tokens\":200000") + more,
+        )
+        .unwrap();
+    }
+    // The agent is this shell; the other session is some other process.
+    let live = t.here.join(".claude/sessions");
+    std::fs::create_dir_all(&live).unwrap();
+    let script = format!(
+        r#"write() {{ printf '{{"pid":%s,"sessionId":"%s","cwd":"{cwd}","startedAt":1,"status":"busy","kind":"interactive"}}' "$1" "$2" > "{live}/$1.json"; }}
+sleep 30 & o=$!
+write $$ {mine}; write $o {other}
+"$FLEET" here --json; echo ==; "$FLEET" handoff; echo ==
+echo short | "$FLEET" handoff --notes - 2>&1; echo ==
+printf '## Goal\nA shop that sells.\n## Next\nWrite the tests for "cart", then ask before the release.\n%80s' . | "$FLEET" handoff --notes -
+kill $o"#,
+        cwd = shop.display(),
+        live = live.display()
+    );
+    let o = Command::new("sh")
+        .args(["-c", &script])
+        .env_clear()
+        .env("HOME", &t.here)
+        .env("FLEET", env!("CARGO_BIN_EXE_fleet"))
+        .env(
+            "PATH",
+            format!("{}:/usr/bin:/bin", t.here.join("bin").display()),
+        )
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let out = String::from_utf8(o.stdout).unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
+    let parts: Vec<&str> = out.split("==\n").collect();
+    assert_eq!(parts.len(), 4, "{out}{err}");
+    let h: Value = serde_json::from_str(parts[0]).unwrap();
+    assert_eq!(h["session_id"], mine);
+    assert_eq!(h["context_tokens"], 200_000);
+    assert_eq!(
+        (&h["summarized"], &h["others_working_here"]),
+        (&1.into(), &1.into())
+    );
+    assert_eq!(h["advice"], "hand_over_soon");
+    assert!(parts[1].contains("Nothing is handed over yet"), "{out}");
+    assert!(parts[2].contains("too short"), "{out}");
+
+    // No terminal that can open a tab: the command is printed, and works once.
+    let line = parts[3].lines().find(|l| l.contains("--task-file"));
+    let line = line.unwrap_or_else(|| panic!("{out}{err}")).trim();
+    assert!(!line.contains("cart"), "{line}");
+    let told = r#"{ pwd; printf '%s\n' "$@"; } > "$HOME/told""#;
+    exe(&t.here.join("bin/claude"), told);
+    let go = || {
+        Command::new("sh")
+            .args(["-c", line])
+            .env_clear()
+            .env("HOME", &t.here)
+            .env(
+                "PATH",
+                format!("{}:/usr/bin:/bin", t.here.join("bin").display()),
+            )
+            .output()
+            .unwrap()
+    };
+    let o = go();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let told = std::fs::read_to_string(t.here.join("told")).unwrap();
+    assert!(told.lines().next().unwrap().ends_with("/shop"), "{told}");
+    for part in [
+        "--permission-mode",
+        "Write the tests for \"cart\"",
+        "Branch: feature",
+        "1 file not committed: a.txt",
+        "first step",
+    ] {
+        assert!(told.contains(part), "{part}: {told}");
+    }
+    assert!(!go().status.success(), "the message is read once");
+}
