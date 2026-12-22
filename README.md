@@ -117,6 +117,27 @@ Agents use Fleet through its CLI, which costs no context until they need it. Rea
 
 Fleet is the capacity layer, not the orchestrator: it says which account has room, what has stopped, and how to move it, and your tools or you decide.
 
+## Other machines
+
+If you also work on a server or a second computer you reach with ssh, Fleet can show
+its accounts, limits and sessions next to this computer's, and start work there.
+Fleet has to be installed there; it uses your own ssh and keeps no password or key.
+
+```sh
+fleet machines add build                      # a name from your ssh config, or --ssh user@host
+fleet account add work --agent claude --on build   # the agent's own sign-in; needs no browser there
+fleet run work --on build --in ~/shop         # start an agent there; it goes on if you disconnect
+fleet run work --on build --in ~/shop --detach -- "fix the failing tests"   # in the background
+fleet show <session>                          # open a running session's screen (--print reads it)
+fleet status                                  # one list; --on build narrows it
+```
+
+In the menu bar app it is under Settings → Machines. Work runs in tmux there. A machine
+is asked once a minute while the menu bar app, `fleet watch` or `fleet stuck --follow` runs;
+nothing of Fleet's stays running on it. If a plain shell there doesn't find Fleet, add
+`--first '<line that sets it up>'` or `--fleet <path>`. When a machine doesn't answer,
+Fleet says since when, instead of telling you that nothing needs you.
+
 ## How it works
 
 ```
