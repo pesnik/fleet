@@ -90,6 +90,25 @@ fn accounts_asked(args: &Value) -> Option<Vec<String>> {
 }
 
 /// The fleet commands the panel may run.
+/// `fleet move` with what the panel's page says. No machine is this computer.
+fn move_args(args: &Value, how: &str) -> Result<Vec<String>, String> {
+    let to = arg(args, "to").unwrap_or_else(|| "here".into());
+    let session = arg(args, "session").ok_or("missing session")?;
+    let mut a = vec![
+        "move".to_string(),
+        session,
+        format!("--to={to}"),
+        how.into(),
+    ];
+    a.extend(on(args));
+    a.extend(arg(args, "folder").map(|f| format!("--in={f}")));
+    a.extend(arg(args, "account").map(|x| format!("--as={x}")));
+    if args["fresh"] == true {
+        a.push("--fresh".into());
+    }
+    Ok(a)
+}
+
 fn command_for(cmd: &str, args: &Value) -> Result<Vec<String>, String> {
     let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     let need = |k: &str| arg(args, k).ok_or_else(|| format!("missing {k}"));
@@ -160,6 +179,15 @@ fn command_for(cmd: &str, args: &Value) -> Result<Vec<String>, String> {
             {
                 a.extend(["--".into(), t.chars().take(8000).collect()]);
             }
+            a
+        }
+        "moveplan" => move_args(args, "--plan")?,
+        // The person saw the plan; their click is the yes.
+        "movestart" => {
+            let mut a = move_args(args, "--yes")?;
+            a.push("--detach".into());
+            let t = task(args).ok_or("say what it should do first")?;
+            a.push(format!("--prompt={t}"));
             a
         }
         "stuck" => v(&["stuck", "--json"]),
@@ -286,7 +314,10 @@ fn open_there(args: &[&str], there: Option<String>) -> Value {
             || a == "--fresh"
             || a == "--on"
             || a == "--"
-            || a.starts_with("--in=")
+            || a == "--yes"
+            || ["--in=", "--to=", "--on=", "--as=", "--prompt="]
+                .iter()
+                .any(|f| a.starts_with(f) && !a.chars().any(char::is_control))
             || (!a.is_empty() && !a.starts_with('-') && !a.chars().any(char::is_control))
     };
     if !args.iter().all(|a| safe(a)) || there.iter().any(|m| m.chars().any(char::is_control)) {
@@ -1116,6 +1147,17 @@ fn main() {
                         }
                         None => spawn(&proxy, id, || json!({"ok": false, "error": "missing home"})),
                     },
+                    "moveopen" => match move_args(&args, "--yes") {
+                        Ok(mut a) => {
+                            window.set_visible(false);
+                            a.extend(task(&args).map(|t| format!("--prompt={t}")));
+                            spawn(&proxy, id, move || {
+                                let a: Vec<&str> = a.iter().map(String::as_str).collect();
+                                open_there(&a, None)
+                            });
+                        }
+                        Err(e) => spawn(&proxy, id, move || json!({"ok": false, "error": e})),
+                    },
                     "showhere" => match arg(&args, "session") {
                         Some(s) => spawn(&proxy, id, move || show_here(&s)),
                         None => spawn(&proxy, id, || json!({"ok": false, "error": "missing session"})),
@@ -1276,6 +1318,33 @@ mod tests {
         let o = json!({"suggestions": [{"id": "x", "machine": "build", "pid": 1,
             "choices": [{"step": "show"}]}]});
         assert_eq!(take_step(&o, "x", "show")["error"], "unexpected command");
+    }
+
+    #[test]
+    fn a_move_says_only_what_the_page_says() {
+        let page = json!({"session": "s1", "machine": "", "to": "build", "folder": "~/my shop",
+            "account": "/h/.agent", "fresh": true, "task": "go\non"});
+        assert_eq!(
+            command_for("moveplan", &page).unwrap(),
+            [
+                "move",
+                "s1",
+                "--to=build",
+                "--plan",
+                "--in=~/my shop",
+                "--as=/h/.agent",
+                "--fresh"
+            ]
+        );
+        let start = command_for("movestart", &page).unwrap();
+        assert_eq!(start[7..], ["--detach", "--prompt=go on"]);
+        let back = json!({"session": "s1", "machine": "build", "to": ""});
+        assert_eq!(
+            command_for("moveplan", &back).unwrap(),
+            ["move", "s1", "--to=here", "--plan", "--on=build"]
+        );
+        assert!(command_for("movestart", &back).is_err());
+        assert!(command_for("moveplan", &json!({"session": "--yes"})).is_err());
     }
 
     #[test]
