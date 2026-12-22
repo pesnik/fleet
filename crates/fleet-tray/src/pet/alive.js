@@ -45,7 +45,7 @@ const hour=()=>new Date().getHours(),night=()=>hour()>=23||hour()<6,typing=()=>n
 const note=s=>{if(diary.length&&diary[diary.length-1].s===s)diary.pop();diary.push({t:now,s});if(diary.length>8)diary.shift()};
 const where=()=>{const f=on();return f?.id?`on top of the ${f.app||'a'} window`:'at the bottom of the screen'};
 const ago=t=>{const m=Math.round((now-t)/60);return m<1?'just now':m<60?m+' min ago':Math.round(m/60)+' h ago'};
-const DOING={sit:'sitting',walk:'walking',climb:'climbing onto a window',type:'typing at your little laptop',nap:'napping',loaf:'lying like a loaf of bread',wash:'washing',scratch:'scratching your ear',stretch:'stretching',play:'playing with a ball of yarn',zoom:'running around',roll:'lying on your side',flop:'lying on your side',purr:'purring',hunt:'stalking the mouse pointer',bat:'boxing at the mouse pointer',notice:'looking at something new',chase:'chasing your tail',sniff:'sniffing',will:'doing what you wanted to do'};
+const DOING={sit:'sitting',walk:'walking',climb:'climbing onto a window',type:'typing at your little laptop',nap:'napping',loaf:'lying like a loaf of bread',wash:'washing',scratch:'scratching your ear',stretch:'stretching',play:'playing with a ball of yarn',zoom:'running around',roll:'lying on your side',flop:'lying on your side',purr:'purring',hunt:'stalking the mouse pointer',bat:'boxing at the mouse pointer',notice:'looking at something new',chase:'chasing your tail',sniff:'sniffing',will:'doing what you wanted to do',ask:'telling them that work waits for them',nag:'pawing at the screen, because work still waits for them',stopped:'sulking, because work stopped at a limit',fret:'worrying, because work runs on little'};
 function sense(self=false){
   const d=new Date(),at=(b.at.x-b.walls[0])/(b.walls[1]-b.walls[0]),up=Math.round((b.at.y-b.floors[0].y)*S),m=mouse,apps=[...new Set(wins.map(q=>q.app).filter(Boolean))].slice(0,8),most=Object.entries({'sleepy':feel.rest,'playful':feel.play,'curious':feel.look,'loved':feel.love}).sort((a,c)=>c[1]-a[1]).slice(0,2).map(e=>e[0]);
   return['Where you are and what is around you:',
@@ -64,6 +64,11 @@ function need(dt){const still=b.speed<.3;
 
 /* Deeds. `yield` waits for the next moment. */
 const wait=function*(s){const t=now+s;while(now<t)yield};
+/* A word (`voice.js`), and its mouth with it. `needs`: work needs the person. It
+   comes from where the animal is on the screen. */
+let cry=null,purring=false;const WIDE={ask:.8,low:.7,mew:.6,hiss:.6,trill:.28};
+const pan=()=>clamp((b.at.x-b.walls[0])/(b.walls[1]-b.walls[0])*2-1,-1,1)*.55||0;
+const say=(word,why='')=>{const s=host.say?.(word,why,pan());if(s)cry={t:now,s,wide:WIDE[word]||.5}};
 const hold=(p,o={})=>{if(tone)o={...o,...tone};w.posture=p;w.speed=0;w.nod=0;w.tilt=0;w.tail=o.tail??null;w.sway=o.sway??.10;w.beat=o.beat??.9;w.reach=[null,null,null,null];to.ear=o.ear||[.3,0];to.pupil=o.pupil??.6;to.lid=o.lid??1;to.smile=o.smile??0;to.mouth=to.puff=0;b.hurry=false;w.quick=false;w.flip=right()?1:-1};
 const right=()=>Math.cos(b.yaw)>=0,nigh=()=>right()?1:0; // the paw on the person's side
 
@@ -138,19 +143,32 @@ function*climb(){ // up to a window, or down from it
 function*notice(q){stir();const x=X(q.x+q.w/2),y=Y(q.y+q.h*.35);hold(w.posture==='loaf'||w.posture==='sit'?w.posture:'sit',{ear:[.02,0],pupil:.95});w.quick=true;aim=[x,y,1.2];if(w.posture==='sit')side(x>b.at.x,.8);yield*wait(some(1.2,2));w.tilt=pick([-.3,.3]);yield*wait(.8);w.tilt=0;feel.look=Math.min(1,feel.look+.25)}
 function*walk(){const[lo,hi]=limits();yield*go(clamp(b.at.x+some(-6,6),lo,hi),pick([1.6,2.2,2.6,5]));feel.look-=.2;if(Math.random()<.5)yield*sniff()}
 function*sniff(){hold('stand',{ear:[.1,0]});w.nod=-.7;aim=eye(0,-2);const t=now;while(now<t+1.3){w.nod=-.7+.05*Math.sin(now*28);yield}w.nod=0;aim=null}
-function*joy(){hold('stand',{pupil:.9,smile:.7,ear:[.1,0],tail:1.4});for(let k=0;k<2;k++)yield*jump(b.at.x,b.at.y,.75);you();yield*wait(.5);hold('sit',{smile:.9});yield*wait(1)}
-function*hello(){hold('stand',{tail:1.45,ear:[.05,0],smile:.5,curl:.2});you(1.1);aim=person();yield*wait(.7);slow=1;to.mouth=.5;yield*wait(.25);to.mouth=0;yield*wait(1)}
-function*ask(){hold('sit',{pupil:.85,ear:[.05,0]});you(1.15);aim=person();yield*wait(.5);host.emote('?');for(let k=0;k<2;k++){to.mouth=.5;const t=now;while(now<t+1.5){w.reach[1]=point(.30,.10+.10*Math.sin((now-t)*9),.42);if(now>t+.25)to.mouth=0;yield}}w.reach[1]=null;yield*wait(1)}
-function*stopped(){yield*yawn();yield*flop(6)}
+function*joy(){say('trill');hold('stand',{pupil:.9,smile:.7,ear:[.1,0],tail:1.4});for(let k=0;k<2;k++)yield*jump(b.at.x,b.at.y,.75);you();yield*wait(.5);hold('sit',{smile:.9});yield*wait(1)}
+function*hello(){hold('stand',{tail:1.45,ear:[.05,0],smile:.5,curl:.2});you(1.1);aim=person();yield*wait(.7);slow=1;say('trill');yield*wait(1.3)}
+function*ask(){hold('sit',{pupil:.85,ear:[.05,0]});you(1.15);aim=person();yield*wait(.5);host.emote('?');say('ask','needs');const t=now;while(now<t+3){w.reach[1]=point(.30,.10+.10*Math.sin((now-t)*9),.42);yield}w.reach[1]=null;yield*wait(1)}
+// Still no answer: it stands up and paws at the glass of the screen, from inside.
+function*nag(){if(CALM)return yield*ask();if(roam&&mouse.x>-1e4&&!typing()){const[lo,hi]=limits(),x=clamp(X(mouse.x),lo,hi);yield*go(clamp(x,b.at.x-6,b.at.x+6),3.4)}
+  hold('beg',{pupil:.95,ear:[.05,0],sway:.3,beat:1.6});you(1.35);aim=person();yield*wait(.6);
+  for(let r=0;r<2;r++){say('ask',r?'':'needs');const t=now;while(now<t+1.7){for(const i of[0,1]){const u=Math.max(0,Math.sin((now-t)*11+i*PI));w.reach[i]=point(.46+.10*u,.20-.34*u*u,i===nigh()?.33:-.33)}yield}
+    w.reach=[null,null,null,null];yield*wait(.7)}
+  hold('sit',{pupil:.85});you(1.15);aim=person();w.tilt=.3;yield*wait(1.6);w.tilt=0}
+// Work runs on little: it can't keep still, and looks to the person.
+function*fret(){if(roam&&!CALM){const x=b.at.x,d=right()?1:-1;for(const k of[1,-1]){yield*go(x+d*k*1.5,3.2);to.ear=[.9,-.3];yield*wait(.15)}}
+  hold('sit',{ear:[.9,-.35],pupil:.95,sway:.35,beat:2});you(1.1);aim=person();say('low','needs');yield*wait(2.4)}
+// A limit is over: it wakes up, and off it goes.
+function*ready(){yield*stretch();say('trill','needs');yield*joy()}
+// The person saw to it: a slow blink, which is how a cat says it.
+function*thanks(){hold('sit',{smile:.9,ear:[.35,0]});you(1.1);aim=person();yield*wait(.4);slow=1;host.emote('♥');say('trill');yield*wait(1.8)}
+function*stopped(){yield*yawn();say('low','needs');yield*flop(6)}
 function*puzzled(){hold('sit',{ear:[.1,0],pupil:.8});you(1.1);aim=person();w.tilt=.45;host.emote('?');yield*wait(1.6);w.tilt=-.3;yield*wait(.8);w.tilt=0}
 // Too much: a round back, all its hair on end, and then its back turned.
-function*huff(){side(right(),.1);hold('arched',{ear:[1.2,-.6],pupil:1,sway:.25,beat:3});b.hurry=true;aim=pointer();to.puff=1;to.mouth=.5;yield*wait(1.1);to.mouth=0;yield*wait(.4);to.puff=0;hold('sit',{ear:[1.2,-.5],pupil:.25,lid:.6,sway:.5,beat:1.6});w.yaw=right()?-1.2:PI+1.2;aim=null;yield*wait(3.5);you();yield*wait(.6)}
+function*huff(){side(right(),.1);hold('arched',{ear:[1.2,-.6],pupil:1,sway:.25,beat:3});b.hurry=true;aim=pointer();to.puff=1;say('hiss');yield*wait(1.5);to.puff=0;hold('sit',{ear:[1.2,-.5],pupil:.25,lid:.6,sway:.5,beat:1.6});w.yaw=right()?-1.2:PI+1.2;aim=null;yield*wait(3.5);you();yield*wait(.6)}
 function*purr(){hold(w.posture==='loaf'||w.posture==='side'?w.posture:'sit',{lid:.08,smile:.9,ear:[.5,-.1],sway:.15});feel.love=Math.min(1,feel.love+.1);host.emote('♥');while(now<calmTo){const g=touchAt();aim=[g[0],g[1]+.5,g[2]+1.2];w.tilt=clamp((g[0]-b.x[12])*.9,-.4,.4);yield}aim=null;w.tilt=0;to.lid=.6;slow=1;yield*wait(1)}
 function*dizzy(){hold('stand',{ear:[1,-.4],lid:.5});b.collapse(1.1);host.emote('✦');yield*wait(1.5);hold('low');aim=null;const t=now;while(now<t+1.3){w.tilt=.15*Math.sin(now*4);w.nod=.08*Math.cos(now*4);yield}hold('sit');yield*shake()}
 function*dance(){side(right(),1);for(let k=0;k<6;k++){hold(k%2?'beg':'sit',{smile:.8,ear:[.2,0]});w.tilt=k%2?.35:-.35;const t=now;while(now<t+.45){w.reach[k%2]=point(.35,.15+.15*Math.sin((now-t)*14),k%2?.3:-.3);yield}host.emote('♪')}hold('sit');yield*wait(.4)}
 function*fall(){w.posture='fall';b.hurry=true;while(b.mode==='air')yield;hold('stand');yield*wait(.4)}
 
-const DEEDS={sit,wash,scratch,stretch,yawn:stretch,loaf,nap,flop,roll,chase:circle,zoom,walk,climb,play,type,sniff,joy,hello,ask,notice,stopped,puzzled,huff,purr,dizzy,dance,look:function*(){yield*sit(3)},run:zoom,
+const DEEDS={sit,wash,scratch,stretch,yawn:stretch,loaf,nap,flop,roll,chase:circle,zoom,walk,climb,play,type,sniff,joy,hello,ask,nag,fret,ready,thanks,notice,stopped,puzzled,huff,purr,dizzy,dance,look:function*(){yield*sit(3)},run:zoom,
   leap:function*(){const[lo,hi]=limits();yield*jump(clamp(b.at.x+(right()?1:-1)*some(1.5,3),lo,hi),b.at.y,some(.6,1.2))},hunt:function*(){yield*stalk(pointer)},bat:function*(){side(pointer()[0]>b.at.x,.6);yield*bat(pointer,4)}};
 /* Its own will. When the person lets it think and it has a brain, now and then
    it asks what it wants to do next, and gets back a thought and a few moves: the
@@ -213,10 +231,11 @@ function decided(v){asking=0;if(!v||!Array.isArray(v.moves)||!v.moves.length)ret
   if(v.thought){Soul.thought(soul,v.thought);note(`you thought: "${v.thought}"`);host.keep?.()}
   if(b.pin||away()||host.talking()||asleep)return;
   if(QUICK.has(name)||b.mode!=='ground')then=['will',v.moves];else start('will',v.moves)}
-const QUICK=new Set(['ask','joy','hello','huff','dizzy','puzzled','stopped','purr']);
+const QUICK=new Set(['ask','nag','fret','ready','thanks','joy','hello','huff','dizzy','puzzled','stopped','purr']);
 function start(n,...a){if(!DEEDS[n])return;if(n==='bat'||n==='hunt')felt('play');if(n==='climb')felt('climb');asleep=false;if(laptop&&n!=='type')laptop.until??=now+.3;if(name==='play'&&ball)ball.until=now+1;name=n;deed=DEEDS[n](...a);aim=null;w.reach=[null,null,null,null];w.tilt=w.nod=0;b.hurry=false;to.mouth=to.puff=0;wake()}
 
 /* What to do next: what it needs most, with some chance in it. */
+function welcome(){note('they came back to the computer');felt('back');asleep=false;start(bond()>.5?'joy':'hello');host.back?.()}
 let last='';
 function next(){
   wish();
@@ -238,7 +257,7 @@ const nearest=()=>{const g=touchAt();let m=9,i=0;for(let k=0;k<b.N;k++){const d=
 function feature(dt){
   const k=1-Math.exp(-dt*14),m=mouse,seen=now-m.at<6;
   for(let i=0;i<2;i++){face.ears[i][0]+=(to.ear[0]-face.ears[i][0])*k*.7;face.ears[i][1]+=(to.ear[1]-face.ears[i][1])*k*.7}
-  face.pupil+=(clamp(to.pupil+(m.play>.4?.3:0),0,1)-face.pupil)*k*.5;face.smile+=(to.smile-face.smile)*k;face.puff+=(to.puff-face.puff)*k;face.mouth+=(to.mouth-face.mouth)*Math.min(1,k*1.6);
+  face.pupil+=(clamp(to.pupil+(m.play>.4?.3:0),0,1)-face.pupil)*k*.5;face.smile+=(to.smile-face.smile)*k;face.puff+=(to.puff-face.puff)*k;face.mouth+=(to.mouth-face.mouth)*Math.min(1,k*1.6);if(cry){const u=(now-cry.t)/cry.s;if(u<1)face.mouth=Math.max(face.mouth,cry.wide*Math.sin(clamp(u*1.1,0,1)*PI)**.7);else cry=null}
   let lid=to.lid;if(now>blink){if(now>blink+.16)blink=now+some(1.6,5);lid*=.02}if(slow>0){slow-=dt*.75;lid*=1-Math.sin(clamp(1-slow,0,1)*PI)**.6}
   for(let i=0;i<2;i++)face.lids[i]+=(lid-face.lids[i])*Math.min(1,dt*32);
   // Eyes go first, the head follows.
@@ -304,7 +323,8 @@ const wake=()=>{clearTimeout(timer);cancelAnimationFrame(raf);raf=requestAnimati
    asleep, and two when nobody is here. */
 let every=0;
 function again(){const lively=b.pin||b.mode!=='ground'||b.speed>.3||b.motion>.2||ball||mouse.near||name==='purr'||name==='type'||kits.some(c=>c.run||c.b.mode!=='ground');
-  every=lively?0:CALM||away()?.45:asleep?1/15:1/30;
+  const tells=QUICK.has(name)||!!cry; // what it has to say is seen properly, even from across the room
+  every=lively?0:!tells&&(CALM||away())?.45:asleep?1/15:1/30;
   if(every>.2)timer=setTimeout(()=>{raf=requestAnimationFrame(frame)},every*1000);else raf=requestAnimationFrame(frame)}
 /* Whatever goes wrong in one frame, the next one comes: an animal that stops
    for good leaves only its badge, hanging where its head was. What went wrong is
@@ -323,12 +343,13 @@ function live(dt){
   kits.forEach((c,i)=>kitten(c,i,Math.min(dt,.12)));host.moved(spot(),{up:b.mode!=='ground',speed:b.speed});render()} // placed first, then drawn there
 function think(dt){need(dt);
   const m=mouse;m.play=Math.max(0,m.play-dt*.5);const d=hyp(X(m.x)-b.x[6],Y(m.y)-b.x[7]);m.near=d<1.7&&now-m.at<4;m.d=d;
-  if(b.pin){w.posture='hang';w.speed=0;aim=person();return}
-  if(b.mode==='air'&&!['leap','climb','joy','hunt','play','will'].includes(name)&&name!=='fall'){name='fall';deed=fall()}
+  if(b.pin){w.posture='hang';w.speed=0;aim=person();if(purring){purring=false;host.purr?.(false)}return}
+  if(b.mode==='air'&&!['leap','climb','joy','ready','hunt','play','will'].includes(name)&&name!=='fall'){name='fall';deed=fall()}
   // Teased with the mouse, it can't help itself.
   if(m.play>.75&&!CALM&&!asleep&&!host.talking()&&!QUICK.has(name)&&name!=='bat'&&name!=='hunt'&&b.mode==='ground'){m.play=.2;if(d<1.6)start('bat');else if(d<5&&roam&&Y(m.y)<b.at.y+2)start('hunt')}
-  if(m.near&&b.speed>.5&&!['bat','hunt','fall','zoom','climb','leap','joy','will'].includes(name))start('sit',4);
+  if(m.near&&b.speed>.5&&!['bat','hunt','fall','zoom','climb','leap','joy','ready','nag','fret','will'].includes(name))start('sit',4);
   if(!deed||deed.next().done){deed=null;if(then){const n=then;then=null;start(...n)}else next()}
+  const pr=name==='purr'&&now<calmTo;if(pr!==purring){purring=pr;host.purr?.(pr,pan())}
   w.gaze=aim||watchIt}
 /* The edge it stands on is a line, and the camera looks down on it a little: what
    stands further forward draws lower. The edge is put at the front of what is on it,
@@ -345,7 +366,7 @@ b.onland=v=>{feel.play-=.02;hatV[0]+=v*.2;if(v>26&&name==='fall'){start('dizzy')
 return{b,feel,face,mouse,
   size(s,wide,high){S=s;const d=devicePixelRatio||1;fur.size(Math.round(wide*d),Math.round(high*d));world()},
   screen(v){scr={...v};world()},
-  key(){const back=away()&&placed;keyAt=now;keys++;if(back){note('they came back to the computer');felt('back');asleep=false;start(bond()>.5?'joy':'hello')}if(['sit','loaf','type'].includes(name))wake()},saving(v){low=v},sense,
+  key(){const back=away()&&placed;keyAt=now;keys++;if(back)welcome();if(['sit','loaf','type'].includes(name))wake()},saving(v){low=v},sense,
   windows(l){const was=on();const top=l[0],fresh=known.size&&l.find(q=>!known.has(q.id));known=new Set(l.map(q=>q.id));
     if(top&&top.id!==front){const first=front==null;front=top.id;frontApp=top.app;if(!first&&!asleep&&!CALM&&b.mode==='ground'&&!b.pin&&!host.talking()&&now-stood>8&&['sit','loaf','wash','look','sniff'].includes(name)){stood=now;start('notice',fresh||top)}}
     if(was?.id&&!l.some(q=>q.id===was.id))note(`the ${was.app||''} window under you went away and you fell`);
@@ -360,13 +381,17 @@ return{b,feel,face,mouse,
   thinks(v){mayThink=!!v},plan:decided,
   crew,roam(v){roam=v;if(!v&&['walk','climb','play','zoom','leap','hunt'].includes(name))start('sit')},
   work(v){if(v&&!work&&!QUICK.has(name))then=['type'];work=v},
-  cursor(x,y){const t=clock(),dt=Math.max(.01,t-mouse.at),v=hyp(x-mouse.x,y-mouse.y)/dt/S;const back=t-Math.max(mouse.at,keyAt)>AWAY;if(dt<.4&&mouse.d<4.5){const turn=Math.sign(x-mouse.x);if(v>7&&turn!==mouse.turn)mouse.play=Math.min(1,mouse.play+.22);mouse.turn=turn||mouse.turn}mouse.x=x;mouse.y=y;mouse.at=t;if(back&&placed){note('they came back to the computer');felt('back');asleep=false;start(bond()>.5?'joy':'hello')}},
+  cursor(x,y){const t=clock(),dt=Math.max(.01,t-mouse.at),v=hyp(x-mouse.x,y-mouse.y)/dt/S;const back=t-Math.max(mouse.at,keyAt)>AWAY;if(dt<.4&&mouse.d<4.5){const turn=Math.sign(x-mouse.x);if(v>7&&turn!==mouse.turn)mouse.play=Math.min(1,mouse.play+.22);mouse.turn=turn||mouse.turn}mouse.x=x;mouse.y=y;mouse.at=t;if(back&&placed)welcome()},
   do(n){before=name||before;if(asleep&&n!=='nap')asleep=false;if(b.pin)return;start(n)},can:n=>n in DEEDS,doing:()=>name,asleep:()=>asleep,
   stroke(){calmTo=now+1.1;felt('stroke');if(name!=='purr')note('they stroked you');if(asleep)return;if(name!=='purr'&&!b.pin&&b.mode==='ground')start('purr')},
-  poke(){const[i]=nearest(),s=Math.sign(b.x[i*3]-X(mouse.x))||1;b.impulse(i,s*9,3,-5);to.ear=[1,-.3];note(i>=b.TAIL?'they pulled your tail':'they poked you');felt(i>=b.TAIL?'tail':'poke');if(asleep)start('stretch');else if(i>=b.TAIL){start('huff')}else if(name!=='type')start(Math.random()<.4?'hello':'sit',3)},
+  poke(){const[i]=nearest(),s=Math.sign(b.x[i*3]-X(mouse.x))||1;b.impulse(i,s*9,3,-5);to.ear=[1,-.3];note(i>=b.TAIL?'they pulled your tail':'they poked you');felt(i>=b.TAIL?'tail':'poke');if(asleep)start('stretch');else if(i>=b.TAIL){start('huff')}else if(name!=='type')start(Math.random()<.4?'hello':'sit',3);if(i<b.TAIL&&Math.random()<.5)say('trill')},
   grab(x,y){deed=null;name='held';asleep=false;laptop&&(laptop.until=now+.2);ball&&(ball.until=now+.2);b.grab([X(x),Y(y),0]);hold('hang',{ear:[.8,-.2],pupil:.8,sway:.1});w.yaw=right()?1.1:PI-1.1;wake()},
   drag(x,y){if(b.pin){b.pin[0]=X(x);b.pin[1]=Y(y)}},
   drop(vx,vy,hard){if(hard||hyp(vx,vy)>500)felt(hard?'shaken':'thrown');note(hard?'they shook you until you were dizzy':hyp(vx,vy)>500?'they threw you through the air':'they picked you up and put you down');b.release(X(vx),Y(vy));name='fall';deed=fall();if(hard)then=['dizzy'];wake()},
   box(){let a=1e9,c=-1e9,d=1e9,e=-1e9;for(let i=0;i<b.N;i++){a=Math.min(a,b.x[i*3]-b.R[i]);c=Math.max(c,b.x[i*3]+b.R[i]);d=Math.min(d,b.x[i*3+1]-b.R[i]);e=Math.max(e,b.x[i*3+1]+b.R[i])}e+=.25;return[a*S,-e*S,(c-a)*S,(e-d)*S]},
   over(x,y){mouse.x=x;mouse.y=y;return nearest()[1]<.34},
-  head:()=>[b.x[12]*S,-(b.x[13]+.62)*S],flank:()=>flank,last:()=>{const c=kits[kits.length-1];return c&&!c.new?[c.b.x[12]*K*S,-c.b.at.y*K*S]:null},spot,wake,frame,away,aloft:()=>b.mode==='ground'&&!!on()?.id}};
+  head:()=>[b.x[12]*S,-(b.x[13]+.62)*S],flank:()=>flank,
+  // The kittens can be touched too: where each is, and a hop when it is.
+  kits:()=>kits.filter(c=>!c.new).map(c=>{const q=c.b;let a=1e9,z=-1e9,d=1e9,e=-1e9;for(let i=0;i<q.N;i++){if(i<q.TAIL){a=Math.min(a,q.x[i*3]-q.R[i]);z=Math.max(z,q.x[i*3]+q.R[i])}d=Math.min(d,q.x[i*3+1]-q.R[i]);e=Math.max(e,q.x[i*3+1]+q.R[i])}return[a*K*S,-(e+.3)*K*S,(z-a)*K*S,(e+.3-d)*K*S]}),
+  tap(i){const c=kits.filter(q=>!q.new)[i];if(!c)return;if(c.b.mode==='ground'&&!CALM){c.b.want.posture='fly';c.b.hurry=true;c.b.leap(c.b.at.x,c.b.at.y,.45)}host.say?.('mew','',pan());wake()},
+  last:()=>{const c=kits[kits.length-1];return c&&!c.new?[c.b.x[12]*K*S,-c.b.at.y*K*S]:null},spot,wake,frame,away,aloft:()=>b.mode==='ground'&&!!on()?.id}};

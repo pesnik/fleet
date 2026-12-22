@@ -348,6 +348,45 @@ pub fn since_key() -> Option<f64> {
     None
 }
 
+/// Whether somebody is using a microphone, as in a meeting: then the pet makes no
+/// sound. This asks the system if one is on; it never listens. Elsewhere than on
+/// a Mac Fleet can't tell.
+#[cfg(target_os = "macos")]
+pub fn mic_in_use() -> bool {
+    #[repr(C)]
+    struct Address(u32, u32, u32);
+    #[link(name = "CoreAudio", kind = "framework")]
+    extern "C" {
+        fn AudioObjectGetPropertyData(
+            of: u32,
+            address: *const Address,
+            qualifier_size: u32,
+            qualifier: *const std::ffi::c_void,
+            size: *mut u32,
+            data: *mut u32,
+        ) -> i32;
+    }
+    let ask = |of: u32, what: &[u8; 4]| {
+        // Scope "glob", the main element.
+        let at = Address(u32::from_be_bytes(*what), u32::from_be_bytes(*b"glob"), 0);
+        let (mut size, mut v) = (4u32, 0u32);
+        // SAFETY: both properties are one u32, which is what `size` says.
+        let r =
+            unsafe { AudioObjectGetPropertyData(of, &at, 0, std::ptr::null(), &mut size, &mut v) };
+        (r == 0).then_some(v)
+    };
+    // The system object (1) knows the default input, which knows if it runs.
+    ask(1, b"dIn ")
+        .filter(|mic| *mic != 0)
+        .and_then(|mic| ask(mic, b"gone"))
+        .is_some_and(|on| on != 0)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn mic_in_use() -> bool {
+    false
+}
+
 /// The computer is saving its battery.
 pub fn saving_power() -> bool {
     #[cfg(target_os = "macos")]

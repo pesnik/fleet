@@ -1044,6 +1044,9 @@ fn main() {
                                 roam.set_checked(prefs_now.pet_roam);
                                 if let Some(p) = &the_pet {
                                     p.prefer(&prefs_now);
+                                    if key == "pet_voice" && prefs_now.pet_voice != "off" {
+                                        p.meow();
+                                    }
                                     if key == "pet_roam" && !prefs_now.pet_roam {
                                         // From now on, here is its place.
                                         prefs_now.pet_at = Some(p.at());

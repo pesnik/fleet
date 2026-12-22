@@ -290,9 +290,11 @@ One mood for everything, the most urgent first:
 
 | Mood | When | What it does |
 |---|---|---|
-| **Needs you** | A question or permission is waiting | Raises a paw, with a question mark; the bubble names the work |
-| **Stopped** | Work hit a limit, or went quiet | Flops over; the bubble has the way out |
-| **Running low** | Running work probably won't fit | Looks around; suggests a hand-over point |
+| **Needs you** | A question or permission is waiting | Raises a paw and meows, with a question mark; the bubble names the work. Unanswered, it stands up and paws at the screen after 3, 10 and 30 minutes, then leaves it to its number |
+| **Stopped** | Work hit a limit, or went quiet | Yawns, a long low call, and flops over; the bubble has the way out |
+| **Running low** | Running work probably won't fit | Paces, ears back; suggests a hand-over point |
+| **Can go on** | The limit that stopped it is over | Stretches, then hops |
+| **Seen to** | You answered | A slow blink, and a heart |
 | **Working** | Agents are busy and fine | Spells of typing, music or juggling, with breaks |
 | **Done** | Something finished | Hops, with stars |
 | **Resting** | Nothing running | Only breaks, and naps |
@@ -345,7 +347,17 @@ change. Repeated dismissals offer a rule: "Stop suggesting personal for this pro
   feet (dizzy, if shaken).
 - Only the pet and its bubble take the mouse. Clicks around them go to what is
   behind.
-- It never takes the keyboard, makes a sound, or covers a full-screen app. It
+- Each new matter gets its own reaction, also when an older one is still open.
+  When you come back to the computer it greets you, then tells what waits.
+- Click a kitten: it hops, and the bubble tells about its piece of work.
+- **Its voice** (`pet/voice.js`) is off until you choose it: "Needs you"
+  (a question, a stop, little left, can go on) or "Chatty" (also greetings,
+  purring, hissing, and something finished). The sounds are recordings of real
+  cats in the public domain (`pet/sounds/README.md`), at a pitch of its own for
+  every cat, and come from its side of the screen. It is silent in a quiet hour
+  and, on a Mac, while a microphone is in use: Fleet asks the system whether one
+  is on and never listens. The sound device is let go after each sound.
+- It never takes the keyboard, or covers a full-screen app. It
   follows Focus modes and Reduce Motion, and has "Quiet for an hour".
 - While the pet is on, Fleet's notifications are off: one voice, not two.
 - Off by default. Offered once, after Fleet has first helped with a stopped

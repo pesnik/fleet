@@ -7,7 +7,7 @@ html,body{margin:0;height:100%;background:none;overflow:hidden}
 body{font:12.5px/1.35 var(--font);color:var(--label);-webkit-font-smoothing:antialiased;-webkit-user-select:none;user-select:none;cursor:default}
 body>*{position:absolute}
 canvas{left:0;top:0;pointer-events:none}#pet{will-change:transform}
-#hit{left:0;top:0;cursor:grab;touch-action:none}#hit.held{cursor:grabbing}
+#hit{left:0;top:0;cursor:grab;touch-action:none}#hit.held{cursor:grabbing}.kit{left:0;top:0;cursor:pointer}
 
 /* The bubble is a card: opaque, so it reads over any wallpaper. */
 #bubble{width:272px;padding:11px 12px;background:var(--card);border-radius:var(--r-card);z-index:2;
@@ -42,10 +42,10 @@ button.more:hover{color:var(--label)}
 </style></head>
 <body>
 <canvas id="pet"></canvas><span id="more" hidden></span>
-<div id="hit" role="button" aria-label="Fleet"></div>
+<div id="kits"></div><div id="hit" role="button" aria-label="Fleet"></div>
 <span id="count" hidden></span><div id="bubble" hidden><div id="body" role="status"></div><form id="ask" hidden><input maxlength="500" autocomplete="off" spellcheck="false" aria-label="Talk to it" placeholder="Say something…"></form></div>
 <div id="over"></div>
-<script>/*BODY*/</script><script>/*FUR*/</script><script>/*SOUL*/</script><script>/*ALIVE*/</script>
+<script>/*BODY*/</script><script>/*FUR*/</script><script>/*SOUL*/</script><script>/*VOICE*/</script><script>/*ALIVE*/</script>
 <script>
 const KIND='/*KIND*/',FOLD=15,CALM=matchMedia('(prefers-reduced-motion: reduce)').matches; // seconds until the bubble folds
 const $=s=>document.querySelector(s),clamp=(v,a,b)=>Math.max(a,Math.min(b,v)),now=()=>performance.now()/1000;
@@ -60,7 +60,8 @@ const petEl=$('#pet'),hit=$('#hit'),bubble=$('#bubble'),more=$('#more'),over1=$(
    square stays at (ox, oy). The animal itself lives in `pet/alive.js`. */
 let think=false,f=0,ox=0,oy=0,CW=0,CH=0,at=null,left=false,below=false,scr={x:0,y:0,w:0,h:0},win={x:0,y:0},o=null,cap=false,showCrew=true,ready=false;
 const p={x:0,y:0},MID=.47,FEET=.93,TALL=1.6,RISE=.45; // of f: middle, feet, the picture's height, and its middle above the feet. The picture ends .35 below the feet, inside the window
-const it=Alive({canvas:petEl,kind:KIND,keep,fault:m=>send('fault',{m:String(m).slice(0,600)}),think:v=>send('think',v),cap:()=>cap,talking:()=>open||listening,emote,moved,origin:()=>at?[win.x+at.x,win.y+at.y]:[p.x+f*MID,p.y+f*(FEET-RISE)]});
+const voice=Voice({sounds:/*SOUNDS*/{},fault:m=>send('fault',{m:m.slice(0,600)})});
+const it=Alive({canvas:petEl,kind:KIND,keep,fault:m=>send('fault',{m:String(m).slice(0,600)}),think:v=>send('think',v),cap:()=>cap,talking:()=>open||listening,emote,moved,say:(word,why,pan)=>voice.say(word,{why,pan}),purr:(on,pan)=>voice.purr(on,pan),back,origin:()=>at?[win.x+at.x,win.y+at.y]:[p.x+f*MID,p.y+f*(FEET-RISE)]});
 
 let sent='',sentAt=0,far=0;
 /* It moved. Its window stays where it is; the picture goes to it in the same
@@ -82,10 +83,20 @@ function moved([x,y],{up}){
   follow()}
 const inWindow=([x,y])=>[x-win.x,y-win.y];
 /* Its body is what you can touch; everything else lets the mouse through. */
-let was=[0,0,0,0],seen=0;
+let was=[0,0,0,0],seen=0,kin=0,spots=[];
+/* So are its kittens: each is a piece of work, and a click on one tells about it. */
+const nursery=$('#kits');
+function kittens(){const l=it.kits().map(([x,y,w,h])=>[...inWindow([x,y]),w,h]);
+  if(l.length===spots.length&&l.every((r,i)=>r.every((v,k)=>Math.abs(v-spots[i][k])<=3)))return;
+  spots=l;while(nursery.children.length<l.length){const e=document.createElement('div');e.className='kit';e.setAttribute('role','button');nursery.append(e)}
+  [...nursery.children].forEach((e,i)=>{const r=l[i];e.hidden=!r;if(r){e.style.transform=`translate(${r[0]}px,${r[1]}px)`;e.style.width=r[2]+'px';e.style.height=r[3]+'px'}});hot()}
+nursery.onclick=e=>{const i=[...nursery.children].indexOf(e.target);if(i<0||!o)return;it.tap(i);
+  const of=k=>o.suggestions.filter(s=>s.situation===k),w=o.waiting||0,s=o.stopped||0,t=i<w?of('needs_you')[i]:i<w+s?of('stopped')[i-w]:null;
+  chat=null;listen(false);sel=t?t.id:null;note=t?null:i<w?['It waits for you','You put this off. Its session is in Fleet, under Work.']:i<w+s?['It stopped at a limit','You put this off. Its session is in Fleet, under Work.']:[`${o.working} working`,'Nothing to do for you here.'];show(true)};
 function follow(){
   const b=it.box(),[x,y]=inWindow(b),r=[x,y,b[2],b[3]],t=now();
   if(t-seen>.05&&r.some((v,i)=>Math.abs(v-was[i])>3)){seen=t;was=r;hit.style.transform=`translate(${x}px,${y}px)`;hit.style.width=b[2]+'px';hit.style.height=b[3]+'px';hot()}
+  if(t-kin>.12){kin=t;kittens()}
   const h=inWindow(it.head()),c=$('#count');if(!c.hidden)c.style.transform=`translate(${h[0]+f*.06}px,${h[1]-4}px)`;
   if(!more.hidden){const l=it.last();if(l){const q=inWindow(l);more.style.transform=`translate(${q[0]+(it.flank()>0?f*.14:-f*.14-24)}px,${q[1]-24}px)`}}}
 // A sign over its head.
@@ -107,7 +118,8 @@ function letGo(e,off){const g=grab;grab=null;rub=0;hit.classList.remove('held');
 hit.onpointerup=e=>letGo(e,false);hit.onpointercancel=e=>letGo(e,true);hit.onpointerleave=()=>rub=0;
 
 /* The bubble: one suggestion at a time, with its steps. */
-let open=false,top1=null,note=null,fold=0,over=false;
+let open=false,told=new Set,sel=null,note=null,fold=0,over=false; // told: what it has already said; sel: what the bubble is about
+const about=()=>o?.suggestions.find(s=>s.id===sel)||o?.suggestions[0];
 function summary(){
   if(!o)return ['Looking around…',''];
   const n=[o.working&&`${o.working} working`,o.stopped&&`${o.stopped} stopped at a limit`,o.waiting&&`${o.waiting} waiting for you`].filter(Boolean);
@@ -117,7 +129,7 @@ function card(){
   const s=o?.suggestions||[],n=s.length,c=$('#count');c.hidden=!n||open;c.textContent=n;
   bubble.hidden=!open;form.hidden=!mind;
   if(open){
-    const t=s[0];let h='<button id="fold" aria-label="Fold">–</button>';
+    const t=about();let h='<button id="fold" aria-label="Fold">–</button>';
     if(note)h+=`<b>${esc(note[0])}</b><p>${esc(note[1])}</p>`;
     else if(chat)h+=`<p class="you">${esc(chat.you)}</p>`+(chat.say==null?'<div class="dots" aria-label="Thinking"><i></i><i></i><i></i></div>':`<p class="says">${esc(chat.say)}</p>`)+(chat.step?`<div class="row"><button class="pri" data-offer title="${esc(chat.step.label)}">${esc(chat.step.short||chat.step.label)}</button></div>`:'');
     else if(t)h+=`<b title="${esc(t.title)}">${esc(t.title)}</b><p>${esc(t.why)}</p><div class="row">${t.choices.map((c,i)=>`<button class="${i?'':'pri'}" data-step="${c.step}">${esc(c.label)}</button>`).join('')||'<button data-step="wait">OK</button>'}${n>1?`<button class="more" data-panel>${n-1} more</button>`:''}</div>`;
@@ -130,14 +142,14 @@ function card(){
   hot();
 }
 function later(){clearTimeout(fold);fold=setTimeout(()=>{if(over||chat?.say===null||input.value)return later();show(false)},(chat?3:1)*FOLD*1000)}
-function show(v){open=v;if(!v){note=chat=null;listen(false)}card();if(v)later();else clearTimeout(fold)}
+function show(v){open=v;if(!v){note=chat=sel=null;listen(false)}card();if(v)later();else clearTimeout(fold)}
 bubble.onmouseenter=()=>over=true;bubble.onmouseleave=()=>over=false;
 bubble.onclick=e=>{
   const b=e.target.closest('button');if(!b)return;
   if(b.id==='fold')return show(false);
   if('offer' in b.dataset){send(chat.step.kind==='panel'?'panel':'offer');return show(false)}
   if('panel' in b.dataset){send('panel');return show(false)}
-  send('step',{id:o.suggestions[0].id,step:b.dataset.step});show(false);
+  const t=about();if(t)send('step',{id:t.id,step:b.dataset.step});show(false);
 };
 
 /* Talking. Fleet passes it to the brain the person chose, and says which steps
@@ -157,25 +169,38 @@ const WORDS={dance:'dance',play:'play',run:'run',climb:'climb',roll:'roll',sleep
 const perform=a=>WORDS[a]&&it.do(WORDS[a]);
 
 // Only these places take the mouse; clicks elsewhere go to what is behind.
-function hot(){const r=[was];if(open)r.push([bubble.offsetLeft,bubble.offsetTop,272,bubble.offsetHeight]);send('hot',{r})}
+function hot(){const r=[was,...spots];if(open)r.push([bubble.offsetLeft,bubble.offsetTop,272,bubble.offsetHeight]);send('hot',{r})}
 
-const ACT={needs_you:'ask',stopped:'stopped',running_low:'look',can_go_on:'joy'};
+const ACT={needs_you:'ask',stopped:'stopped',running_low:'fret',can_go_on:'ready'};
+/* Something waits and nobody came: it asks again after 3, 10 and 30 minutes, and
+   then leaves it to its number. Not while the person is away: it tells them when
+   they are back. */
+const AGAIN=[3,10,30];let hush=false,asked=0,times=0;
+const waits=()=>o?.suggestions.find(s=>s.situation==='needs_you');
+const free=()=>!hush&&!chat&&!listening&&!grab;
+setInterval(()=>{if(!waits()){times=0;return}if(times<AGAIN.length&&now()-asked>AGAIN[times]*60&&free()&&!open&&!it.away()){times++;it.do('nag')}},5000);
+function back(){const t=waits();if(t)setTimeout(()=>{if(waits()&&free()&&!open){sel=waits().id;it.do('ask');show(true)}},2600)}
 /* Its soul is kept by the app: a moment after something worth keeping, every
    minute, and when the page goes. */
 let keeping=0;
 function keep(){clearTimeout(keeping);keeping=setTimeout(()=>{const s=it.kept();if(s)send('soul',{v:s})},1500)}
 setInterval(keep,60e3);addEventListener('pagehide',()=>{const s=it.kept();if(s)send('soul',{v:s})});
 window.pet={
-  soul(v){if(!it.name())it.soul(v)}, // once: the app sends it again whenever the animal lands, and the one in the page is newer
+  soul(v){if(!it.name())it.soul(v);voice.whose(it.name())}, // once: the app sends it again whenever the animal lands, and the one in the page is newer
   update(v,quiet){
-    const old=o;o=v;muster();it.work(v.working);
-    const id=v.suggestions[0]?.id??null,fresh=id&&id!==top1;top1=id;
+    const old=o;o=v;hush=!!quiet;voice.quiet(hush);muster();it.work(v.working);
+    // The most urgent of what is new, even when something older is still open.
+    const fresh=v.suggestions.find(s=>!told.has(s.id));told=new Set(v.suggestions.map(s=>s.id));
+    if(sel&&!told.has(sel))sel=null;
+    if(fresh?.situation==='needs_you'){asked=now();times=0}
     // It doesn't talk over a conversation: the number shows once that is over.
-    if(fresh&&!quiet&&!chat&&!listening){it.do(ACT[v.suggestions[0].situation]||'look');show(true)}
+    if(fresh&&free()){it.do(ACT[fresh.situation]||'look');if(!(open&&over)){note=null;sel=fresh.id;show(true)}else card()}
     else{
-      // Something finished, and nothing went wrong.
-      if(old&&!quiet&&v.working<old.working&&v.waiting<=old.waiting&&v.stopped<=old.stopped)it.do('joy');
-      if(open&&!id&&!note&&!chat&&!listening&&old?.suggestions.length)open=false;card();
+      if(old&&free()){
+        // The person saw to something; or something finished, and nothing went wrong.
+        if(v.waiting<old.waiting)it.do('thanks');
+        else if(v.working<old.working&&v.waiting<=old.waiting&&v.stopped<=old.stopped)it.do('joy')}
+      if(open&&!v.suggestions.length&&!note&&!chat&&!listening&&old?.suggestions.length)open=false;card();
     }
   },
   place(v){Object.assign(scr,v.screen);win={x:v.window.x,y:v.window.y};it.screen(scr);
@@ -183,10 +208,11 @@ window.pet={
     at=null;if(f!==v.f){f=v.f;CW=Math.round(f*5.4);CH=Math.round(f*TALL);it.size(f/2.4,CW,CH);petEl.style.width=CW+'px';petEl.style.height=CH+'px';over1.style.fontSize=f*.15+'px'}
     if(!ready){ready=true;p.x=v.x;p.y=v.y;left=v.x+f*MID<scr.x+scr.w/2;it.put(v.x+f*MID,v.y+f*FEET,left);muster();lookAround()}
     sent='';card();it.wake()},
-  prefs(v){showCrew=v.crew;cap=v.cap;think=!!v.think;it.roam(v.roam);it.thinks(think&&mind);muster()},
+  prefs(v){showCrew=v.crew;cap=v.cap;think=!!v.think;voice.mode(v.voice||'off');it.roam(v.roam);it.thinks(think&&mind);muster()},
   plan(v){it.plan(v.ok?v.data:null)},
   bounds(v){Object.assign(scr,v);it.screen(scr)},
-  around(v){it.saving(v.saving);it.windows(v.windows)},
+  meow(){voice.say('ask',{sure:true})}, // what it sounds like, when the person chooses it
+  around(v){it.saving(v.saving);voice.busy(v.mic);it.windows(v.windows)},
   key(){it.key()},
   cursor(x,y){it.cursor(x,y)},
   mind(v){if(mind!==v){mind=v;card()}it.thinks(think&&mind)},

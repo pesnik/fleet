@@ -24,11 +24,24 @@ use crate::{fleet_bin, UserEvent, HTML};
 
 const PAGE: &str = include_str!("pet.html");
 /// The animal: its body, its fur, its soul, and what it does. In this order.
-const ANIMAL: [(&str, &str); 4] = [
+const ANIMAL: [(&str, &str); 5] = [
     ("/*BODY*/", include_str!("pet/body.js")),
     ("/*FUR*/", include_str!("pet/fur.js")),
     ("/*SOUL*/", include_str!("pet/soul.js")),
+    ("/*VOICE*/", include_str!("pet/voice.js")),
     ("/*ALIVE*/", include_str!("pet/alive.js")),
+];
+/// What it can be heard with (`pet/sounds/README.md`).
+const SOUNDS: [(&str, &[u8]); 9] = [
+    ("meow1", include_bytes!("pet/sounds/meow1.mp3")),
+    ("meow2", include_bytes!("pet/sounds/meow2.mp3")),
+    ("meow3", include_bytes!("pet/sounds/meow3.mp3")),
+    ("low", include_bytes!("pet/sounds/low.mp3")),
+    ("trill", include_bytes!("pet/sounds/trill.mp3")),
+    ("mew1", include_bytes!("pet/sounds/mew1.mp3")),
+    ("mew2", include_bytes!("pet/sounds/mew2.mp3")),
+    ("hiss", include_bytes!("pet/sounds/hiss.mp3")),
+    ("purr", include_bytes!("pet/sounds/purr.mp3")),
 ];
 /// The square around the character, in character heights: room for its tail and
 /// for what it plays with.
@@ -46,9 +59,27 @@ fn page(kind: &str) -> String {
     let page = PAGE
         .replace("/*TOKENS*/", &HTML[from..to])
         .replace("/*KIND*/", kind);
-    ANIMAL
+    let page = ANIMAL
         .iter()
-        .fold(page, |p, (slot, code)| p.replace(slot, code))
+        .fold(page, |p, (slot, code)| p.replace(slot, code));
+    let sounds: serde_json::Map<String, Value> = SOUNDS
+        .iter()
+        .map(|(name, mp3)| (name.to_string(), json!(base64(mp3))))
+        .collect();
+    page.replace("/*SOUNDS*/{}", &Value::Object(sounds).to_string())
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut s = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for c in bytes.chunks(3) {
+        let n = c.iter().fold(0u32, |n, b| n << 8 | *b as u32) << (8 * (3 - c.len()));
+        for i in 0..4 {
+            let at = (n >> (18 - 6 * i) & 63) as usize;
+            s.push(if i <= c.len() { ABC[at] as char } else { '=' });
+        }
+    }
+    s
 }
 
 /// Its soul (`pet/soul.js`): a small file in Fleet's data folder that only the
@@ -180,6 +211,8 @@ pub struct Pet {
     cursor: (f64, f64),
     /// The windows it was last told about.
     windows: Vec<shell::Place>,
+    /// Whether somebody was using the microphone when it last looked.
+    mic: bool,
     /// The person's last key press it heard of, in seconds before now.
     key: f64,
     /// When it last asked its brain what to do: a few times an hour at most.
@@ -279,6 +312,7 @@ impl Pet {
             thoughts: vec![],
             cursor: (f64::NAN, 0.0),
             windows: vec![],
+            mic: false,
             key: f64::INFINITY,
             _follower: follower,
         };
@@ -318,8 +352,13 @@ impl Pet {
     pub fn prefer(&self, s: &Settings) {
         self.js(&format!(
             "pet.prefs({})",
-            json!({"crew": s.pet_crew, "roam": s.pet_roam, "cap": s.pet_cap, "think": s.pet_think})
+            json!({"crew": s.pet_crew, "roam": s.pet_roam, "cap": s.pet_cap, "think": s.pet_think, "voice": s.pet_voice})
         ));
+    }
+
+    /// Let the person hear what they chose.
+    pub fn meow(&self) {
+        self.js("pet.meow()");
     }
 
     /// Its window covers the screen it is on.
@@ -475,8 +514,8 @@ impl Pet {
     /// The page asks what there is to stand on: the windows on the screen, the
     /// front one first.
     pub fn look_for_windows(&mut self) {
-        let now = shell::windows();
-        if now != self.windows {
+        let (now, mic) = (shell::windows(), shell::mic_in_use());
+        if now != self.windows || mic != self.mic {
             let all: Vec<Value> = now
                 .iter()
                 .map(|p| {
@@ -486,9 +525,10 @@ impl Pet {
                     v
                 })
                 .collect();
-            let around = json!({"windows": all, "saving": shell::saving_power()});
+            let around = json!({"windows": all, "saving": shell::saving_power(), "mic": mic});
             self.js(&format!("pet.around({around})"));
             self.windows = now;
+            self.mic = mic;
         }
     }
 
@@ -562,6 +602,21 @@ mod tests {
             assert!(!code.contains("</script"));
         }
         assert!(page.contains("KIND='grey'"));
+        assert!(!page.contains("/*SOUNDS*/"));
+        for (name, mp3) in SOUNDS {
+            assert!(
+                ANIMAL[3].1.contains(&format!("'{name}'")),
+                "{name} is never heard"
+            );
+            assert!(page.contains(&format!("\"{name}\":\"")) && mp3.len() < 24 * 1024);
+        }
+        assert_eq!(
+            ["", "f", "fo", "foo", "foob"].map(|s| base64(s.as_bytes())),
+            ["", "Zg==", "Zm8=", "Zm9v", "Zm9vYg=="]
+        );
+        for how in crate::settings::PET_VOICE {
+            assert!(ANIMAL[3].1.contains(&format!("'{how}'")), "{how}");
+        }
     }
 
     #[test]

@@ -17,6 +17,8 @@ pub const LOW: f64 = 80.0;
 pub const REFRESH: &[u64] = &[5, 15, 30, 0];
 /// The pet's size: fitted to the screen, or a step smaller or larger.
 pub const PET_SIZE: &[&str] = &["small", "auto", "large"];
+/// When it can be heard.
+pub const PET_VOICE: &[&str] = &["off", "needs", "all"];
 /// Which character it is.
 pub const PET_KIND: &[&str] = &["calico", "ginger", "grey", "black", "persian"];
 /// The accent colour: Fleet's own violet, or the system's.
@@ -38,6 +40,8 @@ pub struct Settings {
     pub pet_cap: bool,
     /// With a brain, it decides what to do next itself, now and then.
     pub pet_think: bool,
+    /// When it can be heard: never, when work needs the person, or always.
+    pub pet_voice: String,
     pub pet_size: String,
     pub pet_at: Option<(f64, f64)>,
 }
@@ -55,6 +59,7 @@ impl Default for Settings {
             pet_roam: true,
             pet_cap: false,
             pet_think: false,
+            pet_voice: "off".into(),
             pet_size: "auto".into(),
             pet_at: None,
         }
@@ -111,6 +116,7 @@ impl Settings {
             "pet_roam": self.pet_roam,
             "pet_cap": self.pet_cap,
             "pet_think": self.pet_think,
+            "pet_voice": self.pet_voice,
             "pet_size": self.pet_size,
             "pet_at": self.pet_at,
         })
@@ -144,6 +150,13 @@ impl Settings {
                     .filter(|s| PET_KIND.contains(s))
                     .ok_or_else(bad)?;
                 self.pet_kind = s.into();
+            }
+            "pet_voice" => {
+                let s = v
+                    .as_str()
+                    .filter(|s| PET_VOICE.contains(s))
+                    .ok_or_else(bad)?;
+                self.pet_voice = s.into();
             }
             "pet_size" => {
                 let s = v
