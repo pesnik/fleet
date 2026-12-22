@@ -31,11 +31,11 @@ database) and `fleet-cli/src/machines.rs` (ssh, commands). The two-computer test
 | | `fleet account add claude:work claude:personal codex:work-codex --on X` signs several in, one after another |
 | | A report says whether tmux is there. Without it Fleet doesn't promise that work stays, and refuses `--detach` |
 
-Not built: `report --follow`, adding up token usage over
-machines, and moving a conversation from one machine to another.
+Not built: `report --follow`, and adding up token usage over machines.
 
 A machine you add is trusted about its numbers: it could say that an account of yours
-is at its limit when it isn't. It can't start, open or change anything here.
+is at its limit when it isn't. It can't start, open or change anything here. When you move a conversation from it,
+you take over what that conversation says, as with any file from there.
 
 ## 1. In short
 
@@ -376,8 +376,31 @@ On build: Claude Code's own login opens here. Fleet never sees your password or 
 - **The order:** accounts at their limit last; then where the code is, how much room the
   account has, how busy the computer is, and the agent used last in that project. Each
   suggestion lists its reasons.
-- **Not built:** bringing the code to a machine that doesn't have it. Fleet says that it
-  knows no folder there.
+
+**Moving is built** (`fleet move <session> --to <machine>`, or `here`; **Continue
+elsewhere…** in the app). Code: `fleet-cli/src/carry.rs`. It works to a machine, back, and
+between two machines through this computer.
+
+- **Each computer's own Fleet does its part** (`fleet carry`, asked over ssh): reading the
+  conversation, finding or cloning the project, keeping what arrives. The rules for files
+  hold on both ends, so a sign-in can't travel. A Fleet too old for it is named, with the
+  command that updates it.
+- **The code comes from where it is pushed.** Fleet uses the project's folder there, the
+  one on the same branch first, or clones it: from `origin`, over https or ssh, whichever
+  that machine can use. Each address is tried without a question first. A copy that is
+  there is never switched, pulled or changed.
+- **What stays behind is said** before anything happens, to the person and in the agent's
+  first message: files not committed, commits not pushed, stashes, another branch there.
+- **The whole conversation goes** where an agent can take it (Claude Code). The others get
+  a brief, as does anyone with `--fresh`. A second computer then holds what the agent has
+  read; Fleet says so first. The plan below ruled this out. People asked for exactly this,
+  and it is one conversation, picked by hand, between their own computers.
+- **Nothing is overwritten.** A conversation only grows, so one that comes back gets the
+  part it lacks. If both copies went on, Fleet refuses and offers a brief.
+- **The receiving computer reads the settings itself** (model, effort, permission mode),
+  and from another computer Fleet passes on none that lift an agent's checks.
+- **Not built:** taking along what isn't committed; closing the session that was left; and
+  whole conversations of agents other than Claude Code.
 
 What follows is the plan as written before.
 
