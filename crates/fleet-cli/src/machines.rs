@@ -753,7 +753,7 @@ pub struct Start<'a> {
     pub plan: bool,
 }
 
-fn tmux_name(name: &str) -> Result<String> {
+pub(crate) fn tmux_name(name: &str) -> Result<String> {
     let mut raw = [0u8; 2];
     getrandom::getrandom(&mut raw).map_err(|e| anyhow!("no randomness: {e}"))?;
     let slug: String = name
@@ -1309,6 +1309,7 @@ pub fn on(cmd: Cmd, name: &str) -> Result<u8> {
             plan,
             folder,
             detach,
+            json: _,
             task_file: _,
             args,
         } => {
