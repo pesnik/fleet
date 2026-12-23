@@ -1,5 +1,7 @@
 //! `fleet hook <event>`: called by the Claude Code plugin's hooks. Hooks must be
 //! quick and must never fail the agent: every error ends in silence, exit 0.
+//! They read what the last sync stored; when that is older than [`FRESH`], they
+//! start a sync in the background for the next hook instead of waiting for one.
 //!
 //! - `session-start`: adds one line of context when it matters (this account is
 //!   near or at a limit; a resumed conversation is large and its cache is cold),
@@ -12,12 +14,44 @@ use anyhow::Result;
 use chrono::Utc;
 use fleet_core::pick::{rank, Verdict};
 use fleet_core::store::{account_name, HomeStatus, Store};
-use fleet_core::LimitMode;
 use serde_json::{json, Value};
 use std::io::Read;
 use std::path::PathBuf;
 
 const BIG_CONTEXT: i64 = 150_000;
+
+/// Seconds a stored sync counts as fresh for a hook.
+const FRESH: i64 = 120;
+
+/// Start `fleet sync` in the background when the stored data is stale, unless
+/// another hook started one in the last [`FRESH`] seconds.
+fn refresh_later(store: &Store) {
+    let now = Utc::now();
+    let stale =
+        |t: Option<chrono::DateTime<Utc>>| t.is_none_or(|t| (now - t).num_seconds() > FRESH);
+    if !stale(store.last_sync().ok().flatten()) {
+        return;
+    }
+    let spawned = store
+        .get_cursor("fleet", "hook_sync_started")
+        .ok()
+        .flatten()
+        .and_then(|v| v.as_i64())
+        .and_then(|t| chrono::DateTime::from_timestamp(t, 0));
+    if !stale(spawned) {
+        return;
+    }
+    let _ = store.set_cursor("fleet", "hook_sync_started", &json!(now.timestamp()));
+    if let Ok(exe) = std::env::current_exe() {
+        use std::process::{Command, Stdio};
+        let _ = Command::new(exe)
+            .arg("sync")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+    }
+}
 
 fn config_dir() -> Option<PathBuf> {
     match std::env::var_os("CLAUDE_CONFIG_DIR") {
@@ -132,13 +166,39 @@ fn session_start_text(h: &Here, input: &Value) -> Option<String> {
     }
     if let Some((name, reason)) = &h.next {
         let sid = input["session_id"].as_str().unwrap_or("<session>");
-        let sid = &sid[..sid.len().min(8)];
+        let sid = if sid.starts_with('<') {
+            sid
+        } else {
+            &sid[..sid.len().min(8)]
+        };
         let to = crate::sh_quote(name);
         said.push(format!(
             "If work must move, the account with room is {name} ({reason}). The user decides; the command is `fleet continue {sid} --as {to} --fresh` (a new session with a brief).",
         ));
     }
     Some(said.join(" "))
+}
+
+/// The line the person sees when a session starts on an account near its limit.
+fn person_note(h: &Here) -> Option<String> {
+    let hot: Vec<String> = h
+        .windows
+        .iter()
+        .filter(|(_, p, _)| *p >= 80.0)
+        .map(|(w, p, _)| format!("{} {p:.0}%", fleet_core::model::window_name(w)))
+        .collect();
+    if hot.is_empty() {
+        return None;
+    }
+    let mut s = format!(
+        "Fleet: {} is at {}.",
+        h.account_name.as_deref().unwrap_or(&h.home),
+        hot.join(" and ")
+    );
+    if let Some((name, _)) = &h.next {
+        s.push_str(&format!(" Room on {name}."));
+    }
+    Some(s)
 }
 
 fn stop_failure_text(h: Option<&Here>, input: &Value) -> Option<String> {
@@ -158,7 +218,11 @@ fn stop_failure_text(h: Option<&Here>, input: &Value) -> Option<String> {
         let to = crate::sh_quote(name);
         msg.push_str(&format!(
             " Room on {name}: fleet continue {} --as {to} --fresh",
-            &sid[..sid.len().min(8)]
+            if sid.starts_with('<') {
+                sid
+            } else {
+                &sid[..sid.len().min(8)]
+            }
         ));
     }
     Some(msg)
@@ -171,15 +235,18 @@ pub fn run(event: &str) -> u8 {
     let Ok(store) = Store::open_default() else {
         return 0;
     };
-    let _ = crate::run_sync(&store, LimitMode::Cached, false);
+    refresh_later(&store);
     let h = here(&store).ok().flatten();
     match event {
         "session-start" => {
             if let Some(text) = h.as_ref().and_then(|h| session_start_text(h, &input)) {
-                println!(
-                    "{}",
-                    json!({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}})
-                );
+                let mut out = json!({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}});
+                // The context reaches the agent only; agents seldom pass it on,
+                // so the person gets one short line of their own.
+                if let Some(note) = h.as_ref().and_then(person_note) {
+                    out["systemMessage"] = json!(note);
+                }
+                println!("{out}");
             }
         }
         "stop-failure" => {
@@ -233,6 +300,19 @@ mod tests {
             "{t}"
         );
         assert!(t.contains("The user decides"));
+    }
+
+    #[test]
+    fn the_person_gets_a_short_line_near_a_limit_only() {
+        let h = here(vec![("seven_day".into(), 97.0, Some(90_000))]);
+        assert_eq!(
+            person_note(&h).as_deref(),
+            Some("Fleet: work is at weekly 97%. Room on spare.")
+        );
+        assert_eq!(
+            person_note(&here(vec![("seven_day".into(), 40.0, None)])),
+            None
+        );
     }
 
     #[test]

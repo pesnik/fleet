@@ -698,6 +698,7 @@ pub fn read_login(
         };
         ask(host, store, &mut f, Utc::now(), &mut report);
     }
+    let _ = store.set_last_sync(Utc::now());
     Ok(report)
 }
 
