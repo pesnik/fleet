@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/fleet-core", "crates/fleet-claude", "crates/fleet-grok", "crates/fleet-opencode", "crates/fleet-codex", "crates/fleet-brain", "crates/fleet-cli", "crates/fleet-tray"]
 
 [workspace.package]
-version = "0.7.0"
+version = "0.8.0"
 edition = "2021"
 license = "Apache-2.0"
 repository = "https://github.com/pesnik/fleet"
