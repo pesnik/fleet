@@ -4,6 +4,7 @@ mod brain;
 mod brain_add;
 mod carry;
 mod completions;
+mod detach;
 mod here;
 mod hooks;
 mod install;
@@ -105,10 +106,14 @@ enum Cmd {
         /// Start in this folder (with --on, a folder there; `~/` is its home).
         #[arg(long = "in", value_name = "FOLDER", value_hint = ValueHint::DirPath)]
         folder: Option<String>,
-        /// With --on: start it in the background there, without a terminal. Give the
-        /// agent its task after `--`; `fleet show` opens it or reads its screen.
-        #[arg(long, requires = "on", conflicts_with = "plan")]
+        /// Start it in a pane of its own and come back: here, a new herdr tab
+        /// (inside herdr) or a tmux session; with --on, tmux there. Give the agent
+        /// its task after `--`. Here it says which session it became.
+        #[arg(long, conflicts_with = "plan")]
         detach: bool,
+        /// With --detach here: say what started as JSON (pane, session_id).
+        #[arg(long, requires = "detach")]
+        json: bool,
         /// The agent's first message, kept by `fleet move`.
         #[arg(long, hide = true)]
         task_file: Option<PathBuf>,
@@ -2076,7 +2081,8 @@ fn run(cmd: Cmd, on: Option<&str>) -> Result<u8> {
             account,
             plan,
             folder,
-            detach: _,
+            detach,
+            json,
             task_file,
             mut args,
         } => {
@@ -2111,6 +2117,9 @@ fn run(cmd: Cmd, on: Option<&str>) -> Result<u8> {
             }
             if let Some(n) = full {
                 eprintln!("fleet: {n}");
+            }
+            if detach {
+                return detach::start(&spec, &format!("fleet {}", home.label), json);
             }
             Ok(exit_code(run_spec(&spec)?))
         }
