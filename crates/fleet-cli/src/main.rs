@@ -15,6 +15,7 @@ mod serve;
 mod setup;
 mod stuck;
 mod teach;
+mod wait;
 mod watch;
 mod work;
 
@@ -232,6 +233,19 @@ enum Cmd {
         /// With --recent: how many.
         #[arg(long, default_value_t = 30, requires = "recent")]
         limit: usize,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Wait until a session stops working, here or on another machine, and say
+    /// why: idle, waiting on you, at a usage limit, or ended. Exits 0 then, or
+    /// 2 when --timeout passes first.
+    Wait {
+        /// Start of the session id.
+        #[arg(add = ArgValueCompleter::new(completions::running))]
+        session: String,
+        /// Give up after this long (e.g. 30m, 2h).
+        #[arg(long)]
+        timeout: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -1962,6 +1976,14 @@ fn run(cmd: Cmd, on: Option<&str>) -> Result<u8> {
                 print!("{}", work::where_text(&w));
             }
             Ok(0)
+        }
+        Cmd::Wait {
+            session,
+            timeout,
+            json,
+        } => {
+            let timeout = timeout.as_deref().map(parse_since).transpose()?;
+            wait::run(&session, timeout, json)
         }
         Cmd::Show { session, print } => {
             let st = Store::open_default()?;
