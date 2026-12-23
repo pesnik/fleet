@@ -101,14 +101,14 @@ work over accounts to get past their limits.
 
 Small, and useful without the broker:
 
-| | Change | Answers |
-|---|---|---|
-| a | The hook reads the database and never syncs: the loop keeps it fresh. Goal: under 0.3 s. It also sets `systemMessage`, so the person sees the warning, not only the agent | 1 |
-| b | `fleet run --detach` on this computer too: a new herdr tab or tmux window, the session named, the task as its first message. It returns `session`, `pane` and `name` | 2 |
-| c | `fleet sessions --json` gains `pane` (tmux or herdr) and `context_tokens`; `fleet sessions --pane <id>` finds one | 5, 6 |
-| d | `fleet wait <session> --until idle\|waiting\|ended`, which returns once, with the reason | 3 |
-| e | "Can't reach" says whether the connection or the host failed, when Fleet will try again, and names `fleet machines check` | 4 |
-| f | A manager's recipe in `fleet --help` and the skill: start, brief, wait, hand over. Agents read `--help` far more than the skill | all |
+| | Change | Answers | Built |
+|---|---|---|---|
+| a | The hook reads what the last sync stored, and starts a sync in the background when that is over two minutes old. It also sets `systemMessage`, so the person sees the warning, not only the agent | 1 | Yes: about 0.7 s, down from 3.7 s. Two store queries got cheaper for every command |
+| b | `fleet run --detach` on this computer too: a new herdr tab inside herdr, else tmux, with the task as its first message. `--json` returns `pane` and `session_id` | 2 | Yes |
+| c | `fleet sessions --json` gains `pane` (herdr or tmux) and `context_tokens`; `fleet sessions --pane <id>` finds one | 5, 6 | Yes |
+| d | `fleet wait <session>`, which returns once the session stops working, with the reason: idle, waiting, limited or ended | 3 | Yes |
+| e | "Can't reach" says whether the network, ssh's login or Fleet was the trouble, and names the command to run next | 4 | Yes |
+| f | A manager's recipe in `fleet --help` and the skill: pick, start, wait, find by pane | all | Yes |
 
 In the broker ([`BROKER.md`](BROKER.md)):
 

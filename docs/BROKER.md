@@ -597,7 +597,7 @@ Each step is useful alone.
 
 | Step | Contents | Size | Done when |
 |---|---|---|---|
-| **0. Field fixes** | From FIELD-NOTES.md: a hook that only reads the database and tells the person; `fleet run --detach` on this computer; `pane` and `context_tokens` in `fleet sessions --json`; `fleet wait` | small | A manager starts a worker in one call, and the hook answers in under 0.3 s |
+| **0. Field fixes** (built) | From FIELD-NOTES.md: a hook that only reads the database and tells the person; `fleet run --detach` on this computer; `pane` and `context_tokens` in `fleet sessions --json`; `fleet wait` | small | A manager starts a worker in one call, and the hook answers in under 0.3 s |
 | **1. Say and read** | `fleet send` (with `--wait`) and `fleet answer` over today's ssh; Claude Code's known screens; questions in `fleet stuck` and the menu bar | small | An agent drives a worker on another machine without writing ssh, and a trust question reaches the menu bar |
 | **2. Know why it waits** | `claude agents --json` and hooks for state and reason; reports carry them | small | The card says "Bash: `cargo test`", not only "waiting" |
 | **3. The link** | One connection per machine, events since a number, outbox, keys | medium | News within a second, actions in 0.1 s, nothing lost over sleep |

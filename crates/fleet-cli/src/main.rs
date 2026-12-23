@@ -42,7 +42,13 @@ use std::sync::Arc;
 #[command(
     name = "fleet",
     version,
-    about = "Limits, sessions and usage across your coding-agent accounts"
+    about = "Limits, sessions and usage across your coding-agent accounts",
+    after_help = "Give work to another agent:\n  \
+        fleet pick --json                                      an account with room\n  \
+        fleet run <account> --in <folder> --detach --json -- \"<task>\"\n  \
+        fleet wait <session>                                   until it is idle, asks, or ends\n  \
+        fleet sessions --pane <id> --json                      which session runs in a pane\n\n\
+        Add --on <machine> to work on another computer. Propose new work before starting it."
 )]
 struct Cli {
     #[command(subcommand)]
