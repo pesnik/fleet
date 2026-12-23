@@ -33,6 +33,8 @@ const Soul = (() => {
     thrown: { bond: -.01, bold: -.004, first: 'the first time they threw you' },
     shaken: { bond: -.025, bold: -.006, warm: -.006, first: 'the time they shook you until you were dizzy' },
     climb: { bold: .002, first: 'the first time you climbed onto a window' },
+    stairs: { bold: .002, curious: .001, first: 'the first time you went up stairs that came out on the screen' },
+    game: { bond: .008, play: .002, first: 'the first time you played Zoomies together', every: [10, 100], many: n => `you had played Zoomies ${n} times` },
     back: { bond: .003 },
   };
   const TOGETHER = [[1, 'your first whole day together'], [7, 'a week together'], [30, 'a month together'], [100, 'a hundred days together'], [365, 'a year together']];
@@ -72,13 +74,26 @@ const Soul = (() => {
     return { feel: f, line };
   }
 
-  // It is being kept: its feelings now, and when.
+  /* A run at Zoomies. Its best is kept, and a moment when the best passes a mark
+     worth telling. True when it beat a best it already had. */
+  const MARKS = [100, 250, 500, 1000, 2000, 5000];
+  function ran(s, m, fish = 0, t = Date.now()) {
+    if (!s) return false;
+    const was = s.best || 0;
+    s.runs = (s.runs || 0) + 1; s.fish = (s.fish || 0) + fish;
+    if (m <= was) return false;
+    s.best = m;
+    if (MARKS.some(v => m >= v && was < v)) keep(s, `your best run at Zoomies, ${m} m`, t);
+    return was > 0;
+  }
+
   /* What it thought by itself, when it may think: the last few, in its words. */
   function thought(s, text, t = Date.now()) {
     if (!s || !text) return;
     s.thoughts = (s.thoughts || []).concat({ t, s: String(text).slice(0, 160) }).slice(-6);
   }
 
+  // It is being kept: its feelings now, and when.
   function save(s, feel, t = Date.now()) {
     s.seen = t;
     s.feel = Object.fromEntries(Object.entries(feel).map(([k, v]) => [k, r4(v)]));
@@ -109,9 +124,10 @@ const Soul = (() => {
       `- you remember: ${s.moments.slice(-6).map(m => `${m.s} (${date(m.t, t)})`).join('; ')}`,
       s.said.length > 1 && `- what they said to you before: ${s.said.slice(0, -1).map(q => `"${q.s}"`).join(', ')}`,
       s.thoughts?.length && `- what you thought lately: ${s.thoughts.slice(-3).map(q => `"${q.s}" (${date(q.t, t)})`).join('; ')}`,
+      s.best && `- your best run at Zoomies, the game you play together: ${s.best} m, in ${s.runs} ${s.runs === 1 ? 'run' : 'runs'}`,
     ].filter(Boolean).join('\n');
   }
 
-  return { born, felt, since, save, words, thought, temperament, TRAITS };
+  return { born, felt, since, save, words, thought, ran, temperament, TRAITS };
 })();
 if (typeof module !== 'undefined') module.exports = Soul;

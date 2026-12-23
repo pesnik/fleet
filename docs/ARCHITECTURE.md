@@ -357,8 +357,9 @@ change. Repeated dismissals offer a rule: "Stop suggesting personal for this pro
   every cat, and come from its side of the screen. It is silent in a quiet hour
   and, on a Mac, while a microphone is in use: Fleet asks the system whether one
   is on and never listens. The sound device is let go after each sound.
-- It never takes the keyboard, or covers a full-screen app. It
-  follows Focus modes and Reduce Motion, and has "Quiet for an hour".
+- It takes the keyboard only while you type to it or play a game with it, and
+  never covers a full-screen app. It follows Focus modes and Reduce Motion, and
+  has "Quiet for an hour".
 - While the pet is on, Fleet's notifications are off: one voice, not two.
 - Off by default. Offered once, after Fleet has first helped with a stopped
   session, when its use is clear.
@@ -399,7 +400,8 @@ It works the way an animal does, in three layers:
 - **Will**: now and then (every few minutes while the person is there, sooner
   after something happens: they come back, stroke it, a new window opens) the
   page sends its soul, its senses, and the places it can reach, by name: the
-  bottom of the screen and the tops of windows, named by app. The model answers
+  bottom of the screen, the tops of windows, named by app, and steps while
+  they are out. The model answers
   with one thought and up to 8 moves. A move that isn't one of the words, or goes
   to a place that wasn't listed, is dropped. Nothing it writes is ever run.
 
@@ -410,6 +412,34 @@ The app holds it to 24 thoughts an hour and 45 s between two, whatever the page
 asks, so a brain that costs money never costs much; nothing is asked while the
 person is away. It sends what a conversation sends, without the question:
 its soul, where it is, the names of open apps, never window titles.
+
+### Games
+
+Two, from its menu (**Play ▸ Zoomies**, **Play ▸ Stairs**), or by asking it: the
+movement a reply comes with (§12) can be either.
+
+- **Stairs.** Now and then while you are there (every 10 to 30 minutes of your
+  presence), a few steps come out of the screen one after another, stay two to
+  four minutes, and fold away again. Nothing tells it to climb them: whether it
+  goes, how high, and whether it stays up there come from its temperament, needs
+  and bond. A bold or curious cat goes to the top, a shy one looks first and may
+  stop halfway, a lazy one may not bother, and with "Thinks for itself" the steps
+  are places its will can name. A step never folds under a paw, while anyone is
+  in the air, or below where it is, so it can always come down; when they fold,
+  it comes down. Its body finds the way with the same jumps as onto windows
+  (`pet/alive.js`: `layout`, `raise`, `stairsTick`, and the deeds `spy`,
+  `stairs`, `down` and `descend`).
+- **Zoomies** is a running game in the spirit of the browser's offline dinosaur
+  game, with things of its own. The cat itself runs, with its physics, along a
+  card at the bottom of the screen; the floor goes by under it. Space, ↑ or a
+  click jumps, higher while held; ↓ ducks, or in the air comes down faster; P
+  pauses and Esc stops. In its way: a cucumber or two, a cardboard box it can
+  also land on, two boxes stacked, a robot vacuum coming at it, and birds low,
+  at head height (duck) and high (run under); fish to catch. It goes from a trot
+  to a gallop, and running into something is a real tumble. Its best run is kept
+  in its soul, so its brain knows it. While the card is out the pet has the
+  keyboard; Esc or Done gives it back, and a click on another app pauses the
+  game.
 
 ### What it looks like
 

@@ -288,7 +288,8 @@ function tick(dt){
   b.energy+=((clamp(b.speed/12,0,1)+(b.mode==='air'?.5:0))-b.energy)*dt*.5;
 }
 function turnPlan(a){if(a)turn(rot,0,1,0,a)}
-function stand(){const gy=ground(b.at.x,comY+.1);b.at.y=gy>-900?gy:0;foot.forEach((f,i)=>{const j=(LEG[i]+3)*3;f.x=x[j];f.z=x[j+2];f.y=b.at.y;f.t=1})}
+// It stands where its paws are: the middle of it can hang over the end of a narrow floor.
+function stand(){let gy=ground(b.at.x,comY+.1);for(const k of LEG){const j=(k+3)*3,g=ground(x[j],x[j+1]+.1);if(g>gy&&g<=comY+.1)gy=g}b.at.y=gy>-900?gy:0;foot.forEach((f,i)=>{const j=(LEG[i]+3)*3;f.x=x[j];f.z=x[j+2];f.y=b.at.y;f.t=1})}
 function land(speed){b.mode='ground';air=0;stand();b.impact=speed;b.speed=Math.abs(b.vx||0)*(b.want.speed>3?.95:.4);crouchV=-clamp(speed*.30,0,7);if(b.speed<3)firm=clamp(1-speed*.06,.15,1);b.onland?.(speed)}
 function recover(){b.mode='ground';air=0;crouch=-.25;crouchV=0;firm=0;b.speed=0;stand();b.onup?.()}
 
@@ -313,6 +314,14 @@ b.step=function(dt){const before=[b.at.x,b.at.y,b.at.z];for(let n=Math.min(24,Ma
 b.leap=function(tx,ty,over=.5){
   const h=Math.max(ty-b.at.y,0)+over,up=Math.sqrt(2*G*h),t=up/G+Math.sqrt(2*Math.max(h-(ty-b.at.y),.02)/G);
   launch={x:(tx-b.at.x)/t,y:up,z:-b.at.z/t,t:0,T:.085};crouch=0;return t};
+/* A jump cut short, as when a key is let go early: what still rises rises no
+   faster than `up`. And down faster than it would fall. Only a game asks for
+   these; a cat can do neither. */
+b.cut=function(up){if(launch){if(launch.t<launch.T)launch.y=Math.min(launch.y,up);else launch=null}for(let i=0;i<N;i++)if(v[i*3+1]>up)v[i*3+1]=up};
+b.dive=function(d){if(!b.flying())return;launch=null;for(let i=0;i<N;i++)v[i*3+1]=Math.min(v[i*3+1],0)-d};
+/* The whole of it somewhere else, as it is: moving, stepping, smoothed. */
+b.shift=function(dx,dy=0){b.at.x+=dx;b.at.y+=dy;for(let i=0;i<N;i++){x[i*3]+=dx;x[i*3+1]+=dy}
+  for(const f of foot){f.x+=dx;f.y+=dy;f.fx+=dx;f.fy+=dy;if(f.tx!=null){f.tx+=dx;f.ty+=dy}if(f.hx!=null){f.hx+=dx;f.hy+=dy}}};
 b.grab=function(p){b.pin=p;b.mode='held';launch=null;b.limp=0};
 b.release=function(px,py){b.pin=null;b.mode='air';air=0;for(let i=0;i<N;i++){v[i*3]=px+(v[i*3]-px)*.35;v[i*3+1]=py+(v[i*3+1]-py)*.35}};
 b.collapse=t=>{b.limp=t};

@@ -20,19 +20,26 @@ const mouse={x:-1e5,y:-1e5,at:-1e3,v:0,play:0};
 const feel={rest:.2,play:.4,groom:.2,look:.5,love:.5}; // needs, 0 to 1
 const face={ears:[[.3,0],[.3,0]],pupil:.6,lids:[1,1],smile:0,mouth:0,puff:0,look:[0,0]},to={ear:[.3,0],pupil:.6,lid:1,smile:0,mouth:0,puff:0};
 let blink=2,wink=0,slow=0,deed=null,name='',then=null,calmTo=0,work=null,asleep=false,loose=0,hatV=[0,0,0],hat=[0,0,0],things=[],ball=null,laptop=null,aim=null,watchIt=null; // what a deed looks at; else what moves
+let steps=[],flight=null,game=null,cam=0; // stairs that came out; a game, and how far the world went by in it
 const clock=host.clock||(()=>performance.now()/1000);
 
-/* The world: the bottom of the screen, and the top edges of the windows on it. */
+/* The world: the bottom of the screen, the top edges of the windows on it, and
+   steps when they are out. In a game, the game's own ground. */
 const X=px=>px/S,Y=py=>-py/S;
 function world(){
+  if(game?.floors){b.floors=game.floors;b.walls=[-1e9,1e9];return}
   const f=[{a:X(scr.x),b:X(scr.x+scr.w),y:Y(scr.y+scr.h),id:0}];
   wins.forEach((r,i)=>{ // what is in front of an edge hides it; so does the top of the screen
     if(r.y<scr.y+S*2.3||r.y>scr.y+scr.h-S*1.2||r.w<S*3)return;
     let parts=[[Math.max(r.x,scr.x),Math.min(r.x+r.w,scr.x+scr.w)]];
     for(const q of wins.slice(0,i))if(q.y<r.y+2&&q.y+q.h>r.y-S*1.2)parts=parts.flatMap(([a,c])=>[[a,Math.min(c,q.x)],[Math.max(a,q.x+q.w),c]].filter(([s,t])=>t-s>S*1.6));
     parts.forEach(([a,c])=>{if(c-a>S*2)f.push({a:X(a)+.1,b:X(c)-.1,y:Y(r.y),id:r.id,app:r.app})})});
+  for(const s of steps)if(s.open)f.push({a:s.a+.1,b:s.b-.1,y:s.y,id:s.id,step:s}); // in front of every window
   b.floors=f;b.walls=[X(scr.x),X(scr.x+scr.w)]}
-const on=()=>b.floors.reduce((m,f)=>b.at.x>=f.a-.3&&b.at.x<=f.b+.3&&Math.abs(f.y-b.at.y)<.12&&(!m||f.id)?f:m,null);
+// The floor it stands on; or, when its middle hangs over an end, the one under two of its paws.
+const on=()=>b.floors.reduce((m,f)=>b.at.x>=f.a-.3&&b.at.x<=f.b+.3&&Math.abs(f.y-b.at.y)<.12&&(!m||f.id)?f:m,null)||
+  (b.mode==='ground'&&b.floors.find(f=>[8,12,16,20].filter(k=>b.x[k*3]>=f.a&&b.x[k*3]<=f.b&&Math.abs(b.x[k*3+1]-b.R[k]-f.y)<.15).length>1))||null;
+const named=f=>f.step?'onto a step of the stairs':f.id?`onto the ${f.app||''} window`:'down to the bottom of the screen';
 
 /* Senses: what it notices around it, and remembers for a while. The same things
    steer its body and are told to its brain, in words. */
@@ -43,9 +50,10 @@ const felt=(e,text)=>{stir();if(Soul.felt(soul,e,Date.now(),text))host.keep?.()}
 const there=()=>Math.max(mouse.at,keyAt),away=()=>now-there()>AWAY; // a person typing with the mouse still is there all the same
 const hour=()=>new Date().getHours(),night=()=>hour()>=23||hour()<6,typing=()=>now-keyAt<2.5;
 const note=s=>{if(diary.length&&diary[diary.length-1].s===s)diary.pop();diary.push({t:now,s});if(diary.length>8)diary.shift()};
-const where=()=>{const f=on();return f?.id?`on top of the ${f.app||'a'} window`:'at the bottom of the screen'};
+const where=()=>{const f=on();return f?.step?'on a step of the stairs':f?.id?`on top of the ${f.app||'a'} window`:'at the bottom of the screen'};
 const ago=t=>{const m=Math.round((now-t)/60);return m<1?'just now':m<60?m+' min ago':Math.round(m/60)+' h ago'};
-const DOING={sit:'sitting',walk:'walking',climb:'climbing onto a window',type:'typing at your little laptop',nap:'napping',loaf:'lying like a loaf of bread',wash:'washing',scratch:'scratching your ear',stretch:'stretching',play:'playing with a ball of yarn',zoom:'running around',roll:'lying on your side',flop:'lying on your side',purr:'purring',hunt:'stalking the mouse pointer',bat:'boxing at the mouse pointer',notice:'looking at something new',chase:'chasing your tail',sniff:'sniffing',will:'doing what you wanted to do',ask:'telling them that work waits for them',nag:'pawing at the screen, because work still waits for them',stopped:'sulking, because work stopped at a limit',fret:'worrying, because work runs on little'};
+const DOING={sit:'sitting',walk:'walking',climb:'climbing onto a window',type:'typing at your little laptop',nap:'napping',loaf:'lying like a loaf of bread',wash:'washing',scratch:'scratching your ear',stretch:'stretching',play:'playing with a ball of yarn',zoom:'running around',roll:'lying on your side',flop:'lying on your side',purr:'purring',hunt:'stalking the mouse pointer',bat:'boxing at the mouse pointer',notice:'looking at something new',chase:'chasing your tail',sniff:'sniffing',will:'doing what you wanted to do',ask:'telling them that work waits for them',nag:'pawing at the screen, because work still waits for them',stopped:'sulking, because work stopped at a limit',fret:'worrying, because work runs on little',
+  spy:'looking at the stairs that came out',stairs:'going up the stairs',descend:'coming down the stairs, because they fold away',down:'jumping down from the stairs',come:'coming to play Zoomies',anew:'waiting at the start of a game of Zoomies',zoomies:'running in a game of Zoomies',ouch:'getting up after running into something in Zoomies'};
 function sense(self=false){
   const d=new Date(),at=(b.at.x-b.walls[0])/(b.walls[1]-b.walls[0]),up=Math.round((b.at.y-b.floors[0].y)*S),m=mouse,apps=[...new Set(wins.map(q=>q.app).filter(Boolean))].slice(0,8),most=Object.entries({'sleepy':feel.rest,'playful':feel.play,'curious':feel.look,'loved':feel.love}).sort((a,c)=>c[1]-a[1]).slice(0,2).map(e=>e[0]);
   return['Where you are and what is around you:',
@@ -54,6 +62,8 @@ function sense(self=false){
     `- it is ${d.toLocaleDateString('en',{weekday:'long'})}, ${d.toTimeString().slice(0,5)}${night()?', late at night':''}${low?', and the computer saves its battery':''}`,
     frontApp&&`- they are using ${frontApp}`,apps.length>1&&`- open windows: ${apps.join(', ')}`,
     kits.length&&`- ${kits.length===1?'a kitten is':kits.length+' kittens are'} with you, one for each running session`,
+    flight&&steps.some(s=>s.open)&&`- ${steps.filter(s=>s.open).length} steps came out on the screen ${ago(flight.at)}, like shelves you can jump up${flight.shut?'; they are folding away again':''}`,
+    game&&`- you are playing Zoomies with them: you run, and they make you jump`,
     ...diary.slice(-6).map(e=>`- ${ago(e.t)}: ${e.s}`)].filter(Boolean).join('\n')}
 let before='sit';
 
@@ -79,10 +89,12 @@ const person=()=>[b.x[12]+Math.cos(b.yaw)*1.5,b.x[13]+.6,b.x[14]+12];
 const limits=()=>{const f=on()||b.floors[0];return[f.a+.9,f.b-.9]};
 function*go(x,v=2.2,p='stand'){const[lo,hi]=limits();x=clamp(x,lo,hi);const t=now+12;hold(p,{tail:v>4?.9:1.25,sway:.12,ear:[.12,0]});
   while(now<t){const d=x-b.at.x;if(Math.abs(d)<(v>4?.6:.2))break;side(d>0,.18);aim=v>4?null:[b.x[12]+Math.sign(d)*5,b.x[13]-.3,3.4];w.speed=Math.min(v,.7+Math.abs(d)*2.2);yield}w.speed=0;aim=null;yield*wait(.2)}
-function*jump(x,y,over=.55){const d=x-b.at.x;if(Math.abs(d)>.3)side(d>0,.12);w.speed=0;
+function*jump(x,y,over=.55,soft=!!on()?.step){const d=x-b.at.x;if(Math.abs(d)>.3)side(d>0,.12);w.speed=0;
   const t0=now+1.2;while(Math.abs(Math.atan2(Math.sin(w.yaw-b.yaw),Math.cos(w.yaw-b.yaw)))>.25&&now<t0)yield;
   hold('coil',{ear:[.05,0],pupil:.95,sway:.3,beat:2});aim=[x,y+.4,0];w.quick=true;yield*wait(.42);b.hurry=true;w.posture='fly';b.leap(x,y,over);
-  yield*wait(.12);while(b.flying()){if(b.vy<-3)w.posture='fall';yield}w.posture='stand';aim=null;yield*wait(.30);b.hurry=false}
+  yield*wait(.12);while(b.flying()){if(b.vy<-3)w.posture='fall';yield}
+  if(soft){w.posture='low';b.hurry=false;aim=null;yield*wait(.5);w.posture='stand';return} // on a narrow step it lands low and stays: a bounce would walk it off
+  w.posture='stand';aim=null;yield*wait(.30);b.hurry=false}
 function*sit(s=some(3,7)){hold('sit');you(some(.8,1.2));yield*wait(.5);yield*watch(s)}
 function*watch(s){const end=now+s;while(now<end){const r=Math.random();aim=r<.35?person():eye(some(-.9,.9),some(-1,2.5));if(r<.2)slow=1;to.ear=[some(.05,.6),0];w.tilt=r>.85?some(-.3,.3):0;feel.look-=.1;yield*wait(some(.8,2.2))}aim=null;w.tilt=0}
 function*yawn(){to.lid=.05;to.ear=[.9,-.35];w.nod=.35;for(let i=0;i<20;i++){to.mouth=i/20;yield}yield*wait(.7);to.mouth=0;w.nod=0;yield*wait(.25);to.lid=1;to.ear=[.3,0]}
@@ -134,11 +146,12 @@ function*type(s=some(10,20)){ // at a laptop on the floor, paws on the keys
     for(const i of[0,1]){const z=(i?1:-1)*.13,u=Math.max(0,Math.sin(ph+i*PI))*amp, // paws in turn, an even rhythm: a little quicker while they type, never a jump per key
         f=.64+.03*Math.sin(now*3+i);w.reach[i]=[b.at.x+c*f-n*z,b.at.y+.10+u,b.at.z+n*f+c*z]}w.nod=.03*Math.sin(now*5);yield}
   w.reach=[null,null,null,null];aim=null;laptop.until=now+.4;yield*wait(.4)}
-function*climb(){ // up to a window, or down from it
-  const here=on(),all=b.floors.filter(f=>f!==here&&Math.abs(f.y-b.at.y)<6.2&&f.b-f.a>1.8);if(!all.length)return yield*walk();
-  const up=all.filter(f=>f.y>b.at.y),f=all.find(q=>q.id&&q.id===front&&Math.random()<.5)||pick(up.length&&Math.random()<.7?up:all),x=clamp(b.at.x+some(-1.5,1.5),f.a+1,f.b-1);
+function*climb(){ // up to a window or a step, or down from it
+  const here=on(),all=b.floors.filter(f=>f!==here&&!(f.step&&flight?.shut)&&Math.abs(f.y-b.at.y)<6.2&&f.b-f.a>1.8);if(!all.length)return yield*walk();
+  const up=all.filter(f=>f.y>b.at.y),f=all.find(q=>q.id&&q.id===front&&Math.random()<.5)||pick(up.length&&Math.random()<.7?up:all),x=clamp(b.at.x+some(-1.5,1.5),f.a+1,f.b-1);felt(f.step||here?.step?'stairs':'climb');
+  if(f.step||here?.step||here&&f.y<here.y-.3){if(yield*hop(f,2.6))note(`you jumped ${named(f)}`);feel.look-=.3;return yield*sit(4)} // down, or to or from a narrow step: from a good place to a good place
   if(Math.abs(x-b.at.x)>3.5)yield*go(x+(b.at.x<x?-1.6:1.6),3);
-  aim=[x,f.y+.3,0];side(x>b.at.x);yield*wait(.7);yield*jump(x,f.y,.6);feel.look-=.3;note(`you jumped ${f.id?`onto the ${f.app||''} window`:'down to the bottom of the screen'}`);yield*sit(4)}
+  aim=[x,f.y+.3,0];side(x>b.at.x);yield*wait(.7);yield*jump(x,f.y,.6);feel.look-=.3;note(`you jumped ${named(f)}`);yield*sit(4)}
 // Something opened or came to the front: what is that?
 function*notice(q){stir();const x=X(q.x+q.w/2),y=Y(q.y+q.h*.35);hold(w.posture==='loaf'||w.posture==='sit'?w.posture:'sit',{ear:[.02,0],pupil:.95});w.quick=true;aim=[x,y,1.2];if(w.posture==='sit')side(x>b.at.x,.8);yield*wait(some(1.2,2));w.tilt=pick([-.3,.3]);yield*wait(.8);w.tilt=0;feel.look=Math.min(1,feel.look+.25)}
 function*walk(){const[lo,hi]=limits();yield*go(clamp(b.at.x+some(-6,6),lo,hi),pick([1.6,2.2,2.6,5]));feel.look-=.2;if(Math.random()<.5)yield*sniff()}
@@ -168,7 +181,203 @@ function*dizzy(){hold('stand',{ear:[1,-.4],lid:.5});b.collapse(1.1);host.emote('
 function*dance(){side(right(),1);for(let k=0;k<6;k++){hold(k%2?'beg':'sit',{smile:.8,ear:[.2,0]});w.tilt=k%2?.35:-.35;const t=now;while(now<t+.45){w.reach[k%2]=point(.35,.15+.15*Math.sin((now-t)*14),k%2?.3:-.3);yield}host.emote('♪')}hold('sit');yield*wait(.4)}
 function*fall(){w.posture='fall';b.hurry=true;while(b.mode==='air')yield;hold('stand');yield*wait(.4)}
 
-const DEEDS={sit,wash,scratch,stretch,yawn:stretch,loaf,nap,flop,roll,chase:circle,zoom,walk,climb,play,type,sniff,joy,hello,ask,nag,fret,ready,thanks,notice,stopped,puzzled,huff,purr,dizzy,dance,look:function*(){yield*sit(3)},run:zoom,
+/* Stairs. Now and then a few steps come out on the screen for a while, like
+   shelves on a wall, and fold away again. What it does with them is its own: if
+   it goes up, how far it dares, what it does on the way and how it comes down
+   come from its temperament and how it feels, and with a brain it may also
+   choose a step as a place to go. Every jump is its own physics. A step never
+   folds under a paw, or while anyone is in the air. */
+let stepN=0,lived=0,stairsDue=some(300,900);
+const weigh=l=>{const c=l.filter(q=>q[1]>0);let r=Math.random()*c.reduce((a,q)=>a+q[1],0);for(const q of c)if((r-=q[1])<=0)return q[0];return c[0]?.[0]};
+// A way up from where it stands: each step a jump from the one before, with room for its head under the next.
+function layout(){
+  const here=on()||b.floors[0],lo=X(scr.x)+.5,hi=X(scr.x+scr.w)-.5,ceil=Y(scr.y)-3.2,room=ceil-here.y;
+  if(room<3.4)return null;
+  for(let n=0;n<40;n++){
+    const many=3+(Math.random()*4|0),rise=clamp(room/(many+.5),1.25,2.3),hill=many>3&&Math.random()<.3,keep=hill?1:pick([1,1,1,.7,.4,0]),l=[]; // a flight, a wander, a zigzag; or up and down again
+    let d=b.at.x-lo<hi-b.at.x?1:-1,p={a:b.at.x,b:b.at.x},y=here.y;if(Math.random()<.25)d=-d;
+    for(let i=0;i<many;i++){const up=!hill||i<Math.ceil(many/2),w=some(3,3.8)+(i===many-1&&!hill?.8:0),r=i?rise*some(.85,1.15):Math.max(2.3,rise)*some(1,1.12);let s=null;
+      for(const e of!i||Math.random()<keep?[d,-d]:[-d,d]){const g=i?some(.3,1.1):some(.5,1.4),a=e>0?p.b+g:p.a-g-w,q={a,b:a+w,y:y+(up?1:-1)*r};
+        // Never so low over a floor that a head under it, or a cat sitting up, would get caught on it.
+        if(q.a<lo||q.b>hi||q.y>ceil||l.some(o=>o.a<q.b-.3&&o.b>q.a+.3&&Math.abs(o.y-q.y)<2.7)||b.floors.some(f=>!f.step&&f.a<q.b+.3&&f.b>q.a-.3&&q.y>f.y-.3&&q.y<f.y+2.2))continue;s=q;d=e;break}
+      if(!s)break;l.push(s);p=s;y=s.y}
+    if(l.length>=3)return l}
+  return null}
+// They come out one after another, from the one nearest to it. Asked for, they come whatever it is doing.
+function raise(asked){
+  if(flight||game||!placed||b.pin||b.mode!=='ground'||b.flying())return false;
+  if(!asked&&(!roam||CALM||asleep||away()||host.talking()||typing()||low||QUICK.has(name)))return false;
+  const l=layout();if(!l)return false;
+  flight={at:now,until:now+some(110,230),shut:0,next:0,went:0};
+  steps=l.map((s,i)=>({...s,id:'step'+(++stepN),out:now+.2+i*.17,seen:false,open:false,gone:0}));
+  note('stairs came out on the screen, step after step');
+  if(!asleep){if(QUICK.has(name))then=['spy'];else start('spy')}
+  return true}
+// Their time is up: they fold away, the furthest first. Up on one, it comes down.
+function fold(){if(!flight||flight.shut)return;flight.shut=now;flight.next=now+.6;note('the stairs folded away again');
+  if(on()?.step&&!asleep&&!b.pin&&name!=='descend'){if(QUICK.has(name))then=['descend'];else start('descend')}}
+const paw=s=>[8,12,16,20].some(k=>b.x[k*3]>s.a-.3&&b.x[k*3]<s.b+.3&&Math.abs(b.x[k*3+1]-s.y)<.6);
+const kitOn=s=>kits.some(c=>{const q=c.b;return!c.new&&Math.abs(q.at.y*K-s.y)<.25&&q.at.x*K>s.a-.5&&q.at.x*K<s.b+.5});
+function stairsTick(dt){
+  if(!away())lived+=dt;
+  if(!flight){if(game)stairsDue=Math.max(stairsDue,lived+300);else if(lived>stairsDue){stairsDue=lived+some(20,40);raise(false)}return} // if it can't be now, soon; not just after a game
+  let moved=false;
+  for(const s of steps){if(!s.seen&&now>=s.out)s.seen=moved=true;if(s.seen&&!s.open&&!s.gone&&now>s.out+.35){s.open=true;world()}}
+  if(!flight.shut&&now>flight.until&&(name!=='stairs'||now>flight.until+90))fold(); // not in the middle of a climb
+  if(flight.shut&&now>flight.next){flight.next=now+.28;
+    if(!(b.pin||b.flying()||b.mode!=='ground'||kits.some(c=>c.b.flying()||c.b.mode!=='ground'))){
+      // Never the one it stands on, nor one a kitten stands on, nor the way down from where it is.
+      const at=on()?.step||steps.find(s=>s.open&&paw(s)),l=steps.filter(s=>!s.gone&&s!==at&&!(s.open&&(paw(s)||kitOn(s)||at&&s.y<=at.y+.5)));
+      if(l.length){const far=s=>Math.abs((s.a+s.b)/2-b.at.x)+Math.abs(s.y-b.at.y),s=l.sort((p,q)=>far(q)-far(p))[0];s.gone=now;s.open=false;moved=true;world()}}}
+  const n=steps.length;steps=steps.filter(s=>!s.gone||now-s.gone<.6);if(steps.length<n)moved=true;
+  if(moved)shown();
+  if(flight.shut&&!steps.length){flight=null;stairsDue=lived+some(600,1800)}}
+const shown=()=>host.steps?.(steps.filter(s=>s.seen).map(s=>({id:s.id,x:s.a*S,y:-s.y*S,w:(s.b-s.a)*S,out:!s.gone})));
+// Gone at once: the screen changed under them.
+function clear(){if(!flight)return;flight.shut=flight.shut||now;for(const s of steps)if(!s.gone){s.gone=now;s.open=false}world();shown()}
+// Steps came out: it stops and looks at them, one after another, up to the last.
+function*spy(){const l=steps.filter(s=>!s.gone);if(!l.length)return;const c=s=>[(s.a+s.b)/2,s.y+.2,0];
+  hold(w.posture==='loaf'?'loaf':'sit',{ear:[.02,0],pupil:.95});w.quick=true;side(c(l[0])[0]>b.at.x,.6);aim=c(l[0]);yield*wait(some(.9,1.4));w.tilt=pick([-.35,.35]);yield*wait(.6);w.tilt=0;
+  for(const s of l.slice(1)){aim=c(s);yield*wait(some(.35,.7))}aim=null;feel.look=Math.min(1,feel.look+.3);feel.play=Math.min(1,feel.play+.1)}
+/* Up the stairs, and down again. How high it means to go, what it does on each
+   step and how it comes down are its own, from who it is and how it feels. */
+function*stairs(){
+  const path=()=>steps.filter(s=>s.open),bold=T('bold');let l=path();if(!l.length)return;
+  const dare=clamp(.2+bold*.6+T('curious')*.3+feel.play*.25-T('lazy')*.25+some(-.25,.25),.1,1),goal=Math.max(0,Math.ceil(dare*l.length)-1),v=(feel.play>.6||T('play')>.65?3.2:2.4)*some(.9,1.1);
+  note('you went to the stairs');
+  if(!on()?.step){const s=l[0];yield*reach({x:(s.a+s.b)/2,y:s.y,id:s.id},v>3?'trot':'walk');if(!on()?.step)return} // to the first, from wherever it is
+  for(let k=0;k<16;k++){l=path();const at=on()?.step,i=l.indexOf(at);if(!at||i<0||i>=goal||flight?.shut)break;
+    let j=i+1;if(j<goal&&Math.random()<bold*.4&&Math.abs(l[j+1].y-b.at.y)<4.2)j++; // the next, or, if it dares, the one after
+    const f=b.floors.find(q=>q.step===l[j]);if(!f)break;
+    if(!(yield*hop(f,v))){if(Math.random()<bold*.7)continue;break} // missed: a bold one tries again
+    felt('stairs');if(j<goal)yield*linger()}
+  const at=on()?.step;if(!at)return;if(flight)flight.went++;
+  note(path().every(s=>s.y<=at.y+.01)?'you went up to the top of the stairs':'you went some way up the stairs');
+  yield*stay();
+  if(!flight?.shut&&Math.random()<.2+T('lazy')*.3+T('bold')*.2)return; // it stays up there: it comes down later, or when they fold
+  yield*down(v)}
+// A moment on a step on the way: on at once, or a look around, or down, or at them.
+function*linger(){const n=weigh([['on',.5+T('play')*.6+feel.play*.4],['look',.3+T('curious')*.6],['down',.15+(1-T('bold'))*.6],['you',.1+T('warm')*.5],['sniff',.1+T('curious')*.25]]);
+  if(n==='on')yield*wait(some(.2,.5));
+  else if(n==='look'){hold('sit');yield*watch(some(1.2,3))}
+  else if(n==='down'){hold('stand',{ear:[.1,0]});aim=eye(.3,-4);w.nod=-.25;yield*wait(some(.8,1.6));w.nod=0;aim=null}
+  else if(n==='you'){hold('sit',{smile:.4});you();aim=person();slow=1;yield*wait(some(1,2));aim=null}
+  else yield*sniff()}
+// Up where it meant to go: it looks around, and may settle in.
+function*stay(){hold('sit');you(some(.6,1.1));yield*watch(some(3,6));
+  const n=weigh([['look',.3+T('curious')*.4],['loaf',.1+feel.rest*.7+T('lazy')*.5],['wash',feel.groom*.8],['you',.15+T('warm')*.5+bond()*.4],['nap',feel.rest>.55?feel.rest*(.3+T('lazy')):0],['call',.1+T('bold')*.3]]);
+  if(n==='loaf')yield*loaf(some(6,14));else if(n==='wash')yield*wash();else if(n==='nap')yield*nap(some(20,60));
+  else if(n==='you'){hold('sit',{smile:.6});you(1.1);aim=person();slow=1;yield*wait(2);aim=null}
+  else if(n==='call'){hold('stand',{tail:1.4,smile:.6,ear:[.05,0]});you(1);aim=person();say('trill');yield*wait(1.4);aim=null}
+  else yield*watch(some(2,4))}
+// Down again: a step at a time, or, the bolder it is, in fewer and bigger leaps.
+function*down(v=2.6){
+  for(let k=0;k<16;k++){const at=on();if(!at?.step)return;
+    const under=b.floors.filter(f=>!f.step&&f.y<at.y-.3&&f.a<b.at.x+3&&f.b>b.at.x-3).sort((f,g)=>g.y-f.y)[0]||b.floors[0],dare=1.8+T('bold')*3.4,
+      lower=b.floors.filter(f=>f.step&&f.y<at.y-.3&&f.y>under.y+.3),near=f=>Math.abs((f.a+f.b)/2-b.at.x)+(at.y-f.y)*.5,
+      f=at.y-under.y<dare||!lower.length?under:lower.sort((p,q)=>near(p)-near(q))[0];
+    if(!(yield*hop(f,v))&&k>2){const e=b.at.x-at.a<at.b-b.at.x,d=1.6+(at.y-under.y)*.3;yield*go(e?at.a+.9:at.b-.9,2);yield*jump(e?at.a-d:at.b+d,under.y,.35);return}}} // it can't find its way: off the nearer end
+// They are folding away under it: it comes down.
+function*descend(){hold('stand',{ear:[.5,-.1]});aim=eye(0,-3);yield*wait(.5);aim=null;yield*down(3.2);yield*sit(2)}
+
+/* Zoomies, a game the person starts (from the menu, or by asking it). It runs
+   along the bottom of the screen and they make it jump (Space, ↑ or a click;
+   held, higher) and duck (↓; in the air, down faster) past what comes: a
+   cucumber, a box it may also land on, a pile of boxes to climb, a robot vacuum
+   on its rounds, birds high and low, and fish to catch. Faster and faster, until
+   it runs into something. The world goes by under it: it stays where it started
+   on the screen, while its body really runs, jumps and falls. Its best run stays
+   in its soul. */
+const KIND={cucumber:{w:.8,h:.27},box:{w:1.1,h:.88,top:1},tower:{w:1.1,h:1.76,top:1},vacuum:{w:1.24,h:.36,vx:-2.4},bird:{w:.64,h:.36,vx:-1.7},fish:{w:.4,h:.3,treat:1}};
+const WHAT={cucumber:'a cucumber',box:'a box',tower:'a pile of boxes',vacuum:'a robot vacuum',bird:'a bird'};
+const HIT=[0,1,2,3,4,7,8,11,12,15,16,19,20]; // what it runs into things with: body, head, lower legs; not its tail
+let thingN=0;
+const score=()=>game&&{phase:game.phase,stage:game.stage,m:Math.floor(game.dist||0),fish:game.fish||0,best:soul?.best||0,record:!!game.record,what:game.what||''};
+function zoomies(){if(game||!placed)return false;fold();game={phase:'come',dist:0,fish:0,things:[]};asleep=false;start('come');return true}
+// Down to the bottom of the screen, where there is room to run; there the stage comes out.
+function*come(){
+  if(on()?.step)yield*down(3);
+  const f0=b.floors[0];if(b.at.y>f0.y+.3){yield*reach({x:clamp(b.at.x,f0.a+1,f0.b-1),y:f0.y,id:0},'trot');if(b.at.y>f0.y+.3)yield*jump(b.at.x,f0.y,.3)}
+  const t=now+3;while((b.flying()||b.mode!=='ground')&&now<t)yield;
+  if(game?.phase!=='come')return;
+  const W=Math.round(Math.min(scr.w-24,S*15)),H=Math.round(S*5.4),lead=S*2.6,x=Math.round(clamp(b.at.x*S-lead,scr.x+12,scr.x+scr.w-W-12)),y0=b.floors[0].y,floor=Math.round(-y0*S);
+  Object.assign(game,{phase:'ready',y0,line:(x+lead)/S,stage:{x,y:floor-H,w:W,h:H,floor},floors:[{a:-1e9,b:1e9,y:y0,id:0}]});
+  world();host.game?.(score());yield*anew()}
+// To the start, facing the way it will run: low, its hind end wiggling, eyes ahead.
+function*anew(){yield*go(game.line,2.8);side(true,.12);hold('low',{pupil:1,ear:[.05,0],sway:.3,beat:2.2});w.quick=true;
+  for(;;){aim=[b.at.x+5,b.at.y+.4,0];const t=now+some(1.2,2.2);while(now<t){w.yaw=.12+.06*Math.sin(now*19);yield}w.yaw=.12;yield*wait(some(.6,1.5))}}
+function begin(){const g=game;if(g?.phase!=='ready')return;cam=0;
+  Object.assign(g,{phase:'run',speed:7,top:12.5,x0:b.at.x,home:b.at.x,next:b.at.x+15,ahead:(g.stage.x+g.stage.w)/S-b.at.x+1.6,behind:b.at.x-g.stage.x/S+2.5,
+    dist:0,fish:0,things:[],record:false,what:'',press:0,lift:null,held:false,cut:false,duck:false,told:-1,floors:[g.floors[0]]});
+  b.floors=g.floors;deed=null;name='zoomies';asleep=false;hold('stand',{pupil:.95,ear:[.05,0],tail:.5,sway:.12,beat:2});w.quick=true;felt('game');say('trill');host.game?.(score())}
+// What comes next, a little way past the end of the stage.
+function lay(){const g=game,m=g.dist,v=g.speed,x=g.next,y=g.y0;let wide=0,at=v;
+  const put=(kind,dx,dy=0,more={})=>{const k=KIND[kind],o={n:++thingN,kind,x:x+dx+k.w/2,y:y+dy,w:k.w,h:k.h,vx:k.vx||0,top:k.top,treat:k.treat,ph:Math.random()*6,bob:0,...more};
+    g.things.push(o);if(o.top)g.floors.push({a:o.x-o.w/2+.04,b:o.x+o.w/2-.04,y:o.y+o.h,id:'box'+o.n,box:o});wide=Math.max(wide,dx+k.w)};
+  const k=weigh([['cucumber',1],['pair',m>50?.45:0],['box',m>12?.8:.25],['tower',m>110?.4:0],['vacuum',m>35?.55:0],['bird',m>65?.75:0],['fish',.35]]);
+  if(k==='cucumber')put('cucumber',0);
+  else if(k==='pair'){put('cucumber',0);put('cucumber',1)}
+  else if(k==='box'){put('box',0);if(Math.random()<.45)put('fish',.35,KIND.box.h+1.15)}
+  else if(k==='tower'){put('box',0);put('tower',1.1);if(Math.random()<.6)put('fish',1.45,KIND.tower.h+.95)}
+  else if(k==='vacuum'){put('vacuum',0);at=v-KIND.vacuum.vx}
+  else if(k==='bird'){const lv=weigh([['low',1],['mid',m>90?1.2:.6],['high',.7]]);put('bird',0,lv==='low'?.32:lv==='mid'?1.12:1.95);at=v-KIND.bird.vx}
+  else put('fish',0,some(1.1,1.9));
+  // Room to land, and to jump again: more at first, less the further it runs.
+  g.next=x+wide+at*(.9+Math.random()*1.2*Math.max(.4,1-m/1200))+1.4}
+// What it ran into, if anything: on top of a box is standing, not running into it.
+function struck(){for(const o of game.things){if(o.treat||o.until)continue;const L=o.x-o.w/2,R0=o.x+o.w/2,B=o.y+o.bob,T0=B+o.h;
+    if(R0<b.at.x-2.6||L>b.at.x+2.6)continue;
+    for(const i of HIT){const px=b.x[i*3],py=b.x[i*3+1],r=b.R[i]*(i<5?.8:.9);if(o.top&&py-r>T0-.14)continue;
+      const cx=clamp(px,L,R0),cy=clamp(py,B,T0);if((px-cx)**2+(py-cy)**2<r*r)return{o,i}}}
+  return null}
+// One moment of a run.
+function race(dt){const g=game;
+  g.speed=Math.min(g.top,g.speed+dt*(g.speed<9?.12:.06)); // from a trot to a gallop in a minute and a quarterfeel.play=Math.max(0,feel.play-dt*.02);feel.rest=Math.min(1,feel.rest+dt*.003);
+  // A jump goes as soon as it can: now, or when its paws are down again. It springs at least as far as at a
+  // gallop: slower, its long legs would come down on what it jumps over.
+  if(g.press&&b.limp<=0&&!b.flying()&&b.mode==='ground'){if(now-g.press<.16){const h=1.6,t=2*Math.sqrt(2*h/39);w.posture='fly';b.leap(b.at.x+Math.max(b.speed,8.5)*t,b.at.y,h);g.lift=b.com()[1];g.cut=!g.held}g.press=0}
+  const up=b.flying()||b.mode!=='ground';
+  if(!up)g.lift=null;else if(g.lift!=null&&g.cut&&b.mode==='air'&&b.vy>5&&b.com()[1]-g.lift>.6){b.cut(5);g.cut=false} // let go early: a lower jump
+  w.speed=g.speed;w.yaw=.1;b.hurry=true;w.posture=up?(b.mode==='air'&&b.vy<-2?'fall':'fly'):g.duck?'low':'stand';w.tail=up?1:.45;w.sway=.12;w.beat=2.2;
+  while(g.next<b.at.x+g.ahead)lay();
+  for(const o of g.things){if(o.vx)o.x+=o.vx*dt;o.ph+=dt;if(o.kind==='bird')o.bob=.08*Math.sin(o.ph*3);else if(o.treat&&!o.got)o.bob=.06*Math.sin(o.ph*2.5)}
+  if(g.things.some(o=>o.x+o.w/2<b.at.x-g.behind)){g.things=g.things.filter(o=>o.x+o.w/2>=b.at.x-g.behind);g.floors=g.floors.filter(f=>!f.box||g.things.includes(f.box));b.floors=g.floors}
+  const hit=struck();if(hit)return crash(hit);
+  for(const o of g.things)if(o.treat&&!o.got){const cy=o.y+o.bob+o.h/2;if([4,2].some(i=>(b.x[i*3]-o.x)**2+(b.x[i*3+1]-cy)**2<.3)){o.got=now;o.until=now+.25;g.fish++;host.emote('+1');say('mew')}}
+  g.dist=(b.at.x-g.x0)/4;const k=Math.floor(g.dist)*1000+g.fish;if(k!==g.told){g.told=k;host.game?.(score())} // a unit is a quarter of a metre
+  const o=g.things.filter(q=>!q.got&&q.x+q.w/2>b.at.x+.2).sort((p,q)=>p.x-q.x)[0]; // its eyes on what comes
+  aim=o&&o.x-b.at.x<7?[o.x,o.y+o.bob+o.h*.6,0]:[b.at.x+6,b.at.y+.5,0];to.ear=[.05,0];to.pupil=.95;to.lid=1;to.mouth=g.speed>10?.1:0;
+  cam=b.at.x-g.home}
+function crash(hit){const g=game,o=hit.o;Object.assign(g,{phase:'over',at:now,what:o.kind});
+  for(let i=0;i<b.N;i++)b.v[i*3]*=.45; // what it ran into takes most of its speed
+  b.impulse(hit.i,-Math.min(g.speed,10)*.4,3,some(-.4,.4));b.collapse(.9);w.speed=0;b.hurry=false;w.reach=[null,null,null,null];aim=null;
+  const m=Math.floor(g.dist);g.record=Soul.ran(soul,m,g.fish);host.keep?.();
+  note(`you played Zoomies with them: you ran ${m} m, and then into ${WHAT[o.kind]}`);
+  name='ouch';deed=ouch(o.kind,g.record);host.game?.(score())}
+// It ran into something: it tumbles, gets up, and shows what it thinks of that.
+function*ouch(what,best){to.ear=[1.1,-.45];to.pupil=1;const t=now;while((b.limp>0||b.flying()||b.mode!=='ground')&&now<t+4)yield;yield*wait(.3);
+  if(best){yield*joy();hold('sit',{smile:.9});you(1.1);aim=person();yield*wait(1.5);aim=null;return}
+  if(what==='cucumber'||what==='vacuum'){side(right(),.1);hold('arched',{ear:[1.2,-.6],pupil:1,sway:.25,beat:3});b.hurry=true;to.puff=1;say('hiss');yield*wait(1.3);to.puff=0;b.hurry=false} // the old fright
+  else{host.emote('✦');hold('low',{ear:[1,-.4],lid:.5});const t2=now;while(now<t2+1.3){w.tilt=.15*Math.sin(now*4);w.nod=.08*Math.cos(now*4);yield}w.tilt=w.nod=0}
+  hold('sit',{ear:[.5,-.2]});you(1.1);aim=person();yield*shake();yield*wait(1);aim=null}
+// Again: what was in the way goes, and it walks back to the start.
+function retry(){const g=game;if(g?.phase!=='over'||now-g.at<.7)return;
+  for(const o of g.things){o.x-=cam;o.until??=now+.3}b.shift(-cam);cam=0;g.floors=[g.floors[0]];b.floors=g.floors;
+  Object.assign(g,{phase:'ready',dist:0,fish:0,record:false,what:''});start('anew');host.game?.(score())}
+function hush(){const g=game;if(g?.phase==='run'){g.phase='pause';g.paused=now;host.game?.(score())}}
+function resume(){const g=game;if(g?.phase==='pause'){g.phase='run';g.press=0;g.held=false;host.game?.(score())}}
+// Done: back to its own life where it stands, and a run cut short still counts.
+function quit(){const g=game;if(!g)return;game=null;
+  if(g.phase==='run'||g.phase==='pause'){const m=Math.floor(g.dist);if(m>0){Soul.ran(soul,m,g.fish);host.keep?.();note(`you played Zoomies with them: you ran ${m} m`)}}
+  b.shift(-cam);cam=0;world();kits.forEach(c=>c.new=true);w.speed=0;b.hurry=false;deed=null;name='';then=null;start(feel.rest>.6?'loaf':pick(['wash','sit','stretch']));host.game?.({phase:'off'})}
+function press(down){const g=game;
+  if(!down){g.held=false;if(g.lift!=null)g.cut=true;return}
+  if(g.phase==='ready')begin();else if(g.phase==='over')retry();else if(g.phase==='pause')resume();else if(g.phase==='run'){g.press=now;g.held=true}}
+function duck(down){const g=game;if(g.phase!=='run')return;g.duck=down;if(down&&(b.flying()||b.mode!=='ground'))b.dive(6)}
+// Soft shadows of what is on the ground, and fainter ones of what flies.
+const shades=()=>game.things.filter(o=>!o.until&&!o.treat).map(o=>[o.x,0,o.kind==='bird'?.3:o.w*.5,(o.kind==='bird'?.5:.9)*Math.exp(-(o.y-game.y0)*.9)]).sort((p,q)=>Math.abs(p[0]-b.at.x)-Math.abs(q[0]-b.at.x)).slice(0,9);
+
+const DEEDS={sit,wash,scratch,stretch,yawn:stretch,loaf,nap,flop,roll,chase:circle,zoom,walk,climb,play,type,sniff,joy,hello,ask,nag,fret,ready,thanks,notice,stopped,puzzled,huff,purr,dizzy,dance,spy,stairs,descend,down,come,anew,look:function*(){yield*sit(3)},run:zoom,
   leap:function*(){const[lo,hi]=limits();yield*jump(clamp(b.at.x+(right()?1:-1)*some(1.5,3),lo,hi),b.at.y,some(.6,1.2))},hunt:function*(){yield*stalk(pointer)},bat:function*(){side(pointer()[0]>b.at.x,.6);yield*bat(pointer,4)}};
 /* Its own will. When the person lets it think and it has a brain, now and then
    it asks what it wants to do next, and gets back a thought and a few moves: the
@@ -182,7 +391,10 @@ const SKILL={wash:'wash',stretch:'stretch',scratch:'scratch',yawn:'yawn',chase_t
 // The places it can name: the bottom of the screen, and the tops of windows it can stand on.
 function places(){const m=new Map,f0=b.floors[0],seen={};const add=(n,x,f)=>{if(!m.has(n))m.set(n,{x:clamp(x,f.a+1,f.b-1),id:f.id,y:f.y})};
   [['left',f0.a+1.5],['middle',(f0.a+f0.b)/2],['right',f0.b-1.5]].forEach(([n,x])=>add(`the bottom of the screen, ${n}`,x,f0));
-  b.floors.filter(f=>f.id&&f.b-f.a>2.2&&route(f)).slice(0,12).forEach(f=>{const a=f.app||'a';seen[a]=(seen[a]||0)+1;add(`the top of the ${a} window${seen[a]>1?' ('+seen[a]+')':''}`,(f.a+f.b)/2,f)});
+  b.floors.filter(f=>f.id&&!f.step&&f.b-f.a>2.2&&route(f)).slice(0,12).forEach(f=>{const a=f.app||'a';seen[a]=(seen[a]||0)+1;add(`the top of the ${a} window${seen[a]>1?' ('+seen[a]+')':''}`,(f.a+f.b)/2,f)});
+  // The stairs, by their order on the way up: the first is the one nearest to where they start.
+  const up=b.floors.filter(f=>f.step&&!flight?.shut&&route(f)),top=up.reduce((m,f)=>f.y>(m?.y??-1e9)?f:m,null);
+  up.forEach((f,i)=>add(`step ${i+1} of the ${up.length} stairs${f===top?', the highest':''}`,(f.a+f.b)/2,f));
   return m}
 const target=at=>at==='you'?person:at==='pointer'?pointer:at==='up'?()=>eye(0,4):at==='down'?()=>eye(0,-3):spots.has(at)?(p=>()=>[p.x,p.y+.3,0])(spots.get(at)):null;
 // The way up or down to a floor: one jump at a time, each within its reach.
@@ -194,19 +406,21 @@ function route(to){const from=on()||b.floors[0];if(from===to)return[];const prev
 const gap=(f,x)=>x<f.a?f.a-x:x>f.b?x-f.b:0;
 const floorOf=p=>b.floors.filter(f=>f.id===p.id&&Math.abs(f.y-p.y)<.3).sort((f,g)=>gap(f,p.x)-gap(g,p.x))[0];
 // One jump to the next floor: from the end nearest to it, never further than it can leap.
-function*hop(f,v){const c=on()||b.floors[0],lo=c.a+.9,hi=c.b-.9,m=Math.min(1.6,(f.b-f.a)/2-.1),ta=f.a+m,tb=f.b-m;let land,off; // it lands well inside: a body hangs over an end
-  if(ta<=hi&&tb>=lo){land=clamp(b.at.x,Math.max(ta,lo),Math.min(tb,hi));off=clamp(land+(b.at.x<land?-1.2:1.2),lo,hi)} // above or below it
+function*hop(f,v){const c=on()||b.floors[0],lo=c.a+.9,hi=c.b-.9,m=Math.min(1.6,(f.b-f.a)/2-.1),ta=f.a+m,tb=f.b-m;let land,off,over=.6; // it lands well inside: a body hangs over an end
+  if(f.y<c.y-.3&&ta<=c.b+.6&&tb>=c.a-.6){ // down to a floor under this one: straight down it would land where it stands, so out over the nearer end, low and long, its hind paws clear of it
+    const d=1.6+(c.y-f.y)*.3,ends=[[c.a-d,lo],[c.b+d,hi]].filter(([x])=>x>=f.a+.6&&x<=f.b-.6).sort((p,q)=>Math.abs(p[1]-b.at.x)-Math.abs(q[1]-b.at.x));if(!ends.length)return false;[land,off]=ends[0];over=.35}
+  else if(ta<=hi&&tb>=lo){land=clamp(b.at.x,Math.max(ta,lo),Math.min(tb,hi));off=clamp(land+(b.at.x<land?-1.2:1.2),lo,hi)} // above it: up through it, as through any floor
   else if(tb<lo){land=tb;off=lo}else{land=ta;off=hi}
-  if(f.y>b.at.y&&!(ta<=hi&&tb>=lo))land+=land>b.at.x?.8:-.8; // a leap up falls short: aim further in
+  if(f.y>b.at.y&&!f.step&&!(ta<=hi&&tb>=lo))land+=land>b.at.x?.8:-.8; // a leap up falls short: aim further in
   if(Math.abs(off-b.at.x)>.3)yield*go(off,v);
   if(Math.abs(land-b.at.x)>4.5)return false;
-  aim=[land,f.y+.3,0];side(land>b.at.x);yield*wait(.5);yield*jump(land,f.y,.6);
+  aim=[land,f.y+.3,0];side(land>b.at.x);yield*wait(.5);yield*jump(land,f.y,over,true);
   const t=now+2;while(b.mode!=='ground'&&now<t)yield; // down on its paws first
   const at=on();return!!at&&at.id===f.id&&Math.abs(at.y-f.y)<.2}
 function*reach(p,how){ // to a place: along the floor it is on, or from floor to floor
   const f0=floorOf(p);if(!roam||!f0)return;const v=CALM?Math.min(GAIT[how]||2.2,2.2):GAIT[how]||2.2,way=route(f0);if(!way)return;
   for(const f of way){if(!(yield*hop(f,v)))return; // it could not, or missed: the plan goes on from where it is
-    felt('climb');note(`you jumped ${f.id?`onto the ${f.app||''} window`:'down to the bottom of the screen'}`)}
+    felt(f.step?'stairs':'climb');note(`you jumped ${named(f)}`)}
   if(Math.abs(p.x-b.at.x)>.3)yield*go(p.x,v,how==='creep'?'low':'stand')}
 function*will(moves){tone=null;
   for(const m of moves){const s=clamp(+m.secs||some(2,5),.8,20),g=target(m.at);
@@ -224,20 +438,22 @@ DEEDS.will=will;
 // A thing happened: it may think again soon, but not at once.
 function stir(){due=Math.min(due,Math.max(45,now-thoughtAt+some(2,6)))}
 function wish(){
-  if(!mayThink||!placed||b.pin||away()||host.talking()||(asking&&now-asking<90)||now-thoughtAt<due)return;
+  if(!mayThink||!placed||b.pin||game||away()||host.talking()||(asking&&now-asking<90)||now-thoughtAt<due)return;
   asking=thoughtAt=now;due=some(150,300)*(1.3-T('curious')*.6);spots=places();
   host.think?.({soul:Soul.words(soul),around:sense(true),places:[...spots.keys()]})}
 function decided(v){asking=0;if(!v||!Array.isArray(v.moves)||!v.moves.length)return;
   if(v.thought){Soul.thought(soul,v.thought);note(`you thought: "${v.thought}"`);host.keep?.()}
-  if(b.pin||away()||host.talking()||asleep)return;
+  if(b.pin||game||away()||host.talking()||asleep)return;
   if(QUICK.has(name)||b.mode!=='ground')then=['will',v.moves];else start('will',v.moves)}
 const QUICK=new Set(['ask','nag','fret','ready','thanks','joy','hello','huff','dizzy','puzzled','stopped','purr']);
-function start(n,...a){if(!DEEDS[n])return;if(n==='bat'||n==='hunt')felt('play');if(n==='climb')felt('climb');asleep=false;if(laptop&&n!=='type')laptop.until??=now+.3;if(name==='play'&&ball)ball.until=now+1;name=n;deed=DEEDS[n](...a);aim=null;w.reach=[null,null,null,null];w.tilt=w.nod=0;b.hurry=false;to.mouth=to.puff=0;wake()}
+function start(n,...a){if(!DEEDS[n])return;if(n==='bat'||n==='hunt')felt('play');asleep=false;if(laptop&&n!=='type')laptop.until??=now+.3;if(name==='play'&&ball)ball.until=now+1;name=n;deed=DEEDS[n](...a);aim=null;w.reach=[null,null,null,null];w.tilt=w.nod=0;b.hurry=false;to.mouth=to.puff=0;wake()}
 
 /* What to do next: what it needs most, with some chance in it. */
 function welcome(){note('they came back to the computer');felt('back');asleep=false;start(bond()>.5?'joy':'hello');host.back?.()}
 let last='';
 function next(){
+  if(game)return start(game.phase==='come'?'come':game.phase==='ready'?'anew':'sit'); // a game goes on: between runs it sits and waits
+  if(flight?.shut&&on()?.step&&!b.pin)return start('descend');
   wish();
   if(CALM||mouse.near||host.talking()||away()){last='';return start(away()?(feel.rest>.15?'nap':'loaf'):CALM?'loaf':'sit')}
   if(work&&last!=='type'&&Math.random()<.75){last='type';return start('type')}
@@ -246,11 +462,15 @@ function next(){
   const lz=.6+T('lazy')*.8,pl=.5+T('play'),bd=.4+T('bold')*1.2,cu=.5+T('curious');
   const l=[['sit',.25],['loaf',feel.rest*.8*lz],['nap',work?0:feel.rest>.5?feel.rest*lz:0],['wash',feel.groom],['scratch',feel.groom*.4],['stretch',.15+feel.rest*.2],['roll',feel.love*.3*(.5+bond())],['chase',feel.play*.35*pl],['sniff',feel.look*.2*cu]];
   if(roam&&!calm)l.push(['walk',.25+feel.look*.6*cu],['climb',b.floors.length>1?feel.look*.8*bd:0],['play',feel.play*.8*pl],['zoom',feel.play>.7?feel.play*.6*pl:0],['leap',feel.play*.2*bd]);
+  // Stairs that are out draw the bold and the curious, less each time; the lazy may let them be.
+  if(roam&&!calm&&flight&&!flight.shut&&steps.some(s=>s.open))l.push(['stairs',(.3+feel.play*.5+feel.look*.4)*(.25+T('bold')+T('curious')*.5)*(1-T('lazy')*.4)*2/(1+flight.went*.8)]);
+  // Up on a step: nothing that runs, spins or rolls off it, and down again sooner or later.
+  if(on()?.step){for(const q of l)if(['play','zoom','chase','leap'].includes(q[0]))q[1]=0;l.push(['down',.25+(1-T('bold'))*.4+feel.rest*.2])}
   const c=l.filter(([n])=>n!==last).map(([n,v])=>[n,v*v]);let r=Math.random()*c.reduce((a,q)=>a+q[1],0);for(const[n,v]of c)if((r-=v)<=0){last=n;return start(n)}
   start(last='sit')}
 
 /* The mouse: it watches it, plays with it when it is teased, and enjoys a hand. */
-const pointer=()=>[X(mouse.x),Y(mouse.y),.3],touchAt=()=>[X(mouse.x),Y(mouse.y),.4];
+const pointer=()=>[X(mouse.x)+cam,Y(mouse.y),.3],touchAt=()=>[X(mouse.x)+cam,Y(mouse.y),.4]; // in a game the world has gone by under the screen
 const nearest=()=>{const g=touchAt();let m=9,i=0;for(let k=0;k<b.N;k++){const d=hyp(b.x[k*3]-g[0],b.x[k*3+1]-g[1]);if(d<m){m=d;i=k}}return[i,m]};
 
 /* The face. */
@@ -261,7 +481,7 @@ function feature(dt){
   let lid=to.lid;if(now>blink){if(now>blink+.16)blink=now+some(1.6,5);lid*=.02}if(slow>0){slow-=dt*.75;lid*=1-Math.sin(clamp(1-slow,0,1)*PI)**.6}
   for(let i=0;i<2;i++)face.lids[i]+=(lid-face.lids[i])*Math.min(1,dt*32);
   // Eyes go first, the head follows.
-  let gx=0,gy=0;const g=aim||(seen&&!asleep?[X(m.x),Y(m.y),2.2]:null);if(g&&!aim&&deed&&!CALM&&hyp(g[0]-b.x[12],g[1]-b.x[13])<7&&b.speed<.5&&!['type','wash','scratch','huff'].includes(name))watchIt=g;else watchIt=null;
+  let gx=0,gy=0;const g=aim||(seen&&!asleep?[X(m.x)+cam,Y(m.y),2.2]:null);if(g&&!aim&&deed&&!CALM&&hyp(g[0]-b.x[12],g[1]-b.x[13])<7&&b.speed<.5&&!['type','wash','scratch','huff'].includes(name))watchIt=g;else watchIt=null;
   if(g){const dx=g[0]-b.x[12],dy=g[1]-b.x[13],dz=g[2]-b.x[14],a=Math.atan2(dz,dx)-b.gazeYaw;gx=clamp(Math.atan2(Math.sin(a),Math.cos(a))*1.2,-1,1);gy=clamp((Math.atan2(dy,hyp(dx,dz))-b.gazePitch)*1.4,-1,1)}
   face.look[0]+=(gx-face.look[0])*Math.min(1,dt*24);face.look[1]+=(gy-face.look[1])*Math.min(1,dt*24);
   // The cap sits loose: it lags behind jumps and slips a little.
@@ -275,7 +495,30 @@ thing('laptop',(m,c)=>{const g=c(0xd5d8df,.5),d=c(0x23252e,.2);m.box([-.34,0,-.4
   const tilt=.35,ct=Math.cos(tilt),st=Math.sin(tilt),r=(x,y,z)=>[.30+x*ct+y*st,.03-x*st+y*ct,z];const quad=(a,e,n,k)=>{const v=[[0,0],[1,0],[1,1],[0,1]].map(([i,j])=>m.v(r(a[0],mix(a[1],e[1],j),mix(a[2],e[2],i)),n,k));m.tri(v[0],v[1],v[2]);m.tri(v[0],v[2],v[3])};
   quad([.02,0,-.46],[.02,.60,.46],[ct,-st,0],g);quad([0,0,-.46],[0,.60,.46],[-ct,st,0],d);quad([-.004,.04,-.42],[-.004,.56,.42],[-ct,st,0],c(0x4b57c9,2));
   for(let i=0;i<5;i++)quad([-.008,.46-i*.08,-.36],[-.008,.49-i*.08,-.36+.18+.3*((i*7%5)/5)],[-ct,st,0],c([0xcfd6ff,0x9ff0c8,0xffd59a][i%3],2))});
-function props(dt){things=[];
+/* Zoomies' things, made of the same light as the rest: a cucumber, a cardboard
+   box and a pile of two, a robot vacuum with its brush, a bird and its wings, and
+   a fish to catch. */
+thing('cucumber',(m,c)=>{m.turn([[0,-.4],[.06,-.39],[.1,-.355],[.122,-.3],[.134,-.2],[.136,0],[.132,.2],[.12,.3],[.098,.36],[.058,.393],[0,.402]],c(0x3d7a35,.35));
+  for(let k=0;k<18;k++){const a=k*2.4,y=-.3+k*.034;m.ball(.016,c(0x86b860,.2),[.134*Math.cos(a),y,.134*Math.sin(a)])}m.turn([[.024,.395],[.02,.44],[0,.446]],c(0x7a6236,.1))});
+thing('box',(m,c)=>{m.box([-.55,0,-.4],[.55,.88,.4],c(0xc59a69,.06)).box([-.56,.862,-.06],[.56,.886,.06],c(0xe2c99b,.3))});
+thing('tower',(m,c)=>{const t=c(0xe2c99b,.3);m.box([-.55,0,-.4],[.55,.88,.4],c(0xc59a69,.06)).box([-.56,.862,-.06],[.56,.886,.06],t).box([-.49,.88,-.36],[.51,1.76,.38],c(0xb98f60,.06)).box([-.5,1.742,-.06],[.52,1.766,.06],t)});
+thing('vacuum',(m,c)=>{m.turn([[0,.03],[.56,.03],[.6,.06],[.62,.14],[.62,.24],[.6,.31],[.55,.345],[0,.355]],c(0x2a2c33,.55),[0,0,0],40).turn([[.626,.1],[.633,.17],[.626,.24]],c(0x565a63,.25),[0,0,0],40);
+  m.turn([[.2,.35],[.2,.362],[0,.362]],c(0x3a3d46,.6),[0,0,0],32).ball(.05,c(0x7fd3ff,2),[-.32,.356,0],[1,.3,1])});
+thing('brush',(m,c)=>{for(let k=0;k<3;k++){const a=k*2.094;m.strip([[0,0,0],[Math.cos(a)*.16,-.01,Math.sin(a)*.16]],.008,c(0x9aa0aa,.1),[0,1,0])}});
+thing('bird',(m,c)=>{const g=c(0x5f7397,.25);m.ball(.15,g,[0,.2,0],[1.3,.95,.95]).ball(.11,c(0xe9e3d6,.15),[-.06,.15,0],[1.1,.8,.8]).ball(.105,g,[-.19,.3,0]).ball(.07,g,[.22,.24,0],[1.3,.35,.9]);
+  m.turn([[.035,0],[0,.075]],c(0xf2a33a,.3),[0,0,0],12,1,q=>[-.28-q[1],.3+q[0],q[2]]);for(const z of[-1,1])m.ball(.02,c(0x15131a,.8),[-.24,.33,z*.075])});
+thing('wing',(m,c)=>{m.ball(.16,c(0x4d5f82,.2),[0,0,.13],[1,.14,.85])});
+thing('fish',(m,c)=>{const g=c(0xf0a640,.7);m.ball(.13,g,[0,0,0],[1.35,.8,.42]);
+  for(const z of[-1,1]){const n=[0,0,z];m.tri(m.v([.15,0,z*.012],n,g),m.v([.29,.11,z*.012],n,g),m.v([.29,-.11,z*.012],n,g));m.ball(.022,c(0x2a1d14,.8),[-.11,.03,z*.045])}});
+function game3d(){for(const o of game.things){const k=o.until?clamp((o.until-now)*4,0,1):1;if(k<=0)continue;
+  const y=o.y+o.bob,put=(n,f,u,s,p)=>things.push({name:n,f,u,s,o:p}),I=[k,0,0],J=[0,k,0],Z=[0,0,k];
+  if(o.kind==='cucumber'){const a=(o.n*37%11/11-.5)*.5,c=Math.cos(a)*k,s=Math.sin(a)*k;put('cucumber',[0,-k,0],[c,0,-s],[s,0,c],[o.x,y+.135*k,0])} // lying down, a little askew
+  else if(o.kind==='vacuum'){put('vacuum',I,J,Z,[o.x,y,0]);const a=o.ph*20,c=Math.cos(a)*k,s=Math.sin(a)*k;put('brush',[c,0,s],J,[-s,0,c],[o.x-.44,y+.035,.36])}
+  else if(o.kind==='bird'){put('bird',I,J,Z,[o.x,y,0]);const t=.9*Math.sin(o.ph*16)-.2,c=Math.cos(t)*k,s=Math.sin(t)*k;put('wing',I,[0,c,s],[0,-s,c],[o.x+.02,y+.27,.02]);put('wing',I,[0,c,-s],[0,-s,-c],[o.x+.02,y+.27,-.02])}
+  else if(o.treat){const a=o.ph*2.4,c=Math.cos(a)*k,s=Math.sin(a)*k,e=o.got?1-k:0; // turning; caught, it goes into its mouth
+    put('fish',[c,0,s],J,[-s,0,c],[mix(o.x,b.x[12],e),mix(y+o.h/2,b.x[13]-.1,e),mix(0,b.x[14],e)])}
+  else put(o.kind,I,J,Z,[o.x,y,0])}}
+function props(dt){things=[];if(game?.things)game3d();
   if(ball){ball.vy-=39*dt;ball.x+=ball.vx*dt;ball.y+=ball.vy*dt;ball.a-=ball.vx*dt/.2;const g=b.ground(ball.x,ball.y)+.2;if(ball.y<g){ball.y=g;ball.vy=ball.vy<-2?-ball.vy*.5:0;ball.vx*=1-dt*1.4}
     if(ball.x<b.walls[0]+.2||ball.x>b.walls[1]-.2){ball.x=clamp(ball.x,b.walls[0]+.2,b.walls[1]-.2);ball.vx*=-.6}
     const k=clamp((ball.until-now)*4,0,1)*.2;if(k<=0)ball=null;else{const c=Math.cos(ball.a)*k,s=Math.sin(ball.a)*k;things.push({name:'yarn',f:[c,s,0],u:[-s,c,0],s:[0,0,k],o:[ball.x,ball.y,.1]})}}
@@ -311,20 +554,20 @@ function kitten(c,i,dt){const q=c.b,u=q.want,here=on(),f=here||{a:b.at.x-9,b:b.a
   else if(q.vy<-3)u.posture='fall';
   const n=Math.max(1,Math.ceil(dt/.034));for(let k=0;k<n;k++)q.step(dt/n);
   if(now>c.blink+.15)c.blink=now+some(1.5,5);const lid=c.state==='stopped'&&!c.run?0:now>c.blink?.02:1;for(let k=0;k<2;k++)c.lids[k]+=(lid-c.lids[k])*Math.min(1,dt*26)}
-const litter=()=>kits.filter(c=>!c.new).map(c=>{const p=c.b.com();return{body:c.b,k:K,x:0,y:0,v:{ground:b.ground(p[0]*K,p[1]*K),ears:c.ears,look:c.look,pupil:.75,lids:c.lids,mouth:0,layers:9,collar:COLLAR[c.state]}}});
+const litter=()=>game?.stage?[]:kits.filter(c=>!c.new).map(c=>{const p=c.b.com();return{body:c.b,k:K,x:0,y:0,v:{ground:b.ground(p[0]*K,p[1]*K),ears:c.ears,look:c.look,pupil:.75,lids:c.lids,mouth:0,layers:9,collar:COLLAR[c.state]}}});
 
 /* Where it is on the screen: the point between its paws. */
 let base=null;
-const spot=()=>{const c=b.com(),g=b.mode==='ground'?b.at.y:c[1]-.78;base=base==null||Math.abs(base-g)>3?g:mix(base,g,b.mode==='ground'?.25:1);return[c[0]*S,-base*S]};
+const spot=()=>{const c=b.com(),g=b.mode==='ground'?b.at.y:c[1]-.78;base=base==null||Math.abs(base-g)>3?g:mix(base,g,b.mode==='ground'?.25:1);return[(c[0]-cam)*S,-base*S]};
 
 let timer=0,raf=0,lastT=0;
 const wake=()=>{clearTimeout(timer);cancelAnimationFrame(raf);raf=requestAnimationFrame(frame)};
 /* As often as there is something to see: 60 a second in motion, 30 at rest, 12
    asleep, and two when nobody is here. */
 let every=0;
-function again(){const lively=b.pin||b.mode!=='ground'||b.speed>.3||b.motion>.2||ball||mouse.near||name==='purr'||name==='type'||kits.some(c=>c.run||c.b.mode!=='ground');
+function again(){const lively=b.pin||b.mode!=='ground'||b.speed>.3||b.motion>.2||ball||mouse.near||name==='purr'||name==='type'||game?.phase==='run'||game?.phase==='over'||kits.some(c=>c.run||c.b.mode!=='ground')||steps.some(s=>s.seen&&!s.open&&!s.gone);
   const tells=QUICK.has(name)||!!cry; // what it has to say is seen properly, even from across the room
-  every=lively?0:!tells&&(CALM||away())?.45:asleep?1/15:1/30;
+  every=game?.phase==='pause'?.25:lively?0:!tells&&(CALM||away())?.45:asleep?1/15:1/30;
   if(every>.2)timer=setTimeout(()=>{raf=requestAnimationFrame(frame)},every*1000);else raf=requestAnimationFrame(frame)}
 /* Whatever goes wrong in one frame, the next one comes: an animal that stops
    for good leaves only its badge, hanging where its head was. What went wrong is
@@ -338,16 +581,19 @@ function frame(){
   else if(b.mode==='ground')good=[b.at.x,b.at.y];
   again()}
 function live(dt){
+  if(game?.phase==='pause'){if(now-game.paused>90)quit();else{render();return}} // paused: all of it stands still; left too long, the game ends
   think(dt);const n=Math.max(1,Math.ceil(Math.min(dt,.12)/.034));for(let i=0;i<n;i++)b.step(Math.min(dt,.12)/n);b.vyHead=b.x[13]-(b.lastHead??b.x[13]);b.vyHead/=Math.max(dt,.001);b.lastHead=b.x[13];
   feature(dt);props(Math.min(dt,.05));if(b.mode==='ground'&&!b.pin){const mid=(b.walls[0]+b.walls[1])/2,away=b.at.x-mid;if(away*flank>3.2)flank=-flank}
-  kits.forEach((c,i)=>kitten(c,i,Math.min(dt,.12)));host.moved(spot(),{up:b.mode!=='ground',speed:b.speed});render()} // placed first, then drawn there
-function think(dt){need(dt);
-  const m=mouse;m.play=Math.max(0,m.play-dt*.5);const d=hyp(X(m.x)-b.x[6],Y(m.y)-b.x[7]);m.near=d<1.7&&now-m.at<4;m.d=d;
+  if(!game?.stage)kits.forEach((c,i)=>kitten(c,i,Math.min(dt,.12))); // the kittens wait out a game
+  host.moved(spot(),{up:b.mode!=='ground',speed:b.speed,cam:cam*S});render()} // placed first, then drawn there
+function think(dt){need(dt);stairsTick(dt);
+  const m=mouse;m.play=Math.max(0,m.play-dt*.5);const d=hyp(X(m.x)-b.x[6]+cam,Y(m.y)-b.x[7]);m.near=d<1.7&&now-m.at<4&&!game;m.d=d;
   if(b.pin){w.posture='hang';w.speed=0;aim=person();if(purring){purring=false;host.purr?.(false)}return}
-  if(b.mode==='air'&&!['leap','climb','joy','ready','hunt','play','will'].includes(name)&&name!=='fall'){name='fall';deed=fall()}
+  if(game?.phase==='run'){race(dt);w.gaze=aim;return} // in a run the game moves it, not its deeds
+  if(b.mode==='air'&&!['leap','climb','joy','ready','hunt','play','will','spy','stairs','descend','down','come','anew','ouch'].includes(name)&&name!=='fall'){name='fall';deed=fall()}
   // Teased with the mouse, it can't help itself.
-  if(m.play>.75&&!CALM&&!asleep&&!host.talking()&&!QUICK.has(name)&&name!=='bat'&&name!=='hunt'&&b.mode==='ground'){m.play=.2;if(d<1.6)start('bat');else if(d<5&&roam&&Y(m.y)<b.at.y+2)start('hunt')}
-  if(m.near&&b.speed>.5&&!['bat','hunt','fall','zoom','climb','leap','joy','ready','nag','fret','will'].includes(name))start('sit',4);
+  if(m.play>.75&&!game&&!CALM&&!asleep&&!host.talking()&&!QUICK.has(name)&&name!=='bat'&&name!=='hunt'&&b.mode==='ground'){m.play=.2;if(d<1.6)start('bat');else if(d<5&&roam&&Y(m.y)<b.at.y+2&&!on()?.step)start('hunt')}
+  if(m.near&&b.speed>.5&&!['bat','hunt','fall','zoom','climb','leap','joy','ready','nag','fret','will','stairs','descend','down'].includes(name))start('sit',4);
   if(!deed||deed.next().done){deed=null;if(then){const n=then;then=null;start(...n)}else next()}
   const pr=name==='purr'&&now<calmTo;if(pr!==purring){purring=pr;host.purr?.(pr,pan())}
   w.gaze=aim||watchIt}
@@ -358,18 +604,19 @@ let fr=null;
 function edgeZ(){let z=b.at.z+.14;if(laptop&&!(laptop.until<now))z=Math.max(z,laptop.z+.34*Math.abs(Math.sin(laptop.yaw))+.46*Math.abs(Math.cos(laptop.yaw)));if(ball)z=Math.max(z,.1+.22);/* the yarn rolls at depth .1 */
   fr=fr==null||!Number.isFinite(fr)||b.mode!=='ground'?z:fr+(z-fr)*.06;return fr}
 function render(){
-  const c=b.com(),o=host.origin(),g=base??b.at.y,oy=g+(Y(o[1])-g-edgeZ()*Math.sin(.20))/Math.cos(.20);// o: the world point in the middle of the canvas, in points. The camera looks down a little: the line it stands on, at its own depth, is put exactly on the edge
+  // In a game the picture is the stage: its ground stays where it is, and the world goes by.
+  const c=b.com(),o=host.origin(),st=game?.stage,g=st?game.y0:base??b.at.y,oy=g+(Y(o[1])-g-(st?.3:edgeZ())*Math.sin(.20))/Math.cos(.20);// o: the world point in the middle of the canvas, in points. The camera looks down a little: the line it stands on, at its own depth, is put exactly on the edge
   loose+=((b.pin?.25:b.limp>0?1:0)-loose)*.2;
-  if(!lost)fur.draw(b,{x:X(o[0]),y:oy,scale:S*(devicePixelRatio||1),ground:b.ground(c[0],c[1]),ears:face.ears,look:face.look,pupil:face.pupil,lids:face.lids,smile:face.smile,mouth:face.mouth,puff:face.puff,loose,cap:host.cap?.(),capAt:hat,things,kits:litter(),layers:16,wind:[clamp(-(b.vx??0)*.03-Math.cos(b.yaw)*b.speed*.05,-.8,.8),clamp(-(b.vy||0)*.02*(b.mode==='air'),-.6,.6),0]});}
+  if(!lost)fur.draw(b,{x:X(o[0])+cam,y:oy,shades:st&&shades(),floor:st&&g,scale:S*(devicePixelRatio||1),ground:b.ground(c[0],c[1]),ears:face.ears,look:face.look,pupil:face.pupil,lids:face.lids,smile:face.smile,mouth:face.mouth,puff:face.puff,loose,cap:host.cap?.(),capAt:hat,things,kits:litter(),layers:16,wind:[clamp(-(b.vx??0)*.03-Math.cos(b.yaw)*b.speed*.05,-.8,.8),clamp(-(b.vy||0)*.02*(b.mode==='air'),-.6,.6),0]});}
 
 b.onland=v=>{feel.play-=.02;hatV[0]+=v*.2;if(v>26&&name==='fall'){start('dizzy')}};
 return{b,feel,face,mouse,
   size(s,wide,high){S=s;const d=devicePixelRatio||1;fur.size(Math.round(wide*d),Math.round(high*d));world()},
-  screen(v){scr={...v};world()},
-  key(){const back=away()&&placed;keyAt=now;keys++;if(back)welcome();if(['sit','loaf','type'].includes(name))wake()},saving(v){low=v},sense,
+  screen(v){const moved=v.x!==scr.x||v.y!==scr.y||v.w!==scr.w||v.h!==scr.h;scr={...v};if(moved&&placed){clear();if(game)quit()}world()}, // stairs and a stage belong to the screen they came out on
+  key(){const back=away()&&placed&&!game;keyAt=now;keys++;if(back)welcome();if(['sit','loaf','type'].includes(name))wake()},saving(v){low=v},sense,
   windows(l){const was=on();const top=l[0],fresh=known.size&&l.find(q=>!known.has(q.id));known=new Set(l.map(q=>q.id));
     if(top&&top.id!==front){const first=front==null;front=top.id;frontApp=top.app;if(!first&&!asleep&&!CALM&&b.mode==='ground'&&!b.pin&&!host.talking()&&now-stood>8&&['sit','loaf','wash','look','sniff'].includes(name)){stood=now;start('notice',fresh||top)}}
-    if(was?.id&&!l.some(q=>q.id===was.id))note(`the ${was.app||''} window under you went away and you fell`);
+    if(was?.id&&!was.step&&!l.some(q=>q.id===was.id))note(`the ${was.app||''} window under you went away and you fell`);
    const old=was&&wins.find(q=>q.id===was.id),neu=old&&l.find(q=>q.id===old.id);wins=l;
     // It rides along when the window under it is moved.
     if(old&&neu&&b.mode==='ground'&&!b.pin&&was.id&&(old.x!==neu.x||old.y!==neu.y)){const dx=X(neu.x-old.x),dy=-X(neu.y-old.y);if(hyp(dx,dy)<6){b.at.x+=dx;b.at.y+=dy;for(let i=0;i<b.N;i++){b.x[i*3]+=dx;b.x[i*3+1]+=dy}b.feet.forEach(f=>{f.x+=dx;f.y+=dy})}}
@@ -379,19 +626,25 @@ return{b,feel,face,mouse,
   soul(v){soul=v&&v.v===1&&v.traits?v:Soul.born();const{feel:f,line}=Soul.since(soul);Object.assign(feel,f);if(line)note(line);host.keep?.()},
   kept:()=>soul&&Soul.save(soul,feel),who:()=>Soul.words(soul),talked(text){felt('talk',text)},name:()=>soul?.name,
   thinks(v){mayThink=!!v},plan:decided,
-  crew,roam(v){roam=v;if(!v&&['walk','climb','play','zoom','leap','hunt'].includes(name))start('sit')},
+  crew,roam(v){roam=v;if(!v){if(['walk','climb','play','zoom','leap','hunt','stairs','spy'].includes(name))start('sit');fold()}},
   work(v){if(v&&!work&&!QUICK.has(name))then=['type'];work=v},
-  cursor(x,y){const t=clock(),dt=Math.max(.01,t-mouse.at),v=hyp(x-mouse.x,y-mouse.y)/dt/S;const back=t-Math.max(mouse.at,keyAt)>AWAY;if(dt<.4&&mouse.d<4.5){const turn=Math.sign(x-mouse.x);if(v>7&&turn!==mouse.turn)mouse.play=Math.min(1,mouse.play+.22);mouse.turn=turn||mouse.turn}mouse.x=x;mouse.y=y;mouse.at=t;if(back&&placed)welcome()},
-  do(n){before=name||before;if(asleep&&n!=='nap')asleep=false;if(b.pin)return;start(n)},can:n=>n in DEEDS,doing:()=>name,asleep:()=>asleep,
+  cursor(x,y){const t=clock(),dt=Math.max(.01,t-mouse.at),v=hyp(x-mouse.x,y-mouse.y)/dt/S;const back=t-Math.max(mouse.at,keyAt)>AWAY&&!game;if(dt<.4&&mouse.d<4.5){const turn=Math.sign(x-mouse.x);if(v>7&&turn!==mouse.turn)mouse.play=Math.min(1,mouse.play+.22);mouse.turn=turn||mouse.turn}mouse.x=x;mouse.y=y;mouse.at=t;if(back&&placed)welcome()},
+  do(n){before=name||before;if(asleep&&n!=='nap')asleep=false;if(b.pin||game)return;start(n)},can:n=>n in DEEDS,doing:()=>name,asleep:()=>asleep,
   stroke(){calmTo=now+1.1;felt('stroke');if(name!=='purr')note('they stroked you');if(asleep)return;if(name!=='purr'&&!b.pin&&b.mode==='ground')start('purr')},
   poke(){const[i]=nearest(),s=Math.sign(b.x[i*3]-X(mouse.x))||1;b.impulse(i,s*9,3,-5);to.ear=[1,-.3];note(i>=b.TAIL?'they pulled your tail':'they poked you');felt(i>=b.TAIL?'tail':'poke');if(asleep)start('stretch');else if(i>=b.TAIL){start('huff')}else if(name!=='type')start(Math.random()<.4?'hello':'sit',3);if(i<b.TAIL&&Math.random()<.5)say('trill')},
-  grab(x,y){deed=null;name='held';asleep=false;laptop&&(laptop.until=now+.2);ball&&(ball.until=now+.2);b.grab([X(x),Y(y),0]);hold('hang',{ear:[.8,-.2],pupil:.8,sway:.1});w.yaw=right()?1.1:PI-1.1;wake()},
+  grab(x,y){if(game)quit();deed=null;name='held';asleep=false;laptop&&(laptop.until=now+.2);ball&&(ball.until=now+.2);b.grab([X(x),Y(y),0]);hold('hang',{ear:[.8,-.2],pupil:.8,sway:.1});w.yaw=right()?1.1:PI-1.1;wake()},
   drag(x,y){if(b.pin){b.pin[0]=X(x);b.pin[1]=Y(y)}},
   drop(vx,vy,hard){if(hard||hyp(vx,vy)>500)felt(hard?'shaken':'thrown');note(hard?'they shook you until you were dizzy':hyp(vx,vy)>500?'they threw you through the air':'they picked you up and put you down');b.release(X(vx),Y(vy));name='fall';deed=fall();if(hard)then=['dizzy'];wake()},
-  box(){let a=1e9,c=-1e9,d=1e9,e=-1e9;for(let i=0;i<b.N;i++){a=Math.min(a,b.x[i*3]-b.R[i]);c=Math.max(c,b.x[i*3]+b.R[i]);d=Math.min(d,b.x[i*3+1]-b.R[i]);e=Math.max(e,b.x[i*3+1]+b.R[i])}e+=.25;return[a*S,-e*S,(c-a)*S,(e-d)*S]},
+  box(){let a=1e9,c=-1e9,d=1e9,e=-1e9;for(let i=0;i<b.N;i++){a=Math.min(a,b.x[i*3]-b.R[i]);c=Math.max(c,b.x[i*3]+b.R[i]);d=Math.min(d,b.x[i*3+1]-b.R[i]);e=Math.max(e,b.x[i*3+1]+b.R[i])}e+=.25;return[(a-cam)*S,-e*S,(c-a)*S,(e-d)*S]},
   over(x,y){mouse.x=x;mouse.y=y;return nearest()[1]<.34},
-  head:()=>[b.x[12]*S,-(b.x[13]+.62)*S],flank:()=>flank,
+  head:()=>[(b.x[12]-cam)*S,-(b.x[13]+.62)*S],flank:()=>flank,
   // The kittens can be touched too: where each is, and a hop when it is.
-  kits:()=>kits.filter(c=>!c.new).map(c=>{const q=c.b;let a=1e9,z=-1e9,d=1e9,e=-1e9;for(let i=0;i<q.N;i++){if(i<q.TAIL){a=Math.min(a,q.x[i*3]-q.R[i]);z=Math.max(z,q.x[i*3]+q.R[i])}d=Math.min(d,q.x[i*3+1]-q.R[i]);e=Math.max(e,q.x[i*3+1]+q.R[i])}return[a*K*S,-(e+.3)*K*S,(z-a)*K*S,(e+.3-d)*K*S]}),
+  kits:()=>game?.stage?[]:kits.filter(c=>!c.new).map(c=>{const q=c.b;let a=1e9,z=-1e9,d=1e9,e=-1e9;for(let i=0;i<q.N;i++){if(i<q.TAIL){a=Math.min(a,q.x[i*3]-q.R[i]);z=Math.max(z,q.x[i*3]+q.R[i])}d=Math.min(d,q.x[i*3+1]-q.R[i]);e=Math.max(e,q.x[i*3+1]+q.R[i])}return[a*K*S,-(e+.3)*K*S,(z-a)*K*S,(e+.3-d)*K*S]}),
   tap(i){const c=kits.filter(q=>!q.new)[i];if(!c)return;if(c.b.mode==='ground'&&!CALM){c.b.want.posture='fly';c.b.hurry=true;c.b.leap(c.b.at.x,c.b.at.y,.45)}host.say?.('mew','',pan());wake()},
-  last:()=>{const c=kits[kits.length-1];return c&&!c.new?[c.b.x[12]*K*S,-c.b.at.y*K*S]:null},spot,wake,frame,away,aloft:()=>b.mode==='ground'&&!!on()?.id}};
+  last:()=>{const c=kits[kits.length-1];return c&&!c.new&&!game?.stage?[c.b.x[12]*K*S,-c.b.at.y*K*S]:null},spot,wake,frame,away,aloft:()=>b.mode==='ground'&&!!on()?.id&&!on().step,
+  // Stairs out now, asked for; and Zoomies: open, then what the person presses.
+  stairs:()=>raise(true),
+  game(cmd,v){if(cmd==='open'){const ok=zoomies();wake();return ok}if(!game)return false;
+    if(cmd==='jump')press(v!==false);else if(cmd==='duck')duck(!!v);else if(cmd==='pause')hush();else if(cmd==='resume')resume();else if(cmd==='again')retry();else if(cmd==='close')quit();
+    wake();return true},
+  playing:()=>score()||null}};

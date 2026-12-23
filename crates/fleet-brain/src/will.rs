@@ -91,7 +91,7 @@ Be kind to the person: while they type, stay calm and out of their way. Late at 
 
 Moves your body knows:
 {moves}
-Places: only the ones listed in the facts. Use \"none\" when a move needs no place.
+Places: only the ones listed in the facts. Use \"none\" when a move needs no place. Now and then a few steps come out on the screen for a while, and then they are places too: jump onto them one after another to go up, and down the same way. They fold away again by themselves, and you come down when they do.
 
 Reply with JSON: {{\"thought\": ..., \"moves\": [{{\"do\": ..., \"at\": ..., \"how\": ..., \"secs\": ...}}, ...]}}
 

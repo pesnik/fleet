@@ -22,6 +22,8 @@ pub enum Act {
     Stretch,
     ChaseTail,
     Leap,
+    Stairs,
+    Game,
 }
 
 const ACTS: &[&str] = &[
@@ -40,6 +42,8 @@ const ACTS: &[&str] = &[
     "stretch",
     "chase_tail",
     "leap",
+    "stairs",
+    "game",
 ];
 
 /// Something Fleet would offer anyway. The model can only point at one.
@@ -91,7 +95,7 @@ What you know: only the facts that come with the last message. Never state a num
 Reply with JSON: {\"act\": ..., \"say\": ..., \"step\": ...}
 
 \"act\" is what your body does. Pick the one that fits:
-nod: an ordinary answer. happy: good news, thanks, a greeting. look: pointing at something that needs them. puzzled: you don't know or can't see it. huff: they tease or insult you. dance, play (with a ball of yarn), run, climb (onto a window), roll (on your side), sleep, wash, stretch, chase_tail, leap: only when they ask for it or it is clearly the mood.
+nod: an ordinary answer. happy: good news, thanks, a greeting. look: pointing at something that needs them. puzzled: you don't know or can't see it. huff: they tease or insult you. dance, play (with a ball of yarn), run, climb (onto a window), roll (on your side), sleep, wash, stretch, chase_tail, leap: only when they ask for it or it is clearly the mood. stairs: a few steps come out on the screen for you to climb; when they ask for stairs or to see you climb high. game: Zoomies, a running game you play together, where they make you jump over things; only when they ask to play a game with you.
 
 \"say\" is what you say.
 

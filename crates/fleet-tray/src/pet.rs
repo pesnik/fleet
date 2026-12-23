@@ -419,6 +419,20 @@ impl Pet {
         self.js(&format!("pet.answer({reply})"));
     }
 
+    /// A game, from the menu: Zoomies, or stairs to climb.
+    pub fn play(&self, what: &str) {
+        self.js(&format!("pet.play({})", Value::from(what)));
+    }
+
+    /// A game has the keyboard while it is on: its keys go to the pet, not to
+    /// the app in front. Over, they go back.
+    pub fn keys(&self, yes: bool) {
+        self.shell.take_keyboard(yes);
+        if yes {
+            let _ = self.webview.focus();
+        }
+    }
+
     /// The person types to it, or stopped.
     pub fn listen(&self, yes: bool) {
         self.shell.take_keyboard(yes);

@@ -76,6 +76,10 @@ Fleet's notifications.
 - **Its voice** is off until you choose *Needs you* or *Chatty*. It is silent in a quiet
   hour and, on a Mac, while a microphone is in use. The sounds are recordings of
   [real cats](crates/fleet-tray/src/pet/sounds/README.md) in the public domain.
+- **Games.** Right-click it, then *Play*: **Zoomies** is a running game where it jumps when
+  you press Space, our own take on the browser's offline dinosaur game, with cucumbers,
+  boxes, a robot vacuum and birds; **Stairs** puts out a few steps. Steps also come out by
+  themselves now and then, and it climbs them if it feels like it.
 - Stroke it, throw it, tease it with the pointer. It comes in calico, ginger, grey, black
   and Persian, and grows its own temperament. With a [brain](docs/ARCHITECTURE.md#12-the-brain)
   you can also talk to it.

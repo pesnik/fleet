@@ -270,13 +270,14 @@ function pose(P,head,ears){frames(P,head,ears,now);now.forEach((m,i)=>{const r=r
 const flat=new Float32Array(BONE.length*12);
 
 /* One picture: the animal, its kittens (`v.kits`), and their things. `v`: the
-   place in the middle, points per unit, and the face. */
+   place in the middle, points per unit, and the face; in a game also where the
+   shadows of the game's things fall (`v.shades`, on `v.floor`). */
 function draw(body,v){
   const W=canvas.width,Hh=canvas.height,tp=.20,cam=[v.x,v.y,2*v.scale/W,2*v.scale/Hh],tilt=[Math.sin(tp),Math.cos(tp)];
   gl.bindFramebuffer(gl.FRAMEBUFFER,fb.f);gl.viewport(0,0,w,h);gl.clearColor(0,0,0,0);gl.clearDepth(1);gl.depthMask(true);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
   for(const p of[shade,hard,fur]){gl.useProgram(p.p);gl.uniform4fv(p.u.V,cam);gl.uniform2fv(p.u.T,tilt)}
   const all=[{body,v,k:1,x:0,y:0},...(v.kits||[])];
-  gl.disable(gl.DEPTH_TEST);gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);for(const a of all)shadow(a);gl.disable(gl.BLEND);gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LEQUAL);
+  gl.disable(gl.DEPTH_TEST);gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);for(const a of all)shadow(a);if(v.shades?.length)shades(v.shades,v.floor??v.ground);gl.disable(gl.BLEND);gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LEQUAL);
   for(const a of all)animal(a);
   gl.useProgram(hard.p);for(const q of v.things||[])if(things[q.name])at(things[q.name],q.f,q.u,q.s,q.o);
   gl.bindFramebuffer(gl.READ_FRAMEBUFFER,fb.f);gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER,null);gl.blitFramebuffer(0,0,w,h,0,0,W,Hh,gl.COLOR_BUFFER_BIT,gl.LINEAR);gl.bindFramebuffer(gl.FRAMEBUFFER,null)}
@@ -285,6 +286,10 @@ function shadow({body,v,k,x,y}){const P=body.view||body.x,g=v.ground;if(g<-900)r
   const blot=(i,r,a)=>{const hh=Math.max(0,P[i*3+1]*k+y-g);D.set([P[i*3]*k+x,P[i*3+2]*k,r*k*(1+hh*.5),a*Math.exp(-hh*1.1)],n++*4)};
   [8,12,16,20].forEach(i=>blot(i,.13,1.1));[0,1,2,3,4].forEach(i=>blot(i,.34,.55));const cx=P[3]*k+x,cz=P[5]*k,r=2.2*k+.3;
   gl.uniform4fv(shade.u.D,D);gl.uniform1f(shade.u.gfl,g);gl.uniform4f(shade.u.W,cx-r,cz-r*.8,cx+r,cz+r*.8);gl.bindVertexArray(quad);gl.drawArrays(gl.TRIANGLE_STRIP,0,4)}
+/* Soft shadows of other things on the floor (`v.shades`: x, depth, size, how dark), up to nine. */
+function shades(l,g){gl.useProgram(shade.p);const D=new Float32Array(36);let a=1e9,c=-1e9;
+  for(let i=0;i<9;i++){const q=l[i]||[0,0,1,0];D.set(q,i*4);if(l[i]){a=Math.min(a,q[0]-q[2]*2.4);c=Math.max(c,q[0]+q[2]*2.4)}} // an empty one is no shadow, and not a zero size
+  gl.uniform4fv(shade.u.D,D);gl.uniform1f(shade.u.gfl,g);gl.uniform4f(shade.u.W,a,-1.2,c,1.2);gl.bindVertexArray(quad);gl.drawArrays(gl.TRIANGLE_STRIP,0,4)}
 const B12=new Float32Array(12);
 function at(m,F,U,S,O,mode=0){for(let a=0;a<3;a++){B12[a*4]=F[a];B12[a*4+1]=U[a];B12[a*4+2]=S[a];B12[a*4+3]=O[a]}gl.uniform4fv(hard.u.B,B12);gl.uniform1i(hard.u.mode,mode);gl.bindVertexArray(m.a);gl.drawElements(gl.TRIANGLES,m.n,gl.UNSIGNED_SHORT,0)}
 function animal({body,v,k,x,y}){
