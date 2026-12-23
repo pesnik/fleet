@@ -754,6 +754,18 @@ impl Store {
             .and_then(|v| serde_json::from_value(v).ok()))
     }
 
+    /// When a sync last finished, so a quick reader (a hook) can skip its own.
+    pub fn set_last_sync(&self, at: DateTime<Utc>) -> Result<()> {
+        self.set_cursor("fleet", "last_sync", &serde_json::json!(at.timestamp()))
+    }
+
+    pub fn last_sync(&self) -> Result<Option<DateTime<Utc>>> {
+        Ok(self
+            .get_cursor("fleet", "last_sync")?
+            .and_then(|v| v.as_i64())
+            .and_then(|t| DateTime::from_timestamp(t, 0)))
+    }
+
     pub fn refresh_failure(&self, account: &str) -> Result<Option<serde_json::Value>> {
         self.get_cursor("fleet", &format!("probe_fail:{account}"))
     }
@@ -1187,7 +1199,13 @@ impl Store {
         let mut out = BTreeSet::new();
         for sql in [
             "SELECT DISTINCT account FROM logins WHERE account IS NOT NULL",
-            "SELECT DISTINCT account FROM requests WHERE account IS NOT NULL",
+            // Hops through the index one account at a time: a plain DISTINCT
+            // reads every request, which took most of a second.
+            "WITH RECURSIVE a(x) AS (
+               SELECT MIN(account) FROM requests WHERE account IS NOT NULL
+               UNION ALL
+               SELECT (SELECT MIN(account) FROM requests WHERE account > a.x) FROM a WHERE a.x IS NOT NULL
+             ) SELECT x FROM a WHERE x IS NOT NULL",
             "SELECT DISTINCT json_extract(data,'$.data.account') FROM events
              WHERE kind='limit' AND json_extract(data,'$.data.account') IS NOT NULL",
         ] {
@@ -1499,12 +1517,18 @@ impl Store {
     }
 
     fn all_intervals(&self) -> Result<Vec<LoginInterval>> {
-        let labels = self.names()?;
+        self.all_intervals_named(&self.names()?)
+    }
+
+    fn all_intervals_named(
+        &self,
+        labels: &BTreeMap<AccountKey, String>,
+    ) -> Result<Vec<LoginInterval>> {
         let mut stmt = self.conn.prepare(&format!(
             "SELECT {} FROM logins ORDER BY first_seen, id",
             Self::INTERVAL_COLS
         ))?;
-        let rows = stmt.query_map([], |r| Self::interval_from_row(r, &labels))?;
+        let rows = stmt.query_map([], |r| Self::interval_from_row(r, labels))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -1529,8 +1553,12 @@ impl Store {
             .into_iter()
             .map(|h| (h.id.clone(), h))
             .collect();
-        let intervals = self.all_intervals()?;
-        let current = self.current_logins()?;
+        let intervals = self.all_intervals_named(&names)?;
+        // Latest interval per home, from the same rows (ascending: the last wins).
+        let current: BTreeMap<String, LoginInterval> = intervals
+            .iter()
+            .map(|i| (i.home_id.clone(), i.clone()))
+            .collect();
 
         let mut views: BTreeMap<AccountKey, AccountView> = BTreeMap::new();
         let mut seen_homes: BTreeMap<AccountKey, BTreeSet<String>> = BTreeMap::new();
