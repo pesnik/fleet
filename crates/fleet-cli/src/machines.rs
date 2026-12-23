@@ -496,11 +496,29 @@ pub(crate) fn heard_lately(store: &Store, name: &str, max_age: Option<i64>) -> R
         ask_each(store, std::slice::from_ref(&m), 0, max_age)?;
     }
     let m = store.machine(name)?;
-    if let Some((_, why)) = &m.trouble {
+    if let Some((kind, why)) = &m.trouble {
         let seen = m.last_seen.map_or("never seen".into(), |t| {
             format!("last seen {}", ago(t, Utc::now()))
         });
-        bail!("can't reach {}: {why} ({seen})", m.name);
+        // Agents met this and wrote probes of their own: say what failed and
+        // what to do, so there is nothing left to find out.
+        let next = match kind {
+            Trouble::Unreachable => format!(
+                "The network didn't get there: this computer may be off that network or its VPN. \
+                 Fleet asks again by itself; to ask now: fleet machines check {}",
+                m.name
+            ),
+            Trouble::NeedsLogin => format!(
+                "ssh wants a person (a key, a password or a new host key). Try once by hand: ssh {}",
+                m.way.reach
+            ),
+            Trouble::NoFleet => format!("To put Fleet there: fleet machines install {}", m.name),
+            Trouble::BadAnswer => format!(
+                "It answered, but not as Fleet does: fleet machines check {} says more",
+                m.name
+            ),
+        };
+        bail!("can't reach {}: {why} ({seen}).\n{next}", m.name);
     }
     Ok(m)
 }
