@@ -605,6 +605,20 @@ fn names(accounts: &[AccountView]) -> BTreeMap<String, String> {
 /// Every session on every machine; this computer's first.
 pub fn sessions(store: &Store, alive: bool, waiting: bool) -> Result<Vec<SessionView>> {
     let mut all = store.sessions(alive, waiting)?;
+    // Where each one here runs, and how large its conversation is.
+    let pids: Vec<u32> = all
+        .iter()
+        .filter(|s| s.session.alive)
+        .filter_map(|s| s.session.pid)
+        .collect();
+    let panes = crate::panes::of(&pids);
+    for s in &mut all {
+        s.pane = s.session.pid.and_then(|p| panes.get(&p).cloned());
+        s.context_tokens = store
+            .session_context_tokens(&s.session.agent, &s.session.session_id)
+            .ok()
+            .flatten();
+    }
     let machines = store.machines()?;
     let any = |m: &Machine| m.report.as_ref().is_some_and(|r| !r.sessions.is_empty());
     if machines.iter().any(any) {
@@ -1216,6 +1230,7 @@ pub fn on(cmd: Cmd, name: &str) -> Result<u8> {
             all: _,
             waiting,
             limited,
+            pane,
             json,
             ..
         } => {
@@ -1224,6 +1239,13 @@ pub fn on(cmd: Cmd, name: &str) -> Result<u8> {
             list.retain(|s| s.machine.as_deref() == Some(name));
             if limited {
                 list.retain(|s| s.session.status == SessionStatus::Limited);
+            }
+            if let Some(want) = pane {
+                list.retain(|s| {
+                    s.pane
+                        .as_ref()
+                        .is_some_and(|p| crate::panes::matches(p, &want))
+                });
             }
             if json {
                 print_json(&serde_json::to_value(&list)?);

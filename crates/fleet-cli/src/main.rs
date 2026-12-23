@@ -9,6 +9,7 @@ mod hooks;
 mod install;
 mod machines;
 mod mcp;
+mod panes;
 mod render;
 mod serve;
 mod setup;
@@ -218,6 +219,10 @@ enum Cmd {
         /// Only sessions stopped by a usage limit.
         #[arg(long, conflicts_with = "waiting")]
         limited: bool,
+        /// Only the session in this terminal pane: herdr's pane id or tmux's
+        /// (`%3`), bare or as `herdr:<id>` / `tmux:<id>`.
+        #[arg(long, value_name = "ID")]
+        pane: Option<String>,
         /// Recent conversations, running or ended, newest first (with titles).
         #[arg(long, conflicts_with_all = ["all", "waiting", "limited"])]
         recent: bool,
@@ -2147,6 +2152,7 @@ fn run(cmd: Cmd, on: Option<&str>) -> Result<u8> {
             all,
             waiting,
             limited,
+            pane,
             json,
             ..
         } => {
@@ -2155,6 +2161,9 @@ fn run(cmd: Cmd, on: Option<&str>) -> Result<u8> {
             let mut list = machines::sessions(&st, !all, waiting)?;
             if limited {
                 list.retain(|s| s.session.status == fleet_core::SessionStatus::Limited);
+            }
+            if let Some(want) = &pane {
+                list.retain(|s| s.pane.as_ref().is_some_and(|p| panes::matches(p, want)));
             }
             if json {
                 print_json(&serde_json::to_value(&list)?);

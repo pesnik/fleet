@@ -340,6 +340,8 @@ mod tests {
     fn session(status: SessionStatus, account: &str, resets_in: Option<i64>) -> SessionView {
         SessionView {
             project: None,
+            pane: None,
+            context_tokens: None,
             machine: None,
             as_of: None,
             limit_name: None,
