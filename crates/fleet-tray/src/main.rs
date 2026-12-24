@@ -15,7 +15,7 @@ use tao::dpi::{LogicalSize, PhysicalPosition};
 use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::window::{Window, WindowBuilder};
-use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
+use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use wry::{WebView, WebViewBuilder};
 
@@ -790,10 +790,8 @@ fn main() {
     let crew = CheckMenuItem::new("Show Sessions", false, true, None);
     let roam = CheckMenuItem::new("Free to Roam", false, true, None);
     let quiet = CheckMenuItem::new("Quiet for an Hour", false, false, None);
-    // Games with the pet: a running game, and stairs that come out for it to climb.
-    let zoomies = MenuItem::new("Zoomies", true, None);
-    let stairs = MenuItem::new("Stairs", true, None);
-    let play = Submenu::with_items("Play", false, &[&zoomies, &stairs]).expect("a menu");
+    // A game with the pet. What comes onto the screen for it comes by itself.
+    let play = MenuItem::new("Play Zoomies", false, None);
     let _ = menu.append_items(&[
         &open,
         &prefs,
@@ -897,9 +895,9 @@ fn main() {
                 {
                     let set = json!({"id": PET, "cmd": "set", "args": {"key": key, "value": on}});
                     let _ = proxy.send_event(UserEvent::Ipc(set.to_string()));
-                } else if e.id == zoomies.id() || e.id == stairs.id() {
+                } else if e.id == play.id() {
                     if let Some(p) = &the_pet {
-                        p.play(if e.id == stairs.id() { "stairs" } else { "zoomies" });
+                        p.play("zoomies");
                     }
                 } else if e.id == quiet.id() {
                     quiet_until = quiet

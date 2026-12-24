@@ -400,8 +400,8 @@ It works the way an animal does, in three layers:
 - **Will**: now and then (every few minutes while the person is there, sooner
   after something happens: they come back, stroke it, a new window opens) the
   page sends its soul, its senses, and the places it can reach, by name: the
-  bottom of the screen, the tops of windows, named by app, and steps while
-  they are out. The model answers
+  bottom of the screen, the tops of windows, named by app, and whatever has come
+  onto the screen (below). The model answers
   with one thought and up to 8 moves. A move that isn't one of the words, or goes
   to a place that wasn't listed, is dropped. Nothing it writes is ever run.
 
@@ -413,33 +413,82 @@ asks, so a brain that costs money never costs much; nothing is asked while the
 person is away. It sends what a conversation sends, without the question:
 its soul, where it is, the names of open apps, never window titles.
 
-### Games
+### The world
 
-Two, from its menu (**Play ▸ Zoomies**, **Play ▸ Stairs**), or by asking it: the
-movement a reply comes with (§12) can be either.
+Things come onto the screen by themselves, stay a while and go again. Nobody
+asks for them, not even its brain: the first after two to four minutes of the
+person's presence, then one every four to ten, one at a time. None comes while it
+sleeps, plays a game or isn't free to roam, while they talk or type, on a low
+battery, or when the system asks for less motion, and none just after a game.
+Which comes depends on the hour and on what came last. What it does with them
+comes from its temperament, needs and bond, like everything else: a bold or
+playful cat goes at once, a shy one watches first, a lazy one may not bother.
+While one is there it is in what the cat senses, and a place its will can name.
 
-- **Stairs.** Now and then while you are there (every 10 to 30 minutes of your
-  presence), a few steps come out of the screen one after another, stay two to
-  four minutes, and fold away again. Nothing tells it to climb them: whether it
-  goes, how high, and whether it stays up there come from its temperament, needs
-  and bond. A bold or curious cat goes to the top, a shy one looks first and may
-  stop halfway, a lazy one may not bother, and with "Thinks for itself" the steps
-  are places its will can name. A step never folds under a paw, while anyone is
-  in the air, or below where it is, so it can always come down; when they fold,
-  it comes down. Its body finds the way with the same jumps as onto windows
-  (`pet/alive.js`: `layout`, `raise`, `stairsTick`, and the deeds `spy`,
-  `stairs`, `down` and `descend`).
-- **Zoomies** is a running game in the spirit of the browser's offline dinosaur
-  game, with things of its own. The cat itself runs, with its physics, along a
-  card at the bottom of the screen; the floor goes by under it. Space, ↑ or a
-  click jumps, higher while held; ↓ ducks, or in the air comes down faster; P
-  pauses and Esc stops. In its way: a cucumber or two, a cardboard box it can
-  also land on, two boxes stacked, a robot vacuum coming at it, and birds low,
-  at head height (duck) and high (run under); fish to catch. It goes from a trot
-  to a gallop, and running into something is a real tumble. Its best run is kept
-  in its soul, so its brain knows it. While the card is out the pet has the
-  keyboard; Esc or Done gives it back, and a click on another app pauses the
-  game.
+- **Steps** come out of the wall one after another, oak shelves on iron
+  brackets, and fold away again. It climbs them with the same jumps as onto
+  windows. A step never folds under a paw or below where it is, so it can always
+  come down.
+- **A cardboard box** drops onto the bottom of the screen, and its flaps spring
+  open. It goes in over the front, looks out over the rim, loafs or naps in it,
+  and jumps out again. The box doesn't leave with it inside.
+- **A butterfly** by day, **a moth** in the evening, wanders about near it and
+  lands on its head or on a window. It watches, paws and leaps at it; after a
+  few close calls the butterfly flies off.
+- **A patch of sun**, by day, falls across the floor with dust in it. It lies down
+  in it, and its fur warms in the light.
+- **A wind-up mouse** zips about, stops, and runs down. It stalks it, pounces,
+  and bats it so that it tumbles.
+- **A little bird**, by day, lands on a window or the floor, hops, pecks and
+  sings. It crouches and chatters at it. If it comes too close the bird flies to
+  another perch, and the second time it flies away.
+
+Each is a kind in `pet/alive.js` ("The world", `GUESTS`). A kind says when it
+may come, how it comes and goes, what the cat senses of it and calls it, the
+places it adds, which deed it pulls towards and how hard, its parts in 3D, and
+its light and shadows. A new kind is one more entry. The first time with each is
+a moment its soul keeps.
+
+**How it is drawn.** The world has a picture of its own behind the animal's
+(`#world`; `Fur.scene` in `pet/fur.js`). It is only as large as what is out, and
+it is only redrawn while something moves. One set of rules keeps what comes on
+the screen of a piece with the cat:
+
+- **Scale.** One unit is the cat's shoulder height, about 25 cm. Everything is
+  its real size against that: a box is 45 by 32 cm and 22 cm high.
+- **Materials.** A few real ones, made of the same light as the cat: oak with
+  grain and a felt pad, black iron, kraft board with a paler cut edge, felt,
+  brass, feathers. There are no outlines and no flat cards.
+- **Light.** The cat's own lamp, from above and in front. Shadows are soft blots
+  on the floor and on the wall behind, and a patch of sun warms what lies in it.
+- **Depth.** Both pictures share one camera that looks down a little, so what is
+  further back stands higher. The box stands behind the line the cat walks
+  along: it passes in front of the box, goes in over its front wall, and the wall
+  hides what is inside. In the box, its walls hold the body, tail and all.
+- **Motion.** What comes and goes moves. It springs out a little too far and
+  back (`pop`), or falls with the cat's own gravity. Only light fades. Each
+  spring is worked out from the time since it started, so it looks the same at
+  two frames a second as at 120.
+
+### Zoomies
+
+A running game, and the one thing that waits to be asked. Start it from its menu
+(**Play Zoomies**), or by asking for it: it can be the movement a reply comes
+with (§12). The cat itself runs, with its physics, through a land of its own that
+goes by: hills at two distances, grass and flowers, and a day that passes as it
+runs, through dusk to a night with stars and a moon, and morning again. Space, ↑ or a click jumps, higher while held; ↓ ducks, or in the air
+comes down faster; P pauses and Esc stops. In its way are a cucumber or two, a
+cardboard box it can also land on, two boxes stacked, a robot vacuum coming at
+it, and birds flying low, at head height (duck) or high (run under). There are
+fish to catch. It goes from a trot to a gallop, and running into something is a
+real tumble.
+
+**Points.** It scores 10 a metre, 25 for each thing it gets past (40 for a
+stack), 30 for landing on a box and 50 for a fish. At every thousand it trills
+and the count pulses. Its best is kept in its soul, so its brain knows it, and
+passing 1,000, 2,500, 5,000 points and so on is a moment it remembers. While the
+game is out the pet has the keyboard. Esc or Done gives it back, and a click on
+another app pauses the game.
 
 ### What it looks like
 

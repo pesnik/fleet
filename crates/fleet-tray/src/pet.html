@@ -27,6 +27,8 @@ button.more:hover{color:var(--label)}
 #more{position:absolute;left:0;top:0}
 #count{left:0;top:0}#over{left:0;top:0;pointer-events:none}#over i{position:absolute;font:700 1em/1 var(--font-num);color:var(--accent);animation:rise 1.5s var(--ease) both}
 @keyframes rise{from{opacity:0;transform:translateY(8px) scale(.5)}25%{opacity:1;transform:none}to{opacity:0;transform:translateY(-14px)}}
+#over i.pts{font-size:.55em;padding:3px 8px;border-radius:var(--r-cap);background:var(--card);color:var(--label)}
+#over i.pts{box-shadow:0 2px 6px rgb(0 0 0/.16)}
 #count,#more{min-width:17px;padding:0 5px;border-radius:var(--r-cap);font:600 11px/17px var(--font-num);text-align:center;pointer-events:none}
 #ask{display:flex;margin-top:9px}#ask[hidden]{display:none}
 #ask input{flex:1;min-width:0;font:400 12.5px/18px var(--font);color:var(--label);background:var(--fill);border:none;border-radius:var(--r-cap);padding:4px 11px;outline:none;-webkit-user-select:text;user-select:text}
@@ -39,29 +41,34 @@ button.more:hover{color:var(--label)}
 #count{background:var(--warn);color:var(--on-warn)}#more{background:var(--accent-fill);color:var(--on-accent)}
 @keyframes in{from{opacity:0;transform:translateY(5px) scale(.97)}}
 
-/* Stairs: shelves that come out of the screen, seen a little from above, with a
-   front face below the edge it stands on. */
-#steps{left:0;top:0;pointer-events:none}
-#steps i{position:absolute;background:var(--card);border-radius:4px;transform:scaleX(0);opacity:0;transition:transform .3s var(--ease),opacity .2s}
-#steps i{box-shadow:inset 0 calc(-1*var(--front)) 0 rgb(0 0 0/.13),0 6px 14px rgb(0 0 0/.16),0 0 0 .5px var(--separator)}
-#steps i.out{transform:none;opacity:1}
+/* What comes onto the screen is drawn on a picture of its own (`#world`), behind
+   the animal's, wherever it is. */
+#world[hidden]{display:none}
 
-/* Zoomies: a card it runs along the bottom of, the floor going by under it. */
-#stage,#play{left:0;top:0}#stage[hidden],#play[hidden]{display:none}
-#stage{background:var(--card);border-radius:var(--r-card) var(--r-card) 0 0;overflow:hidden;animation:in .25s var(--ease)}
-#stage{box-shadow:0 4px 8px rgb(0 0 0/.18),0 0 0 .5px rgb(0 0 0/.12)}
-#ground{position:absolute;left:0;right:0;bottom:0;background:repeating-linear-gradient(90deg,var(--fill-2) 0 3px,transparent 3px 46px),var(--fill);border-top:1px solid var(--separator)}
-#play{cursor:default;touch-action:none}#quit{position:absolute;left:8px;top:8px;padding:0;width:22px;height:22px;background:none;color:var(--label-2);font-size:16px}#quit:hover{background:var(--fill)}
-#score{position:absolute;right:14px;top:10px;display:flex;gap:14px;font:600 13px/18px var(--font-num);color:var(--label-2)}
-#score b{color:var(--label);font-weight:700;min-width:46px;text-align:right}
-#say{position:absolute;left:0;right:0;top:18%;text-align:center;pointer-events:none}#say[hidden]{display:none}
-#say b{display:block;font:700 19px/24px var(--font);color:var(--label)}
-#say p{margin:3px auto 10px;max-width:460px;color:var(--label-2);font-size:12.5px}
+/* Zoomies. The world's picture is the stage: the land it runs through. Over it,
+   the points, and a card between runs. */
+#world.stage{border-radius:var(--r-card) var(--r-card) 0 0;animation:in .25s var(--ease)}
+#world.stage{box-shadow:0 4px 8px rgb(0 0 0/.18),0 0 0 .5px rgb(0 0 0/.12)}
+#play{left:0;top:0;cursor:default;touch-action:none}#play[hidden]{display:none}
+#quit{position:absolute;left:8px;top:8px;padding:0;width:24px;height:24px;background:var(--surface-glass);color:var(--label-2);font-size:16px}#quit:hover{background:var(--card);color:var(--label)}
+#score{position:absolute;right:8px;top:8px;padding:4px 11px 6px;border-radius:var(--r-inner);background:var(--surface-glass);text-align:right;font:600 11px/14px var(--font-num);color:var(--label-2);font-variant-numeric:tabular-nums}
+#score b{display:block;font:700 22px/27px var(--font-num);color:var(--label);transform-origin:100% 60%}
+#score.beat b{color:var(--accent)}#score.up b{animation:beat .6s var(--ease)}
+@keyframes beat{30%{transform:scale(1.22)}}
+#say{position:absolute;left:50%;top:44%;transform:translate(-50%,-50%);width:max-content;max-width:min(440px,calc(100% - 32px));padding:14px 20px 15px;border-radius:var(--r-card);background:var(--card);text-align:center;pointer-events:none;animation:in .18s var(--ease)}
+#say{box-shadow:0 6px 16px rgb(0 0 0/.2),0 0 0 .5px rgb(0 0 0/.12)}
+#say[hidden]{display:none}
+#say b{display:block;font:700 17px/22px var(--font);color:var(--label)}
+#say .big{font:700 30px/36px var(--font-num);color:var(--label);font-variant-numeric:tabular-nums}
+#say p{margin:3px auto 10px;color:var(--label-2);font-size:12px}
+#say .keys{display:flex;flex-wrap:wrap;gap:6px 14px;justify-content:center;margin:9px 0 12px;color:var(--label-2);font-size:11.5px}
 #say .row{justify-content:center;pointer-events:auto}
+kbd{display:inline-block;min-width:22px;margin-right:5px;padding:0 6px;border-radius:5px;background:var(--fill);color:var(--label);font:600 11px/19px var(--font-num);text-align:center}
+kbd{box-shadow:inset 0 -1px 0 var(--separator)}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style></head>
 <body>
-<div id="steps"></div><div id="stage" hidden><div id="ground"></div></div>
+<canvas id="world" hidden></canvas>
 <canvas id="pet"></canvas><span id="more" hidden></span>
 <div id="play" hidden><button id="quit" data-g="close" aria-label="Stop playing">×</button><div id="score"></div><div id="say" role="status"></div></div>
 <div id="kits"></div><div id="hit" role="button" aria-label="Fleet"></div>
@@ -75,7 +82,7 @@ const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&g
 const send=(cmd,a={})=>window.ipc.postMessage(JSON.stringify({cmd,...a}));
 // A fault in the page goes to the app's log, not into silence.
 onerror=(m,s,l,c,e)=>send('fault',{m:(m+' at '+l+':'+c+' '+(e?.stack||'')).slice(0,600)});
-const petEl=$('#pet'),hit=$('#hit'),bubble=$('#bubble'),more=$('#more'),over1=$('#over');
+const petEl=$('#pet'),worldEl=$('#world'),hit=$('#hit'),bubble=$('#bubble'),more=$('#more'),over1=$('#over');
 
 /* Where things are. The app moves the window so that a square of side f, with the
    animal's feet near its bottom, is at p on the screen; inside the window that
@@ -84,14 +91,14 @@ let think=false,f=0,ox=0,oy=0,CW=0,CH=0,at=null,left=false,below=false,scr={x:0,
 let playing=null,greet=''; // a game of Zoomies as the animal last told it, and what it said when it was asked to play
 const p={x:0,y:0},MID=.47,FEET=.93,TALL=1.6,RISE=.45; // of f: middle, feet, the picture's height, and its middle above the feet. The picture ends .35 below the feet, inside the window
 const voice=Voice({sounds:/*SOUNDS*/{},fault:m=>send('fault',{m:m.slice(0,600)})});
-const it=Alive({canvas:petEl,kind:KIND,keep,fault:m=>send('fault',{m:String(m).slice(0,600)}),think:v=>send('think',v),cap:()=>cap,talking:()=>open||listening,emote,moved,say:(word,why,pan)=>voice.say(word,{why,pan}),purr:(on,pan)=>voice.purr(on,pan),back,steps:stairs,game,origin:()=>at?[win.x+at.x,win.y+at.y]:[p.x+f*MID,p.y+f*(FEET-RISE)]});
+const it=Alive({canvas:petEl,kind:KIND,keep,fault:m=>send('fault',{m:String(m).slice(0,600)}),think:v=>send('think',v),cap:()=>cap,talking:()=>open||listening,emote,moved,say:(word,why,pan)=>voice.say(word,{why,pan}),purr:(on,pan)=>voice.purr(on,pan),back,game,world:worldEl,sceneAt,origin:()=>at?[win.x+at.x,win.y+at.y]:[p.x+f*MID,p.y+f*(FEET-RISE)]});
 
 let sent='',sentAt=0,far=0;
 /* It moved. Its window stays where it is; the picture goes to it in the same
    frame as it is drawn, so the two can never disagree. */
 function moved([x,y],{up,cam}){
   p.x=x-f*MID;p.y=y-f*FEET;ox=p.x-win.x;oy=p.y-win.y;below=p.y+f*.1-260<scr.y;
-  if(playing?.stage){$('#ground').style.backgroundPositionX=-(cam||0)+'px';return follow()} // the picture is the stage; the floor goes by under it
+  if(playing?.stage)return follow() // the picture is the stage
   /* The picture holds still while the animal is well inside it, and when it must
      follow, it goes in whole screen pixels. A picture that moves every frame by a
      fraction of a pixel shimmers; one that moves at all can arrive a frame before
@@ -123,38 +130,35 @@ function follow(){
   if(t-kin>.12){kin=t;kittens()}
   const h=inWindow(it.head()),c=$('#count');if(!c.hidden)c.style.transform=`translate(${h[0]+f*.06}px,${h[1]-4}px)`;
   if(!more.hidden){const l=it.last();if(l){const q=inWindow(l);more.style.transform=`translate(${q[0]+(it.flank()>0?f*.14:-f*.14-24)}px,${q[1]-24}px)`}}}
-// A sign over its head.
-function emote(s){if(!f)return;const e=document.createElement('i'),h=inWindow(it.head());e.textContent=s;e.style.left=h[0]+f*.05+'px';e.style.top=h[1]-f*.10+'px';over1.append(e);setTimeout(()=>e.remove(),1500)}
+// A sign over its head; or over something else, where it says.
+function emote(s,at,cls){if(!f)return;const e=document.createElement('i'),h=inWindow(at||it.head());e.textContent=s;if(cls)e.className=cls;e.style.left=h[0]+(at?-10:f*.05)+'px';e.style.top=h[1]-(at?0:f*.10)+'px';over1.append(e);setTimeout(()=>e.remove(),1500)}
+/* The world's own picture: where the animal says it is (`pet/alive.js`, "The world"). */
+let sceneLast=null;
+function sceneAt(r,stage){sceneLast=r&&[r,stage];if(!r){worldEl.hidden=true;return}const[x,y]=inWindow([r[0],r[1]]);worldEl.hidden=false;worldEl.classList.toggle('stage',!!stage);
+  worldEl.style.width=r[2]+'px';worldEl.style.height=r[3]+'px';worldEl.style.transform=`translate3d(${x}px,${y}px,0)`}
 function muster(){const l=showCrew&&o?[...Array(o.waiting||0).fill('asks'),...Array(o.stopped||0).fill('stopped'),...Array(o.working||0).fill('works')]:[];
   it.crew(l);more.hidden=l.length<=5||!!playing;more.textContent='+'+(l.length-5)}
 
-/* Stairs: the steps that are out, as the animal says where, drawn behind it. */
-const stepsEl=$('#steps'),shelves=new Map;
-function stairs(l){const S=f/2.4,keep=new Set;
-  for(const s of l){keep.add(s.id);let e=shelves.get(s.id);
-    if(!e){e=document.createElement('i');shelves.set(s.id,e);stepsEl.append(e);e.style.setProperty('--front',Math.round(S*.16)+'px');requestAnimationFrame(()=>requestAnimationFrame(()=>{if(!e.gone)e.classList.add('out')}))} // drawn closed first, so it opens
-    const[x,y]=inWindow([s.x,s.y-S*.14]);e.style.left=x+'px';e.style.top=y+'px';e.style.width=s.w+'px';e.style.height=Math.round(S*.38)+'px';
-    if(!s.out&&!e.gone){e.gone=true;e.classList.remove('out')}}
-  for(const[id,e]of shelves)if(!keep.has(id)){shelves.delete(id);e.remove()}}
-
-/* Zoomies. The animal plays it (`pet/alive.js`); here are its stage, what is said
-   on it, and the keys and clicks that make it jump. While it plays the pet has
-   the keyboard; Esc or Done gives it back, and a click elsewhere pauses it. */
-const stageEl=$('#stage'),playEl=$('#play'),scoreEl=$('#score'),sayEl=$('#say');
+/* Zoomies. The animal plays it, and draws the land it runs through (`pet/alive.js`);
+   here are its points, what is said between runs, and the keys and clicks that
+   make it jump. While it plays the pet has the keyboard; Esc or Done gives it
+   back, and a click elsewhere pauses it. */
+const playEl=$('#play'),scoreEl=$('#score'),sayEl=$('#say'),num=n=>(n||0).toLocaleString('en');
 function game(s){const prev=playing;
-  if(s.phase==='off'){playing=greet=null;stageEl.hidden=playEl.hidden=true;hit.hidden=false;
+  if(s.phase==='off'){playing=greet=null;playEl.hidden=true;hit.hidden=false;
     petEl.style.width=CW+'px';petEl.style.height=CH+'px';it.size(f/2.4,CW,CH);at=null;was=[0,0,0,0];send('game',{on:false});muster();hot();if(waits())back();return}
   playing=s;
   if(s.stage&&!prev?.stage){show(false);hit.hidden=more.hidden=true;stageOn(s.stage);send('game',{on:true});hot()}
-  scoreEl.innerHTML=(s.best?`<span>Best ${s.best} m</span>`:'')+(s.fish?`<span>${s.fish} fish</span>`:'')+`<b>${s.m} m</b>`;
-  const h=s.phase==='ready'?`<b>Zoomies</b><p>${greet?esc(greet)+'<br>':''}Space or a click to run and jump, held for higher. ↓ to duck, Esc to stop.</p><div class="row"><button class="pri" data-g="jump">Run</button></div>`
-    :s.phase==='over'?`<b>${s.record?'New best!':'Ouch!'}</b><p>${s.m} m${s.fish?`, ${s.fish} fish`:''}. Space to run again.</p><div class="row"><button class="pri" data-g="again">Again</button><button data-g="close">Done</button></div>`
-    :s.phase==='pause'?`<b>Paused</b><p>Space or a click to go on.</p><div class="row"><button class="pri" data-g="resume">Go on</button><button data-g="close">Done</button></div>`:'';
+  scoreEl.innerHTML=`<b>${num(s.pts)}</b>${[s.best&&`Best ${num(s.best)}`,s.fish&&`${s.fish} fish`].filter(Boolean).join(' · ')}`;
+  scoreEl.classList.toggle('beat',s.best>0&&s.pts>s.best); // past its best
+  if(prev&&s.lap>prev.lap){scoreEl.classList.remove('up');void scoreEl.offsetWidth;scoreEl.classList.add('up')} // every thousand
+  const h=s.phase==='ready'?`<b>Zoomies</b>${greet?`<p>${esc(greet)}</p>`:''}<div class="keys"><span><kbd>Space</kbd>or a click: jump, held for higher</span><span><kbd>↓</kbd>duck</span><span><kbd>Esc</kbd>stop</span></div><p>Points for every metre, and more for what it gets past, lands on and catches.</p><div class="row"><button class="pri" data-g="jump">Run</button></div>`
+    :s.phase==='over'?`<b>${s.record?'New best!':'Ouch!'}</b><div class="big">${num(s.pts)}</div><p>${s.m} m${s.fish?` · ${s.fish} fish`:''}${s.best&&!s.record?` · best ${num(s.best)}`:''}</p><div class="row"><button class="pri" data-g="again">Again</button><button data-g="close">Done</button></div>`
+    :s.phase==='pause'?`<b>Paused</b><div class="big">${num(s.pts)}</div><p>Space or a click to go on.</p><div class="row"><button class="pri" data-g="resume">Go on</button><button data-g="close">Done</button></div>`:'';
   if(s.phase==='run')greet='';sayEl.hidden=!h;if(sayEl.was!==h)sayEl.innerHTML=sayEl.was=h}
 // The picture is the stage while it plays: the same size, in the same place.
 function stageOn(st){const[x,y]=inWindow([st.x,st.y]);
-  for(const e of[stageEl,playEl]){e.style.left=x+'px';e.style.top=y+'px';e.style.width=st.w+'px';e.style.height=st.h+'px';e.hidden=false}
-  $('#ground').style.height=Math.round(f/2.4*.2)+'px';
+  playEl.style.left=x+'px';playEl.style.top=y+'px';playEl.style.width=st.w+'px';playEl.style.height=st.h+'px';playEl.hidden=false;
   petEl.style.width=st.w+'px';petEl.style.height=st.h+'px';it.size(f/2.4,st.w,st.h);at={x:x+st.w/2,y:y+st.h/2};petEl.style.transform=`translate3d(${x}px,${y}px,0)`}
 playEl.onpointerdown=e=>{if(e.button)return;if(!document.hasFocus())send('game',{on:true});const b=e.target.closest('button');if(b)return it.game(b.dataset.g);playEl.setPointerCapture(e.pointerId);it.game('jump',true)};
 playEl.onpointerup=playEl.onpointercancel=e=>{if(!e.target.closest('button'))it.game('jump',false)};
@@ -229,7 +233,7 @@ form.onsubmit=e=>{e.preventDefault();const text=input.value.trim();if(!text||cha
   if(now()-spoke>600)turns=[];input.value='';note=null;chat={you:text,say:null};it.talked(text);send('ask',{text,before:turns.slice(-6),around:it.sense(),soul:it.who()});if(it.asleep())it.do('hello');card();later()};
 // What its body does with the answer: the brain says what it feels like, the body knows how.
 const WORDS={dance:'dance',play:'play',run:'run',climb:'climb',roll:'roll',sleep:'nap',leap:'leap',happy:'joy',look:'look',puzzled:'puzzled',huff:'huff',wash:'wash',stretch:'stretch',chase_tail:'chase'};
-const perform=a=>a==='stairs'?it.stairs():a==='game'?setTimeout(()=>window.pet.play('zoomies',chat?.say),900):WORDS[a]&&it.do(WORDS[a]);
+const perform=a=>a==='game'?setTimeout(()=>window.pet.play('zoomies',chat?.say),900):WORDS[a]&&it.do(WORDS[a]);
 
 // Only these places take the mouse; clicks elsewhere go to what is behind.
 function hot(){const st=playing?.stage,r=st?[[...inWindow([st.x,st.y]),st.w,st.h]]:[was,...spots];if(open)r.push([bubble.offsetLeft,bubble.offsetTop,272,bubble.offsetHeight]);send('hot',{r})}
@@ -270,7 +274,7 @@ window.pet={
     // The picture: wide enough for its kittens on either side.
     at=null;if(f!==v.f){f=v.f;CW=Math.round(f*5.4);CH=Math.round(f*TALL);it.size(f/2.4,CW,CH);petEl.style.width=CW+'px';petEl.style.height=CH+'px';over1.style.fontSize=f*.15+'px'}
     if(!ready){ready=true;p.x=v.x;p.y=v.y;left=v.x+f*MID<scr.x+scr.w/2;it.put(v.x+f*MID,v.y+f*FEET,left);muster();lookAround()}
-    sent='';card();if(playing?.stage)stageOn(playing.stage);it.wake()},
+    sent='';card();if(playing?.stage)stageOn(playing.stage);if(sceneLast)sceneAt(...sceneLast);it.wake()},
   prefs(v){showCrew=v.crew;cap=v.cap;think=!!v.think;voice.mode(v.voice||'off');it.roam(v.roam);it.thinks(think&&mind);muster()},
   plan(v){it.plan(v.ok?v.data:null)},
   bounds(v){Object.assign(scr,v);it.screen(scr)},
@@ -285,8 +289,8 @@ window.pet={
     else{chat.say=`I can't think right now: ${r.error||'something went wrong'}`;it.do('puzzled')}
     card();later()},
   say(a,b){note=[a,b];show(true)},
-  // From the menu, or because they asked it: a game of Zoomies, or stairs.
-  play(what,said){if(what==='stairs')return it.stairs();if(what==='zoomies'&&it.game('open')){greet=said||'';show(false)}},
+  // From the menu, or because they asked it: a game of Zoomies.
+  play(what,said){if(what==='zoomies'&&it.game('open')){greet=said||'';show(false)}},
 };
 // Where the mouse is, and where the windows are: often while it matters, rarely when nobody is here.
 (function ask(){send('cursor');setTimeout(ask,it.away()?400:60)})();

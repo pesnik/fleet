@@ -33,7 +33,12 @@ const Soul = (() => {
     thrown: { bond: -.01, bold: -.004, first: 'the first time they threw you' },
     shaken: { bond: -.025, bold: -.006, warm: -.006, first: 'the time they shook you until you were dizzy' },
     climb: { bold: .002, first: 'the first time you climbed onto a window' },
-    stairs: { bold: .002, curious: .001, first: 'the first time you went up stairs that came out on the screen' },
+    stairs: { bold: .002, curious: .001, first: 'the first time you went up steps that came out of the wall' },
+    box: { play: .001, first: 'the first time you got into a box that dropped onto the screen' },
+    flutter: { play: .002, curious: .001, first: 'the first time a butterfly came to you' },
+    sun: { lazy: .001, warm: .001, first: 'the first time you lay in a patch of sun on the screen' },
+    toy: { play: .002, bold: .001, first: 'the first time you caught the wind-up mouse' },
+    bird: { curious: .002, first: 'the first time a little bird came to your screen' },
     game: { bond: .008, play: .002, first: 'the first time you played Zoomies together', every: [10, 100], many: n => `you had played Zoomies ${n} times` },
     back: { bond: .003 },
   };
@@ -74,16 +79,21 @@ const Soul = (() => {
     return { feel: f, line };
   }
 
-  /* A run at Zoomies. Its best is kept, and a moment when the best passes a mark
-     worth telling. True when it beat a best it already had. */
-  const MARKS = [100, 250, 500, 1000, 2000, 5000];
-  function ran(s, m, fish = 0, t = Date.now()) {
+  /* A run at Zoomies: its points, how far it ran, and the fish it caught. The best
+     points are kept (`score`), and the furthest run (`best`, in metres), and a
+     moment when the best passes a mark worth telling. True when it beat a best it
+     already had. */
+  const MARKS = [1000, 2500, 5000, 10000, 25000, 50000];
+  function ran(s, pts, m = 0, fish = 0, t = Date.now()) {
     if (!s) return false;
-    const was = s.best || 0;
-    s.runs = (s.runs || 0) + 1; s.fish = (s.fish || 0) + fish;
-    if (m <= was) return false;
-    s.best = m;
-    if (MARKS.some(v => m >= v && was < v)) keep(s, `your best run at Zoomies, ${m} m`, t);
+    const was = s.score || 0;
+    s.runs = (s.runs || 0) + 1; s.fish = (s.fish || 0) + fish; s.best = Math.max(s.best || 0, m);
+    if (pts <= was) return false;
+    s.score = pts;
+    if (MARKS.some(v => pts >= v && was < v)) { // one such moment: the best it has, in place of the one before
+      s.moments = s.moments.filter(o => !o.s.startsWith('your best at Zoomies'));
+      keep(s, `your best at Zoomies, ${pts.toLocaleString('en')} points`, t);
+    }
     return was > 0;
   }
 
@@ -124,7 +134,7 @@ const Soul = (() => {
       `- you remember: ${s.moments.slice(-6).map(m => `${m.s} (${date(m.t, t)})`).join('; ')}`,
       s.said.length > 1 && `- what they said to you before: ${s.said.slice(0, -1).map(q => `"${q.s}"`).join(', ')}`,
       s.thoughts?.length && `- what you thought lately: ${s.thoughts.slice(-3).map(q => `"${q.s}" (${date(q.t, t)})`).join('; ')}`,
-      s.best && `- your best run at Zoomies, the game you play together: ${s.best} m, in ${s.runs} ${s.runs === 1 ? 'run' : 'runs'}`,
+      s.runs && `- Zoomies, the game you play together: your best is ${s.score ? `${s.score.toLocaleString('en')} points` : `a run of ${s.best} m`}, in ${s.runs} ${s.runs === 1 ? 'run' : 'runs'}`,
     ].filter(Boolean).join('\n');
   }
 

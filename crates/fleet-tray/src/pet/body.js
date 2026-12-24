@@ -67,6 +67,7 @@ const b={x,v,q,N,LEG,TAIL,NT,POSTURE,R,L,time:0,
   at:{x:0,y:0,z:0},yaw:0,              // where it means to be, and to face
   want:{flip:1,speed:0,yaw:0,posture:'stand',gaze:null,nod:0,tilt:0,tail:null,sway:.10,beat:1.1,tense:1,hover:null,reach:[null,null,null,null]},
   pose:{...P0},floors:[],mode:'ground',pin:null,limp:0,energy:0,
+  inside:null,                         // walls around it, as of a box it sits in: {x0, x1, z0, z1, top}
   gazeYaw:0,gazePitch:0,headTilt:0,phase:0,speed:0,vy:0,breath:0,impact:0,contacts:0,tiltErr:0};
 const pv={};KEYS.forEach(k=>pv[k]=0);
 const foot=[0,1,2,3].map(()=>({x:0,y:0,z:0,fx:0,fy:0,fz:0,t:1,T:.2,lift:.1,px:0,py:0,pz:0,r:0}));
@@ -236,7 +237,7 @@ function tick(dt){
   steps(dt);plan(dt);
 
   /* The world acts. */
-  if(b.mode==='ground'&&!launch&&b.speed>3){let m=0,c=0;for(let i=0;i<5;i++){m+=MASS[i];c+=MASS[i]*v[i*3+1]}c/=m;const top=2.1;if(c>top)for(let i=0;i<TAIL;i++)v[i*3+1]-=(c-top)*.5} // runs low: no more bounce than it needs
+  if(b.mode==='ground'&&!launch){let m=0,c=0;for(let i=0;i<5;i++){m+=MASS[i];c+=MASS[i]*v[i*3+1]}c/=m;const top=2.1;if(c>top)for(let i=0;i<TAIL;i++)v[i*3+1]-=(c-top)*.5} // no more bounce than it needs: it runs low, and a landing does not throw it up again
   if(launch){ // legs unfold: the push goes through the paws, over as long as they touch
     launch.t+=dt;const k=dt/Math.max(dt,launch.T-launch.t+dt);let m=0,a=0,c=0,d=0;for(let i=0;i<TAIL;i++){m+=MASS[i];a+=MASS[i]*v[i*3];c+=MASS[i]*v[i*3+1];d+=MASS[i]*v[i*3+2]}
     const past=Math.max(0,launch.t-launch.T);a=(launch.x-a/m)*k;c=(launch.y-G*past-c/m)*k+G*dt;d=(launch.z-d/m)*k;for(let i=0;i<N;i++){v[i*3]+=a;v[i*3+1]+=c;v[i*3+2]+=d}
@@ -261,7 +262,8 @@ function tick(dt){
       x[j+1]=gy2;hit[i]=1;if(i<TAIL)down++;
       const dx=x[j]-o[j],dz=x[j+2]-o[j+2],d=hyp(dx,dz);let hold=leg>=0&&foot[leg].t>=1&&!soft?1:Math.min(1,(.7*deep+(b.speed<.25?.0012:0))/(d||1));if(leg>=0)paws++;
       x[j]-=dx*hold;x[j+2]-=dz*hold}
-    if(b.walls&&i<5){if(x[j]<b.walls[0]+R[i]){x[j]=b.walls[0]+R[i];v[j]=Math.abs(v[j])*.4}else if(x[j]>b.walls[1]-R[i]){x[j]=b.walls[1]-R[i];v[j]=-Math.abs(v[j])*.4}}}
+    if(b.walls&&i<5){if(x[j]<b.walls[0]+R[i]){x[j]=b.walls[0]+R[i];v[j]=Math.abs(v[j])*.4}else if(x[j]>b.walls[1]-R[i]){x[j]=b.walls[1]-R[i];v[j]=-Math.abs(v[j])*.4}}
+    if(b.inside&&x[j+1]<b.inside.top){const s=b.inside,r=i>=TAIL?R[i]+.06:R[i]*.7;x[j]=clamp(x[j],s.x0+r,s.x1-r);x[j+2]=clamp(x[j+2],s.z0+r,s.z1-r)}} // in a box: what is below its rim stays in it, tail and all, its fur too
   let e=0;for(let i=0;i<N;i++){const j=i*3;v[j]=(x[j]-o[j])/dt;v[j+1]=(x[j+1]-o[j+1])/dt;v[j+2]=(x[j+2]-o[j+2])/dt;const s=hyp(v[j],v[j+1],v[j+2]),max=60;if(s>max){v[j]*=max/s;v[j+1]*=max/s;v[j+2]*=max/s}
     if(i<TAIL)e+=s}
   b.motion=e/TAIL;b.contacts=down;b.paws=paws;
@@ -310,10 +312,11 @@ b.view=view;
 b.step=function(dt){const before=[b.at.x,b.at.y,b.at.z];for(let n=Math.min(24,Math.max(1,Math.round(dt/DT)));n--;)tick(DT);
   // A jump of the steady path (a correction, a ride on a moving window) moves the smoothed parts with it.
   const jx=b.at.x-before[0],jy=b.at.y-before[1],jz=b.at.z-before[2];if(Math.hypot(jx,jy,jz)>.5)fresh=true;steady(dt)};
-/* Jump so that its middle lands on (tx, ty). */
-b.leap=function(tx,ty,over=.5){
+/* Jump so that its middle lands on (tx, ty), at depth tz: back on the line it
+   walks along, unless it means to go in behind it (into a box). */
+b.leap=function(tx,ty,over=.5,tz=0){
   const h=Math.max(ty-b.at.y,0)+over,up=Math.sqrt(2*G*h),t=up/G+Math.sqrt(2*Math.max(h-(ty-b.at.y),.02)/G);
-  launch={x:(tx-b.at.x)/t,y:up,z:-b.at.z/t,t:0,T:.085};crouch=0;return t};
+  launch={x:(tx-b.at.x)/t,y:up,z:(tz-b.at.z)/t,t:0,T:.085};crouch=0;return t};
 /* A jump cut short, as when a key is let go early: what still rises rises no
    faster than `up`. And down faster than it would fall. Only a game asks for
    these; a cat can do neither. */

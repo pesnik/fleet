@@ -149,10 +149,10 @@ function hairs(){const T=64,K=9,pt=[];for(let i=0;i<K*K*K;i++)pt.push([hash(i,1,
     const j=(x+T*(y+T*z))*2;D[j]=Math.min(255,Math.sqrt(m)*255);D[j+1]=hash(who,13,17)*255}
   return[D,T]}
 
-const LIGHT=`vec3 lit(vec3 n){const vec3 L=normalize(vec3(-.45,.75,.62));float d=clamp(dot(n,L)*.62+.38,0.,1.);
-  return vec3(1.02,.98,.93)*d*.92+mix(vec3(.30,.26,.30),vec3(.50,.54,.62),n.y*.5+.5)*.42;}
+const LIGHT=`uniform float sunny;vec3 lit(vec3 n){const vec3 L=normalize(vec3(-.45,.75,.62));float d=clamp(dot(n,L)*.62+.38,0.,1.);
+  return (vec3(1.02,.98,.93)*d*.92+mix(vec3(.30,.26,.30),vec3(.50,.54,.62),n.y*.5+.5)*.42)*mix(vec3(1.),vec3(1.14,1.,.80),sunny);}
 vec3 tone(vec3 c){c=c*1.02;c=mix(c,c*c*(3.-2.*c),.18);return pow(clamp(c,0.,1.),vec3(1./2.2));}`;
-const CAM=`uniform vec4 V;uniform vec2 T;vec4 cam(vec3 p){vec3 q=p-vec3(V.xy,0.);return vec4(q.x*V.z,(q.y*T.y-q.z*T.x)*V.w,-(q.z*T.y+q.y*T.x)*.2,1.);}`;
+const CAM=`uniform vec4 V;uniform vec2 T;vec4 cam(vec3 p){vec3 q=p-vec3(V.xy,0.);return vec4(q.x*V.z,(q.y-q.z*T.x)*V.w,-(q.z*T.y+q.y*T.x)*.2,1.);}`; // looking down a little: what is nearer draws lower, and a height is a height everywhere
 const VS=`#version 300 es
 precision highp float;layout(location=0)in vec3 p;layout(location=1)in vec3 n;layout(location=2)in vec4 c;layout(location=3)in vec4 k;layout(location=4)in uvec4 bi;layout(location=5)in vec4 bw;
 uniform vec4 B[${BONE.length*3}];uniform vec3 wind;uniform float LN,puff,gfl,big,sag,stand;${CAM}
@@ -191,9 +191,19 @@ void main(){vec3 n=normalize(N);
   vec3 c=K.rgb*lit(n);vec3 r=reflect(vec3(0,0,-1),n);float sp=pow(clamp(dot(r,normalize(vec3(-.45,.75,.62))),0.,1.),24.);
   O=vec4(tone(c+sp*(K.a<1.5?K.a:0.)+(K.a>1.5?K.rgb*.5:vec3(0))),1.);}`;
 const FSS=`#version 300 es
-precision highp float;in vec2 u;out vec4 O;uniform vec4 D[9];void main(){float a=0.;for(int i=0;i<9;i++){vec2 d=(u-D[i].xy)/vec2(D[i].z,D[i].z*.42);a+=D[i].w*exp(-dot(d,d));}a=1.-exp(-a);O=vec4(vec3(.06,.04,.10)*a,a)*.42;}`;
+precision highp float;in vec2 u;out vec4 O;uniform vec4 D[9];uniform vec4 C;void main(){float a=0.;for(int i=0;i<9;i++){vec2 d=(u-D[i].xy)/vec2(D[i].z,D[i].z*.42);a+=D[i].w*exp(-dot(d,d));}a=1.-exp(-a);O=vec4(C.rgb*a,a)*C.a;}`;
+const DARK=[.06,.04,.10,.42]; // the colour of a shadow, and how dark
 const VSS=`#version 300 es
-precision highp float;layout(location=0)in vec2 p;uniform vec4 V;uniform vec2 T;uniform vec4 W;out vec2 u;void main(){vec2 w=mix(W.xy,W.zw,p);u=w;vec2 q=vec2(w.x-V.x,(gfl-V.y)*T.y-w.y*T.x);gl_Position=vec4(q.x*V.z,q.y*V.w,.99,1.);}`.replace('uniform vec4 W;','uniform vec4 W;uniform float gfl;');
+precision highp float;layout(location=0)in vec2 p;uniform vec4 V;uniform vec2 T;uniform vec4 W;out vec2 u;void main(){vec2 w=mix(W.xy,W.zw,p);u=w;vec2 q=vec2(w.x-V.x,(gfl-V.y)-w.y*T.x);gl_Position=vec4(q.x*V.z,q.y*V.w,.99,1.);}`.replace('uniform vec4 W;','uniform vec4 W;uniform float gfl;');
+// The same on the wall behind, at depth gfl: shadows of what hangs on it, clouds, a sun.
+const VSW=`#version 300 es
+precision highp float;layout(location=0)in vec2 p;uniform vec4 V;uniform vec2 T;uniform vec4 W;uniform float gfl;out vec2 u;void main(){vec2 w=mix(W.xy,W.zw,p);u=w;vec2 q=vec2(w.x-V.x,(w.y-V.y)-gfl*T.x);gl_Position=vec4(q.x*V.z,q.y*V.w,.995,1.);}`;
+// Light and sky: colours as they are, no shading; in the world, or (clip) over the whole picture.
+const VSF=`#version 300 es
+precision highp float;layout(location=0)in vec3 p;layout(location=1)in vec4 c;uniform vec4 V;uniform vec2 T;uniform int clip;out vec4 K;
+void main(){K=c;if(clip==1){gl_Position=vec4(p.xy,.999,1.);return;}vec3 q=p-vec3(V.xy,0.);gl_Position=vec4(q.x*V.z,(q.y-q.z*T.x)*V.w,.998,1.);}`;
+const FSF=`#version 300 es
+precision highp float;in vec4 K;out vec4 O;void main(){O=K;}`;
 
 /* Small hard things: nose, cap, what it plays and works with. */
 function mesh(){const P=[],Nn=[],C=[],I=[];const m={
@@ -208,11 +218,20 @@ function mesh(){const P=[],Nn=[],C=[],I=[];const m={
   done(gl){const a=gl.createVertexArray();gl.bindVertexArray(a);[[P,3],[Nn,3],[C,4]].forEach(([d,s],i)=>{gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(d),gl.STATIC_DRAW);gl.enableVertexAttribArray(i);gl.vertexAttribPointer(i,s,gl.FLOAT,false,0,0)});
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,gl.createBuffer());gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,new Uint16Array(I),gl.STATIC_DRAW);return{a,n:I.length}}};return m}
 const col=(h,s=.15)=>[...rgb(h),s];
+const program=(gl,v,f)=>{const p=gl.createProgram();for(const[t,s]of[[gl.VERTEX_SHADER,v],[gl.FRAGMENT_SHADER,f]]){const h=gl.createShader(t);gl.shaderSource(h,s);gl.compileShader(h);if(!gl.getShaderParameter(h,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(h)+s);gl.attachShader(p,h)}gl.linkProgram(p);if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(p));const u={};for(let i=gl.getProgramParameter(p,gl.ACTIVE_UNIFORMS);i--;){const n=gl.getActiveUniform(p,i).name;u[n.replace('[0]','')]=gl.getUniformLocation(p,n)}return{p,u}};
+const unitQuad=gl=>{const q=gl.createVertexArray();gl.bindVertexArray(q);gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([0,0,1,0,0,1,1,1]),gl.STATIC_DRAW);gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,2,gl.FLOAT,false,0,0);return q};
+/* Soft round blots on a plane: up to nine at a time, any number in all. `q`: the
+   plane's height (`g`, of a floor) or depth (of a wall), the blots (`l`: x, then z
+   on a floor or y on a wall, size, how much), and their colour (`c`; else `DARK`). */
+function blots(gl,p,quad,q){gl.useProgram(p.p);gl.uniform4fv(p.u.C,q.c||DARK);gl.uniform1f(p.u.gfl,q.g);gl.bindVertexArray(quad);
+  for(let i=0;i<q.l.length;i+=9){const D=new Float32Array(36);let a=1e9,c=-1e9,lo=1e9,hi=-1e9;
+    for(let k=0;k<9;k++){const e=q.l[i+k]||[0,0,1,0];D.set(e,k*4);if(q.l[i+k]){a=Math.min(a,e[0]-e[2]*2.4);c=Math.max(c,e[0]+e[2]*2.4);lo=Math.min(lo,e[1]-e[2]*1.1);hi=Math.max(hi,e[1]+e[2]*1.1)}} // an empty one is no blot, and not a zero size
+    gl.uniform4fv(p.u.D,D);gl.uniform4f(p.u.W,a,lo,c,hi);gl.drawArrays(gl.TRIANGLE_STRIP,0,4)}}
 
-return function(canvas,kind='calico'){
+const Make=function(canvas,kind='calico'){
 const gl=canvas.getContext('webgl2',{alpha:true,premultipliedAlpha:true,antialias:false,depth:false,powerPreference:'low-power',preserveDrawingBuffer:!!Fur.keep});
 if(!gl)throw Error('no WebGL 2');
-const prog=(v,f)=>{const p=gl.createProgram();for(const[t,s]of[[gl.VERTEX_SHADER,v],[gl.FRAGMENT_SHADER,f]]){const h=gl.createShader(t);gl.shaderSource(h,s);gl.compileShader(h);if(!gl.getShaderParameter(h,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(h)+s);gl.attachShader(p,h)}gl.linkProgram(p);if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(p));const u={};for(let i=gl.getProgramParameter(p,gl.ACTIVE_UNIFORMS);i--;){const n=gl.getActiveUniform(p,i).name;u[n.replace('[0]','')]=gl.getUniformLocation(p,n)}return{p,u}};
+const prog=(v,f)=>program(gl,v,f);
 const fur=prog(VS,FS),hard=prog(VS2,FS2),shade=prog(VSS,FSS);
 const coat=COAT[kind]||COAT.calico,form=coat.form,NOSE=form.nose,DY=NOSE+.050;
 function load(s){const vao=gl.createVertexArray();gl.bindVertexArray(vao);
@@ -237,7 +256,7 @@ const cap=(()=>{const w=col(0xfffdfb,.15),v=col(0x5b4be6,.35),d=col(0x4437b8,.3)
 const collar=(()=>{const m=mesh(),l=[];for(let i=0;i<=8;i++){const a=i/8*2*Math.PI;l.push([.232+.026*Math.cos(a),.030*Math.sin(a)])}return m.turn(l,col(0xffffff,2)).done(gl)})();
 const things={};
 function thing(name,make){const m=mesh();make(m,col);things[name]=m.done(gl)}
-const quad=gl.createVertexArray();gl.bindVertexArray(quad);gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([0,0,1,0,0,1,1,1]),gl.STATIC_DRAW);gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,2,gl.FLOAT,false,0,0);
+const quad=unitQuad(gl);
 
 /* Drawn at twice the size into its own picture, then made smaller: hairs stay fine. */
 let fb=null,fb2=null,w=0,h=0;const SS=2;
@@ -271,15 +290,17 @@ const flat=new Float32Array(BONE.length*12);
 
 /* One picture: the animal, its kittens (`v.kits`), and their things. `v`: the
    place in the middle, points per unit, and the face; in a game also where the
-   shadows of the game's things fall (`v.shades`, on `v.floor`). */
+   shadows of the game's things fall (`v.shades`, on `v.floor`). `v.sunny`: how
+   much of it is in a patch of sun. */
 function draw(body,v){
   const W=canvas.width,Hh=canvas.height,tp=.20,cam=[v.x,v.y,2*v.scale/W,2*v.scale/Hh],tilt=[Math.sin(tp),Math.cos(tp)];
   gl.bindFramebuffer(gl.FRAMEBUFFER,fb.f);gl.viewport(0,0,w,h);gl.clearColor(0,0,0,0);gl.clearDepth(1);gl.depthMask(true);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
   for(const p of[shade,hard,fur]){gl.useProgram(p.p);gl.uniform4fv(p.u.V,cam);gl.uniform2fv(p.u.T,tilt)}
+  gl.useProgram(shade.p);gl.uniform4fv(shade.u.C,DARK);gl.useProgram(fur.p);gl.uniform1f(fur.u.sunny,v.sunny||0);gl.useProgram(hard.p);gl.uniform1f(hard.u.sunny,0);
   const all=[{body,v,k:1,x:0,y:0},...(v.kits||[])];
   gl.disable(gl.DEPTH_TEST);gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);for(const a of all)shadow(a);if(v.shades?.length)shades(v.shades,v.floor??v.ground);gl.disable(gl.BLEND);gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LEQUAL);
-  for(const a of all)animal(a);
-  gl.useProgram(hard.p);for(const q of v.things||[])if(things[q.name])at(things[q.name],q.f,q.u,q.s,q.o);
+  gl.useProgram(hard.p);gl.uniform1f(hard.u.sunny,v.sunny||0);for(const a of all)animal(a);
+  gl.useProgram(hard.p);gl.uniform1f(hard.u.sunny,0);for(const q of v.things||[])if(things[q.name])at(things[q.name],q.f,q.u,q.s,q.o);
   gl.bindFramebuffer(gl.READ_FRAMEBUFFER,fb.f);gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER,null);gl.blitFramebuffer(0,0,w,h,0,0,W,Hh,gl.COLOR_BUFFER_BIT,gl.LINEAR);gl.bindFramebuffer(gl.FRAMEBUFFER,null)}
 /* Each paw and the body, softer and fainter the higher they are. */
 function shadow({body,v,k,x,y}){const P=body.view||body.x,g=v.ground;if(g<-900)return;gl.useProgram(shade.p);const D=new Float32Array(36);let n=0;
@@ -312,5 +333,30 @@ function animal({body,v,k,x,y}){
     at(ball,sc(F,R1*.62),sc(U,R1*1.04),sc(S,R1*.98),on(EYE,.012,q*.124),1)}
   if(v.collar){const w0=[P[9]*k+x,P[10]*k+y,P[11]*k],d=unit(sub(o,w0)),S=unit(add(head.s,d,-dot(head.s,d)));gl.uniform3fv(hard.u.lid,v.collar);const n=k*1.22;at(collar,sc(cross(d,S),n),sc(d,n*1.3),sc(S,n),add(w0,sub(o,w0),.22),2)}
   if(v.cap){const c=v.capAt||[0,0,0],F=unit(add(head.f,head.u,-.10+c[1])),S0=unit(add(head.s,head.u,-.16+c[2])),S=unit(add(S0,F,-dot(S0,F))),U=cross(S,F),n=1.02*k;at(cap,sc(F,n),sc(U,n),sc(S,n),on(-.03,.258+c[0],.035))}}
-return{size,draw,thing,vertices:s.pos.length/3}}})();
+return{size,draw,thing,vertices:s.pos.length/3}};
+
+/* The world's things (`alive.js`, "The world") on a picture of their own, which is
+   wherever they are, and is drawn again only when something in it moved. No fur,
+   the same light. `v`: the place in the middle and points per unit, as for the
+   animal, and from the back to the front: `back`, flat shapes (a sky); `walls`,
+   blots on a wall at some depth (shadows, clouds, light); `mid`, flat shapes in
+   the world (hills, a beam of sun); `floors`, blots on floors; the `things`; and
+   `front`, flat shapes before them all (dust in the light). */
+Make.scene=function(canvas){
+  const gl=canvas.getContext('webgl2',{alpha:true,premultipliedAlpha:true,antialias:true,depth:true,powerPreference:'low-power'});if(!gl)throw Error('no WebGL 2');
+  const hard=program(gl,VS2,FS2),shade=program(gl,VSS,FSS),wall=program(gl,VSW,FSS),flat=program(gl,VSF,FSF),quad=unitQuad(gl),things={},B=new Float32Array(12);
+  const fv=gl.createVertexArray(),fb=gl.createBuffer();gl.bindVertexArray(fv);gl.bindBuffer(gl.ARRAY_BUFFER,fb);gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,3,gl.FLOAT,false,28,0);gl.enableVertexAttribArray(1);gl.vertexAttribPointer(1,4,gl.FLOAT,false,28,12);
+  const at=(m,q)=>{for(let a=0;a<3;a++){B[a*4]=q.f[a];B[a*4+1]=q.u[a];B[a*4+2]=q.s[a];B[a*4+3]=q.o[a]}gl.uniform4fv(hard.u.B,B);gl.bindVertexArray(m.a);gl.drawElements(gl.TRIANGLES,m.n,gl.UNSIGNED_SHORT,0)};
+  // Flat shapes: per point x, y, z and a colour with its light in it already; a strip or triangles.
+  const flats=l=>{gl.useProgram(flat.p);gl.bindVertexArray(fv);gl.bindBuffer(gl.ARRAY_BUFFER,fb);for(const q of l){gl.uniform1i(flat.u.clip,q.clip?1:0);gl.bufferData(gl.ARRAY_BUFFER,q.v,gl.STREAM_DRAW);gl.drawArrays(q.strip?gl.TRIANGLE_STRIP:gl.TRIANGLES,0,q.v.length/7)}};
+  function draw(v){const W=canvas.width,H=canvas.height,cam=[v.x,v.y,2*v.scale/W,2*v.scale/H],tilt=[Math.sin(.2),Math.cos(.2)];
+    gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.viewport(0,0,W,H);gl.clearColor(0,0,0,0);gl.clearDepth(1);gl.depthMask(true);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+    for(const p of[hard,shade,wall,flat]){gl.useProgram(p.p);gl.uniform4fv(p.u.V,cam);gl.uniform2fv(p.u.T,tilt)}
+    gl.useProgram(hard.p);gl.uniform1f(hard.u.sunny,0);gl.uniform1i(hard.u.mode,0);
+    gl.disable(gl.DEPTH_TEST);gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
+    if(v.back)flats(v.back);for(const q of v.walls||[])blots(gl,wall,quad,q);if(v.mid)flats(v.mid);for(const q of v.floors||[])blots(gl,shade,quad,q);
+    gl.disable(gl.BLEND);gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LEQUAL);gl.useProgram(hard.p);for(const q of v.things||[])if(things[q.name])at(things[q.name],q);
+    if(v.front){gl.disable(gl.DEPTH_TEST);gl.enable(gl.BLEND);flats(v.front);gl.disable(gl.BLEND)}}
+  return{size(W,H){canvas.width=W;canvas.height=H},thing(n,make){const m=mesh();make(m,col);things[n]=m.done(gl)},draw,gone:()=>gl.isContextLost()}};
+return Make})();
 Fur.COATS=['calico','ginger','grey','black','persian'];
