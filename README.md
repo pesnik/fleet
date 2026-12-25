@@ -8,7 +8,7 @@ Run many coding agents without losing track of them. Fleet is a local-first, ope
 - **how much room each account has left,** and which one to use next
 - **your work by project,** whatever agent, account or computer it runs on
 
-It also does the carrying: start work where there is room, go on with a conversation under another account or on another computer, and hand a long one over to a fresh session. Use it from the [menu bar](#the-menu-bar-app), the command line, or let [your agents](#with-agents) use it. Status bars, dashboards and other tools can ask it through a localhost API and an MCP server.
+It also does the carrying: start work where there is room, go on with a conversation under another account or on another computer, and hand a long one over to a fresh session. Use it from the [menu bar](#the-menu-bar-app), a [panel in the Herdr app](#the-panel-in-the-herdr-app), the command line, or let [your agents](#with-agents) use it. Status bars, dashboards and other tools can ask it through a localhost API and an MCP server.
 
 Supported agents: **Claude Code** (everything below), **Codex** (its homes, recent sessions, token usage, account and limits), **Grok Build** (its homes, running sessions, token usage, account and monthly limit) and **OpenCode** (recent sessions and token usage by provider; it reports no plan limits). The kernel is agent-agnostic, and other agents plug in as adapters. Design and research: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/MACHINES.md](docs/MACHINES.md) and [docs/RESEARCH.md](docs/RESEARCH.md). Look and feel: [docs/design.md](docs/design.md).
 
@@ -85,6 +85,23 @@ Fleet's notifications.
 - Stroke it, throw it, tease it with the pointer. It comes in calico, ginger, grey, black
   and Persian, and grows its own temperament. With a [brain](docs/ARCHITECTURE.md#12-the-brain)
   you can also talk to it.
+
+## The panel in the Herdr app
+
+[Fleet Accounts](https://github.com/pesnik/fleet-herdr) puts Fleet beside your terminals in the
+[Herdr desktop app](https://herdr.dev): which agents need you, how much of its limits each
+account has used, and how busy your machines are. Click an agent to go to its terminal. Start
+work from it, or go on with a conversation: that opens a tab with the ordinary `fleet` command.
+
+[![The panel at the right of a Herdr window: who needs you, each account's limits and sessions, and four machines](https://raw.githubusercontent.com/pesnik/fleet-herdr/main/preview.png)](https://github.com/pesnik/fleet-herdr)
+
+The names and numbers in the picture are made up. To add the panel, give this line to an agent:
+
+```
+Read ~/.config/herdr-app/AGENTS.md, then add this mod: https://github.com/pesnik/fleet-herdr
+```
+
+It has its own repository, with the steps by hand too. So far it has been tried on macOS only.
 
 ## Use
 
