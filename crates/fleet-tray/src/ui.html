@@ -481,7 +481,7 @@ function sessRow(s,project){
   const acct=accountName(s.account)||s.account_name||'unknown account';
   const how=s.status==='limited'?'hit '+esc(s.limit_name||'usage')+' limit'+(s.limit_resets_at?' · resets in '+dur((Date.parse(s.limit_resets_at)-Date.now())/1000):''):
     esc(s.status==='shell'?'running a command':s.status||'')+(old?', as of '+ago(old):s.status_updated_at?' · '+ago(s.status_updated_at):'');
-  const show=old||!(m||MAC)?'':`<button class="small on" data-act="${m?'showthere':'showhere'}" data-s="${esc(s.session_id)}"${m?onM(m):''} title="${m?'Opens its screen in Terminal, if it runs in tmux there':'Go to its window'}">Show</button>`;
+  const show=old||!(m||MAC)?'':`<button class="small on" data-act="${m?'showthere':'showhere'}" data-s="${esc(s.session_id)}"${m?onM(m):''} title="${m?'Opens its screen in a terminal here':'Go to its window'}">Show</button>`;
   return `<div class="sess"><div class="dot ${old?'idle':s.status==='limited'?'limited':s.status==='waiting'?'waiting':works(s)?'busy':'idle'}"></div><div style="flex:1;min-width:0"><div class="row"><div class="name" style="font-size:12.5px;flex:1" title="${esc(s.name||dir)}">${esc(s.name||dir)}</div>${show}<span class="small mut" style="white-space:nowrap">${how}</span></div>`+
     `<div class="small mut" title="${esc(s.cwd||'')}" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${S.machines.length?`<b>${esc(at(m))}</b> · `:''}${agentText(s.agent)}${esc(acct)}${dir&&dir!==project?' · '+esc(dir):''}</div>${contSelect(s.session_id,s.home_id,s.status==='limited',s.machine)}</div></div>`;
 }
@@ -557,7 +557,7 @@ function vNew(){
     `</div>`;
   if(f.cant?.length)h+=`<div class="small mut" style="padding:0 6px 8px">Not counted, no answer lately: ${esc(f.cant.join(', '))}</div>`;
   if(sp.machine&&sp.background)h+=`<div class="small mut" style="padding:0 6px 8px">Either way it runs in tmux there and goes on when you close this computer.</div>`;
-  h+=`<div class="row" style="padding:0 4px">${f.busy?`<span class="sp"></span><span class="small mut"><span class="spin"></span> ${esc(f.busy)}</span>`:`<span class="sp"></span><button class="${bg?'':'pri'}" data-act="nopen">Open in Terminal</button>${sp.background?`<button class="pri" data-act="nstart" ${bg?'':'disabled title="Give it a task first"'}>Start in background</button>`:''}`}</div>`;
+  h+=`<div class="row" style="padding:0 4px">${f.busy?`<span class="sp"></span><span class="small mut"><span class="spin"></span> ${esc(f.busy)}</span>`:`<span class="sp"></span><button class="${bg?'':'pri'}" data-act="nopen">Open in a terminal</button>${sp.background?`<button class="pri" data-act="nstart" ${bg?'':'disabled title="Give it a task first"'}>Start in background</button>`:''}`}</div>`;
   return h;
 }
 async function nrun(cmd){
@@ -614,7 +614,7 @@ function vMove(){
   if(p.working)h+=`<div class="err">It is working on ${esc(at(f.from))} right now. Let it finish or stop it first, so nothing is missing.</div>`;
   if(p.needs)h+=`<div class="small mut" style="padding:0 6px 8px">${p.needs==='agent'?`${esc(agentName(p.agent))} isn’t installed on ${esc(at(f.to))} yet. The terminal offers to install it, then to sign in.`:f.to?`Nobody is signed in to ${esc(agentName(p.agent))} on ${esc(f.to)} yet. The terminal starts the sign-in first.`:`Nobody is signed in to ${esc(agentName(p.agent))} on this computer.`}</div>`;
   const bg=canBg(f);
-  h+=`<div class="row" style="padding:0 4px">${f.busy?`<span class="sp"></span><span class="small mut"><span class="spin"></span> ${esc(f.busy)}</span>`:`<span class="sp"></span><button class="${bg?'':'pri'}" data-act="vopen" ${p.working||(p.needs&&!f.to)?'disabled':''}>Open in Terminal</button>${f.to&&p.background&&!p.needs?`<button class="pri" data-act="vstart" ${bg?'':`disabled title="${p.working?'It is still working':'Say what it should do first'}"`}>Start in background</button>`:''}`}</div>`;
+  h+=`<div class="row" style="padding:0 4px">${f.busy?`<span class="sp"></span><span class="small mut"><span class="spin"></span> ${esc(f.busy)}</span>`:`<span class="sp"></span><button class="${bg?'':'pri'}" data-act="vopen" ${p.working||(p.needs&&!f.to)?'disabled':''}>Open in a terminal</button>${f.to&&p.background&&!p.needs?`<button class="pri" data-act="vstart" ${bg?'':`disabled title="${p.working?'It is still working':'Say what it should do first'}"`}>Start in background</button>`:''}`}</div>`;
   return h;
 }
 
@@ -916,7 +916,7 @@ function vSettings(){
   `</div><h3>Notifications</h3><div class="group">`+
     row('Limit alerts','When an account reaches 80% or 100% of a limit',sw('notify',s.notify&&!s.pet,s.pet))+
   `</div><h3>Agents</h3><div class="group">`+
-    row('Teach agents to use Fleet',`So they can see each other’s accounts and limits, and ask which has room. ${esc(plug)}`,`<button class="small" data-act="setup" title="Opens fleet setup in Terminal; it shows each change and asks first">${plan&&!(plan.agents||[]).length?'Review…':'Set up…'}</button>`)+
+    row('Teach agents to use Fleet',`So they can see each other’s accounts and limits, and ask which has room. ${esc(plug)}`,`<button class="small" data-act="setup" title="Opens fleet setup in a terminal; it shows each change and asks first">${plan&&!(plan.agents||[]).length?'Review…':'Set up…'}</button>`)+
   `</div><h3>Data</h3><div class="group">`+
     row('Fleet’s folder',`<span class="path" title="${esc(d.data_dir)}">${esc(d.data_dir)}</span>`,`<button class="small" data-act="datadir">Show</button>`)+
   `</div><div class="about">${appIcon('ab',56)}<div class="nm">Fleet</div><div class="small mut">Version ${esc(d.version)} · the capacity layer for coding agents</div>`+

@@ -21,7 +21,7 @@ database) and `fleet-cli/src/machines.rs` (ssh, commands). The two-computer test
 | Commands never wait for ssh | Except with `--on` (when the last answer is over a minute old) and `--refresh` |
 | Agents start in tmux or herdr | tmux. Without it, work starts in the terminal and Fleet says that it ends with the connection |
 | | `fleet run --on X --detach -- <task>` starts work with no terminal, so an agent can hand work to another machine |
-| | `fleet show <session>` opens a session's screen, or prints it with `--print`, if it runs in tmux |
+| | `fleet show <session>` opens a session's screen, or prints it with `--print`, if it runs in tmux, herdr or the Herdr app |
 | `fleet pick` over every machine | `fleet pick` is about this computer, so that nothing recommends an account that can't be used here; `--anywhere` and `--on` widen it |
 
 | Installing asks first | `fleet machines add X --install`, a question in a terminal, or **Install and add** in the app. The machine downloads this Fleet's own release; if it can't, this computer fetches the same file and sends it. Either way the checksum is compared, the program must start there once before it is put in `~/.local/bin`, and no shell profile is changed |
@@ -520,6 +520,4 @@ Steps 1 and 2 don't need the loop from `ARCHITECTURE.md` step 3. Step 3 does.
 
 - How many people work on two or more machines.
 - Whether Grok's limits can be read on a server without a screen.
-- How to attach to a session in tmux or herdr that Fleet didn't start, from its process
-  number.
 - xAI's terms: the page still refuses us.

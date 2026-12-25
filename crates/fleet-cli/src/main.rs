@@ -15,6 +15,7 @@ mod render;
 mod serve;
 mod setup;
 mod stuck;
+mod tabs;
 mod teach;
 mod wait;
 mod watch;
@@ -112,9 +113,10 @@ enum Cmd {
         /// Start in this folder (with --on, a folder there; `~/` is its home).
         #[arg(long = "in", value_name = "FOLDER", value_hint = ValueHint::DirPath)]
         folder: Option<String>,
-        /// Start it in a pane of its own and come back: here, a new herdr tab
-        /// (inside herdr) or a tmux session; with --on, tmux there. Give the agent
-        /// its task after `--`. Here it says which session it became.
+        /// Start it in a pane of its own and come back: here, a new tab in what
+        /// you are in (herdr or the Herdr app), or a tmux session; with --on, tmux
+        /// there. Give the agent its task after `--`. Here it says which session
+        /// it became.
         #[arg(long, conflicts_with = "plan")]
         detach: bool,
         /// With --detach here: say what started as JSON (pane, session_id).
@@ -155,15 +157,15 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// Continue a conversation in a home signed in to another account.
+    /// Go on with a conversation: where it is, or with --as as another account.
     Continue {
         /// Start of the session id.
         #[arg(add = ArgValueCompleter::new(completions::sessions))]
         session: String,
         /// Account to continue as (a name always means the account), or a folder: its
-        /// name or path.
+        /// name or path. Without it, the conversation opens again where it is.
         #[arg(long = "as", add = ArgValueCompleter::new(completions::targets))]
-        account: String,
+        account: Option<String>,
         /// Start a new conversation with a short brief (request, repo state, where it
         /// stopped, the old transcript's path) instead of re-sending the whole history.
         #[arg(long)]
@@ -214,8 +216,8 @@ enum Cmd {
     /// Hand this session's work to a new one, with notes the agent writes now.
     ///
     /// Without --notes, it says what to write. Fleet adds the state of the
-    /// repository and opens the new session in a new tab (herdr, tmux), or prints
-    /// the command that starts it.
+    /// repository and opens the new session in a new tab of what you are in (herdr,
+    /// the Herdr app, tmux), or prints the command that starts it.
     Handoff(here::Handoff),
     /// One end of `fleet move`, asked by another computer's Fleet.
     #[command(hide = true)]
@@ -231,8 +233,9 @@ enum Cmd {
         /// Only sessions stopped by a usage limit.
         #[arg(long, conflicts_with = "waiting")]
         limited: bool,
-        /// Only the session in this terminal pane: herdr's pane id or tmux's
-        /// (`%3`), bare or as `herdr:<id>` / `tmux:<id>`.
+        /// Only the session in this terminal pane: herdr's pane id, tmux's (`%3`)
+        /// or a terminal of the Herdr app (`t7`), bare or as `herdr:<id>`,
+        /// `tmux:<id>`, `hc:<id>`.
         #[arg(long, value_name = "ID")]
         pane: Option<String>,
         /// Recent conversations, running or ended, newest first (with titles).
@@ -260,7 +263,10 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// Open a running session's screen, here or on another machine, if it runs in tmux.
+    /// Open a running session's screen in this terminal, also one on another machine.
+    ///
+    /// It has to run in herdr, the Herdr app or tmux; it stays open there too. Where
+    /// it is already in front of you in one of them, that one turns to it.
     Show {
         /// Start of the session id, or the tmux session `fleet run --detach` named.
         #[arg(add = ArgValueCompleter::new(completions::running))]
@@ -1281,7 +1287,8 @@ fn account_add(label: &str, agent: Option<&str>, home: Option<PathBuf>) -> Resul
 
 pub struct ContinueOpts {
     pub session: String,
-    pub target: String,
+    /// None: where the conversation is.
+    pub target: Option<String>,
     pub fresh: bool,
     pub prompt: Option<String>,
     pub print_brief: bool,
@@ -1430,10 +1437,18 @@ fn continue_as(o: &ContinueOpts) -> Result<u8> {
                 .join(", ")
         ),
     };
-    let to = target_home(&store, &o.target)?;
+    let to = match &o.target {
+        Some(t) => target_home(&store, t)?,
+        None => store
+            .home_record(&loc.home_id)?
+            .context("the session's home is unknown")?,
+    };
+    // Where it is, it only opens again: nothing is copied or read by anyone new.
+    let same = to.id == loc.home_id && !o.fresh;
     let to_account = match store.current_login(&to.id)?.and_then(|l| l.account) {
         Some(a) => a,
         None if to.agent != loc.agent => String::new(), // refused just below
+        None if same => String::new(),                  // some agents have no account
         None => bail!("{} is not signed in to an account", to.label),
     };
     if to.agent != loc.agent {
@@ -1446,13 +1461,6 @@ fn continue_as(o: &ContinueOpts) -> Result<u8> {
             name(&loc.agent),
             to.label,
             name(&to.agent)
-        );
-    }
-    if to.id == loc.home_id && !o.fresh {
-        bail!(
-            "that session is already in {} ({}); resume it there, or use --fresh",
-            to.label,
-            account_name(&to_account, &labels)
         );
     }
     let running = store
@@ -1481,7 +1489,16 @@ fn continue_as(o: &ContinueOpts) -> Result<u8> {
     let ctx = store.session_context_tokens(&loc.agent, &loc.session_id)?;
     let mut notes: Vec<String> = Vec::new();
 
+    let moved = loc.account.as_ref().is_some_and(|a| *a != to_account);
+    if let (true, true, Some(was)) = (same, moved, &loc.account) {
+        notes.push(format!(
+            "It ran as {}. Now {} is signed in there.",
+            account_name(was, &labels),
+            account_name(&to_account, &labels)
+        ));
+    }
     notes.extend(full_note(&store, &to)?);
+    let ask = !o.yes && !(same && notes.is_empty());
     // Where the new account stands.
     let target = accounts(&store, Utc::now())?
         .into_iter()
@@ -1498,7 +1515,7 @@ fn continue_as(o: &ContinueOpts) -> Result<u8> {
                     .map(|p| format!("{} {p:.0}%", l.window.name()))
             })
             .collect();
-        if !parts.is_empty() {
+        if !parts.is_empty() && ask {
             notes.push(format!("{} is at {}.", a.name, parts.join(", ")));
         }
     }
@@ -1561,7 +1578,7 @@ fn continue_as(o: &ContinueOpts) -> Result<u8> {
         if let Some(p) = &o.prompt {
             plan.launch.args.push(p.clone());
         }
-        if let Some(c) = ctx {
+        if let Some(c) = ctx.filter(|_| moved || !same) {
             let mut line = format!(
                 "This conversation is about {} tokens. The new account has none of it cached, so its \
                  first reply reads all of it uncached, and every later reply carries it.",
@@ -1571,7 +1588,7 @@ fn continue_as(o: &ContinueOpts) -> Result<u8> {
                 line.push_str(&format!(
                     " Consider --fresh instead: a new conversation with a short brief \
                      (fleet continue {id8} --as {} --fresh).",
-                    sh_quote(&o.target)
+                    sh_quote(o.target.as_ref().unwrap_or(&to.label))
                 ));
             }
             notes.push(line);
@@ -1591,7 +1608,7 @@ fn continue_as(o: &ContinueOpts) -> Result<u8> {
                 "session_id": loc.session_id,
                 "from_home": from.label,
                 "home": to.label,
-                "account": to_account,
+                "account": Some(&to_account).filter(|a| !a.is_empty()),
                 "yours": yours,
                 "context_tokens": ctx,
                 "copied": copied,
@@ -1601,19 +1618,24 @@ fn continue_as(o: &ContinueOpts) -> Result<u8> {
         return Ok(0);
     }
     println!(
-        "{what} {id8} as {} in {}{}:",
-        account_name(&to_account, &labels),
+        "{what} {id8}{} in {}{}{}",
+        if to_account.is_empty() {
+            String::new()
+        } else {
+            format!(" as {}", account_name(&to_account, &labels))
+        },
         to.label,
         if copied.is_empty() {
             String::new()
         } else {
             format!(" ({} files copied)", copied.len())
-        }
+        },
+        if notes.is_empty() { "." } else { ":" }
     );
     for n in &notes {
         println!("  - {n}");
     }
-    if !o.yes {
+    if ask {
         let go = match confirm("Go ahead?") {
             Ok(go) => go,
             Err(e) => {

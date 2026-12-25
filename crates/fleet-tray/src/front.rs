@@ -4,11 +4,14 @@
 //! A session's process says where it is. Under herdr and tmux it hangs below
 //! their server, so they are asked to turn to its pane, and the window is the
 //! one where somebody is attached to them, not the one the server came from.
+//! The terminals of Herdr's desktop app hang below `herdr-core`, and the app is
+//! asked. New terminals open there too, while its window is open.
 
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Command;
+use std::time::Duration;
 
 #[derive(Debug, Clone, PartialEq)]
 struct Process {
@@ -214,6 +217,96 @@ fn tmux(all: &Processes, line: &[u32], server: u32) -> Result<Shown, String> {
     Ok(Shown::Attach(attach.map(str::to_string).into()))
 }
 
+/// What Herdr's app shows, if its window is open. Asking never opens one.
+fn herdr_window() -> Option<(PathBuf, Value)> {
+    let bin = find("herdr-app", "");
+    let shown = serde_json::from_str(&run(&bin, &["ls"])?).ok()?;
+    Some((bin, shown))
+}
+
+/// Bring Herdr's app forward, or open it.
+fn herdr_forward(bin: &PathBuf) -> bool {
+    let real = std::fs::canonicalize(bin).unwrap_or_default();
+    let real = real.to_string_lossy();
+    let app = app_of(&real).filter(|_| cfg!(target_os = "macos"));
+    app.is_some_and(|a| {
+        let s = Command::new("open").arg(a).status();
+        s.is_ok_and(|s| s.success())
+    })
+}
+
+/// The space for a new tab: the one that is shown, unless it is on another
+/// computer, where the command would run too. Then the first one that is here.
+fn space(shown: &Value) -> Option<&str> {
+    let all = shown["spaces"].as_array()?;
+    let here = || all.iter().filter(|s| s["machine"].is_null());
+    let active = here().find(|s| s["active"] == true);
+    active.or(here().next())?["id"].as_str()
+}
+
+/// Run a command in a new tab of Herdr's app, in front of the person. False if
+/// the app isn't open or didn't do it.
+pub fn tab(words: &[String]) -> bool {
+    let Some((bin, shown)) = herdr_window() else {
+        return false;
+    };
+    let folder = dirs::home_dir().unwrap_or_default();
+    let mut to = json!({"argv": words, "folder": folder});
+    let command = match space(&shown) {
+        Some(id) => {
+            to["space"] = json!(id);
+            "tab.new"
+        }
+        None => {
+            to["name"] = json!("fleet");
+            to["machine"] = json!("");
+            "space.new"
+        }
+    };
+    if run(&bin, &["do", command, &to.to_string()]).is_none() {
+        return false;
+    }
+    herdr_forward(&bin);
+    true
+}
+
+/// A session in a terminal of Herdr's app. The terminals go on without its
+/// window, so it may have to be opened first.
+fn herdr_app(all: &Processes, line: &[u32], server: u32) -> Result<Shown, String> {
+    let core = find("herdr-core", &all[&server].program);
+    let ask = |args: &[&str]| -> Option<Value> { serde_json::from_str(&run(&core, args)?).ok() };
+    let list = ask(&["ls", "--json"]).unwrap_or_default();
+    let here = |t: &Value| -> Option<String> {
+        let id = t["address"].as_str()?;
+        let id = Some(id).filter(|i| !i.starts_with('-') && !i.contains('/'))?;
+        let t = ask(&["get", id, "--json"])?;
+        let pid = t.get("terminal").unwrap_or(&t)["pid"].as_u64()?;
+        let mine = line.iter().any(|p| u64::from(*p) == pid);
+        mine.then(|| id.to_string())
+    };
+    let all = list["terminals"].as_array();
+    let t = all.and_then(|l| l.iter().find_map(here));
+    let t = t.ok_or("Herdr doesn't show it in any terminal.")?;
+    let bin = find("herdr-app", "");
+    if herdr_window().is_none() && herdr_forward(&bin) {
+        for _ in 0..40 {
+            std::thread::sleep(Duration::from_millis(250));
+            if herdr_window().is_some() {
+                break;
+            }
+        }
+    }
+    if run(&bin, &["do", "agent.focus", "--terminal", &t]).is_some() {
+        herdr_forward(&bin);
+        return Ok(Shown::Yes);
+    }
+    // No window, or it shows no tab for that one: a helper of another agent.
+    let core = core.display().to_string();
+    Ok(Shown::Attach(
+        [&core, "attach", &t].map(str::to_string).into(),
+    ))
+}
+
 pub fn show(pid: u32) -> Result<Shown, String> {
     let ps = run(&"ps".into(), &["-axo", "pid=,ppid=,tty=,comm="]).ok_or(LOST)?;
     let all = read(&ps);
@@ -226,6 +319,7 @@ pub fn show(pid: u32) -> Result<Shown, String> {
         match name(&all[p].program) {
             "herdr" => return herdr(&all, &line, *p),
             "tmux" => return tmux(&all, &line, *p),
+            "herdr-core" => return herdr_app(&all, &line, *p),
             _ => {}
         }
     }
@@ -279,6 +373,28 @@ mod tests {
     fn turns_to_a_real_session() {
         let pid = std::env::var("FLEET_PID").unwrap().parse().unwrap();
         println!("{:?}", show(pid));
+    }
+
+    /// By hand, with Herdr's app open.
+    #[test]
+    #[ignore = "opens a tab"]
+    fn opens_a_real_tab() {
+        let words = ["echo", "it's a \"tab\"", "$HOME"].map(str::to_string);
+        assert!(tab(&words));
+    }
+
+    #[test]
+    fn a_new_tab_goes_to_a_space_on_this_computer() {
+        let here = |id: &str, active: bool| json!({"id": id, "machine": null, "active": active});
+        let there = json!({"id": "far", "machine": "build-server", "active": true});
+        let of = |spaces: Value| space(&json!({ "spaces": spaces })).map(str::to_string);
+        assert_eq!(
+            of(json!([here("a", false), here("b", true)])),
+            Some("b".into())
+        );
+        assert_eq!(of(json!([there, here("a", false)])), Some("a".into()));
+        assert_eq!(of(json!([there])), None);
+        assert_eq!(of(json!([])), None);
     }
 
     #[test]

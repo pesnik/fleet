@@ -23,8 +23,8 @@ Add `--json` to any read command; parse that instead of the text output.
 | Where to start new work on a project: computer, folder and account | `fleet where [project] --json`: the first of `spots`, with its `why` and the `command` to propose |
 | Which session you are, how large it is, and whether to go on in it | `fleet here --json`: `advice` with its reasons in `why`. Never work this out from the folder: several sessions may share one |
 | What is stuck, and the best step for each | `fleet stuck --json`: `suggestions`, most urgent first. A choice with a `command` is for the person to approve, not for you to run unasked |
-| Sessions running, waiting on a person, or stopped by a limit | `fleet sessions --json` (`--waiting`, `--limited`). Each has `pane` (herdr or tmux) and `context_tokens` when Fleet knows them |
-| Which session runs in a terminal pane | `fleet sessions --pane <id> --json` (herdr's pane id, or tmux's `%3`) |
+| Sessions running, waiting on a person, or stopped by a limit | `fleet sessions --json` (`--waiting`, `--limited`). Each has `pane` (its `mux`: `herdr`, `tmux`, or `hc` for the Herdr app) and `context_tokens` when Fleet knows them |
+| Which session runs in a terminal pane | `fleet sessions --pane <id> --json` (herdr's pane id, tmux's `%3`, or `t7` in the Herdr app) |
 | When a session is done | `fleet wait <session> --json`: returns once it is idle, waiting on the person, at a limit or ended (`state`). Use it instead of reading its screen again and again |
 | Recent conversations with titles, to find an id | `fleet sessions --recent --json` |
 | Token usage | `fleet usage --since 7d --by account\|agent\|project\|model\|day --json` |
@@ -91,8 +91,8 @@ accounts has room, or the person wants another agent on it.
 3. Write what the other agent needs, since it has seen nothing: the goal, the
    folder and branch, what is done, what is left, how to check it.
 4. `fleet run <account> --in <folder> --detach --json -- <arguments>` starts it in a
-   pane of its own (a new herdr tab inside herdr, else tmux) and gives back its
-   `pane` and `session_id`. `--plan` instead prints how to start it. The arguments
+   pane of its own (a new tab in herdr or the Herdr app, else tmux) and gives back
+   its `pane` and `session_id`. `--plan` instead prints how to start it. The arguments
    are that agent's own: see its `--help` for passing a first message.
 5. `fleet wait <session_id>` returns when it stops working. Read what it did in its
    files or its screen then, once, and tell the person if it asks something.

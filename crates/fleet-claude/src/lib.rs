@@ -415,8 +415,8 @@ impl AgentAdapter for ClaudeCode {
         args.extend(kept);
         let mut launch = self.launch_command_args(to, args);
         launch.cwd = transcript_cwd(host, m, &src_main).filter(|p| p.is_dir());
-        warnings.extend([
-
+        if from.id != to.id {
+            warnings.extend([
                 "The new account can't reuse the old one's prompt cache, so the first reply re-reads the whole conversation and costs more of its limit.".into(),
                 "If the old session was waiting to auto-continue at its reset, that wait no longer applies here.".into(),
                 format!(
@@ -424,7 +424,8 @@ impl AgentAdapter for ClaudeCode {
                     from.label, to.label
                 ),
                 "Claude Code may ask its own questions when it opens (this conversation belongs to another account; copy it here?). Answer them yourself: --yes only skips Fleet's.".into(),
-        ]);
+            ]);
+        }
         Ok(ContinuePlan {
             launch,
             copied,

@@ -335,8 +335,13 @@ fn open_there(args: &[&str], there: Option<String>) -> Value {
     in_terminal(&words)
 }
 
-/// Run a command in a new terminal window, each word quoted for the shell.
+/// Run a command where the person can see and answer it: in a tab of Herdr's app
+/// while that is open, else in a new terminal window, each word quoted for the
+/// shell.
 fn in_terminal(words: &[String]) -> Value {
+    if front::tab(words) {
+        return json!({"ok": true});
+    }
     let quote = |a: &String| format!("'{}'", a.replace('\'', "'\\''"));
     let mut line = words.iter().map(quote).collect::<Vec<_>>().join(" ");
     if line.len() > 900 {

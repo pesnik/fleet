@@ -317,7 +317,8 @@ pub struct SessionView {
     /// The project its folder belongs to, the same on every computer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<Project>,
-    /// The terminal pane it runs in (herdr or tmux), when Fleet can tell.
+    /// The terminal pane it runs in (herdr, tmux or the Herdr app), when Fleet
+    /// can tell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pane: Option<Pane>,
     /// How large its conversation is: the input of its latest request, in tokens.
@@ -325,7 +326,8 @@ pub struct SessionView {
     pub context_tokens: Option<i64>,
 }
 
-/// A terminal pane: `herdr` with herdr's pane id, or `tmux` with tmux's (`%3`).
+/// A terminal pane: `herdr` with herdr's pane id, `tmux` with tmux's (`%3`), or
+/// `hc` with the terminal's address (`t7`) in the Herdr app, as its command has it.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Pane {
     pub mux: String,

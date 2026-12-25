@@ -15,7 +15,7 @@ use fleet_core::machine::{
     trouble_in, About, Machine, Report, Trouble, Way, MARK,
 };
 use fleet_core::store::{
-    default_db_path, AccountView, HomeRef, HomeStatus, HomeView, SessionView, Store,
+    default_db_path, AccountView, HomeRef, HomeStatus, HomeView, Pane, SessionView, Store,
 };
 use fleet_core::{AgentAdapter, LaunchSpec, LoginModel, SessionStatus};
 use serde::{Deserialize, Serialize};
@@ -578,7 +578,7 @@ pub fn report(store: &Store) -> Result<()> {
         },
         "accounts": accounts,
         "homes": homes,
-        "sessions": store.sessions(true, false)?,
+        "sessions": in_panes(store.sessions(true, false)?),
         "checkouts": store.checkouts(Utc::now() - chrono::Duration::days(14))?,
     });
     let mut out = std::io::stdout().lock();
@@ -620,18 +620,22 @@ fn names(accounts: &[AccountView]) -> BTreeMap<String, String> {
     accounts.iter().map(pair).collect()
 }
 
-/// Every session on every machine; this computer's first.
-pub fn sessions(store: &Store, alive: bool, waiting: bool) -> Result<Vec<SessionView>> {
-    let mut all = store.sessions(alive, waiting)?;
-    // Where each one here runs, and how large its conversation is.
-    let pids: Vec<u32> = all
-        .iter()
-        .filter(|s| s.session.alive)
-        .filter_map(|s| s.session.pid)
-        .collect();
+/// This computer's sessions, each with the pane it runs in.
+fn in_panes(mut all: Vec<SessionView>) -> Vec<SessionView> {
+    let running = all.iter().filter(|s| s.session.alive);
+    let pids: Vec<u32> = running.filter_map(|s| s.session.pid).collect();
     let panes = crate::panes::of(&pids);
     for s in &mut all {
         s.pane = s.session.pid.and_then(|p| panes.get(&p).cloned());
+    }
+    all
+}
+
+/// Every session on every machine; this computer's first.
+pub fn sessions(store: &Store, alive: bool, waiting: bool) -> Result<Vec<SessionView>> {
+    let mut all = in_panes(store.sessions(alive, waiting)?);
+    // How large the conversation of each one here is.
+    for s in &mut all {
         s.context_tokens = store
             .session_context_tokens(&s.session.agent, &s.session.session_id)
             .ok()
@@ -1431,6 +1435,9 @@ pub fn on(cmd: Cmd, name: &str) -> Result<u8> {
             if detach && !yes && !plan {
                 bail!("--detach has nobody to answer Fleet's question: add --yes once the person agreed");
             }
+            let Some(account) = account else {
+                bail!("on another machine, say which account goes on with it: --as <account>");
+            };
             let m = heard_lately(&store, name, None)?;
             let (to, called) = target(&store, &m, &account)?;
             let session = session_there(&m, &session)?.0;
@@ -1546,31 +1553,43 @@ pub fn show(store: &Store, said: &str, on: Option<&str>, print: bool) -> Result<
             }
         }
     };
-    let find = if said.starts_with("fleet-") {
-        format!("t={}\n", quote(said))
+    let (pid, pane) = if said.starts_with("fleet-") {
+        (None, None)
     } else {
-        let pid = match &machine {
-            Some(m) => session_there(m, said)?.1,
-            None => store
-                .sessions(true, false)?
-                .iter()
-                .find(|s| s.session.session_id.starts_with(said))
-                .and_then(|s| s.session.pid),
-        };
-        find_pane(pid.context("no running session starts with that, or its process isn't known")?)
+        match &machine {
+            Some(m) => {
+                let (id, pid) = session_there(m, said)?;
+                let r = m.report.iter().flat_map(|r| &r.sessions);
+                let s = r.into_iter().find(|s| s.session.session_id == id);
+                (pid, s.and_then(|s| s.pane.clone()))
+            }
+            None => {
+                let all = store.sessions(true, false)?;
+                let s = all.iter().find(|s| s.session.session_id.starts_with(said));
+                let pid = s.and_then(|s| s.session.pid);
+                let pane = pid.and_then(|p| crate::panes::of(&[p]).remove(&p));
+                (pid, pane)
+            }
+        }
+    };
+    let screen = if said.starts_with("fleet-") {
+        in_tmux(&format!("t={}\n", quote(said)))
+    } else if let Some(s) = pane
+        .as_ref()
+        .zip(pid)
+        .and_then(|(p, pid)| elsewhere(p, pid))
+    {
+        s
+    } else {
+        let none = "no running session starts with that, or its process isn't known";
+        in_tmux(&find_pane(pid.context(none)?))
     };
     let way = machine.as_ref().map(|m| m.way.clone()).unwrap_or_default();
-    let prelude = if machine.is_some() {
-        way.prelude()
-    } else {
-        String::new()
-    };
     if print {
-        let script = format!("{find}tmux capture-pane -p -S -200 -t \"$t\"");
         let said = match &machine {
-            Some(m) => hear(m, &script)?,
+            Some(m) => hear(m, &screen.print)?,
             None => {
-                let o = Command::new("sh").args(["-c", &script]).output()?;
+                let o = Command::new("sh").args(["-c", &screen.print]).output()?;
                 if !o.status.success() {
                     bail!("{}", last_line(&o.stderr));
                 }
@@ -1580,24 +1599,97 @@ pub fn show(store: &Store, said: &str, on: Option<&str>, print: bool) -> Result<
         print_clean(said.trim_end());
         return Ok(0);
     }
+    // In the program that shows it anyway, that one only has to turn to it.
+    if let (None, Some(turn)) = (&machine, &screen.turn) {
+        let done = Command::new("sh").args(["-c", turn]).output();
+        if done.is_ok_and(|o| o.status.success()) {
+            return Ok(0);
+        }
+    }
     if no_terminal() {
         bail!("no terminal is attached: add --print to read its screen");
     }
-    // Inside tmux already, a client can only switch.
-    let script = format!(
-        "{prelude}{TERM}{find}tmux select-window -t \"$t\" 2>/dev/null; tmux select-pane -t \"$t\" 2>/dev/null\n\
-         if [ -n \"$TMUX\" ]; then exec tmux switch-client -t \"$t\"; fi\nexec tmux attach-session -t \"$t\""
-    );
     let spec = match &machine {
-        Some(_) => ssh_spec(&way, true, &sh(&script)),
+        Some(_) => {
+            let script = format!("{}{TERM}{}", way.prelude(), screen.attach);
+            ssh_spec(&way, true, &sh(&script))
+        }
         None => LaunchSpec {
             program: "sh".into(),
-            args: vec!["-c".into(), script],
+            args: vec!["-c".into(), format!("{TERM}{}", screen.attach)],
             env: vec![],
             cwd: None,
         },
     };
     Ok(crate::exit_code(crate::run_spec(&spec)?))
+}
+
+/// The scripts that show a session's screen: in this terminal, printed, or by
+/// turning to it where this runs in what shows it.
+struct Screen {
+    attach: String,
+    print: String,
+    turn: Option<String>,
+}
+
+/// In tmux, where `find` puts the pane in `$t`.
+fn in_tmux(find: &str) -> Screen {
+    Screen {
+        // Inside tmux already, a client can only switch.
+        attach: format!(
+            "{find}tmux select-window -t \"$t\" 2>/dev/null; tmux select-pane -t \"$t\" 2>/dev/null\n\
+             if [ -n \"$TMUX\" ]; then exec tmux switch-client -t \"$t\"; fi\nexec tmux attach-session -t \"$t\""
+        ),
+        print: format!("{find}tmux capture-pane -p -S -200 -t \"$t\""),
+        turn: None,
+    }
+}
+
+/// In herdr or the Herdr app, by the pane Fleet knows. Either lets one terminal
+/// be shown a second time, without its window; the one that is there stays.
+fn elsewhere(p: &Pane, pid: u32) -> Option<Screen> {
+    let ok = |c: char| c.is_ascii_alphanumeric() || "-_.:".contains(c);
+    if p.id.starts_with('-') || !p.id.chars().all(ok) {
+        return None; // it may come from another machine's report
+    }
+    let id = &p.id;
+    // Another server of theirs can have a pane of the same name, so the one is
+    // asked that the session's own environment names: `$s`.
+    let server = |mark: &str| {
+        format!(
+            "s=$({{ {{ tr '\\0' '\\n' </proc/{pid}/environ; }} 2>/dev/null || ps -wwE -o command= -p {pid} | tr ' ' '\\n'; }} | sed -n 's/^{mark}=//p' | tail -1)\n"
+        )
+    };
+    let of = "[ -n \"$s\" ] && { HERDR_SOCKET_PATH=$s; HC_SOCKET=$s; export HERDR_SOCKET_PATH HC_SOCKET; }\n";
+    let (ask, attach, read, turn) = match p.mux.as_str() {
+        "herdr" => (
+            server("HERDR_SOCKET_PATH"),
+            format!(
+                "{of}t=$(herdr pane get {id} | sed -n 's/.*\"terminal_id\":\"\\([A-Za-z0-9_-]*\\)\".*/\\1/p')\n\
+                 [ -n \"$t\" ] || {{ echo 'herdr has no such pane any more' >&2; exit 44; }}\n\
+                 exec herdr terminal attach \"$t\" --takeover"
+            ),
+            format!("{of}herdr pane read {id} --lines 200"),
+            format!("[ \"$HERDR_SOCKET_PATH\" = \"$s\" ] && herdr agent focus {id}"),
+        ),
+        "hc" => {
+            let hc = "hc=$(command -v herdr-core || echo \"$HOME/.local/bin/herdr-core\")\n";
+            (
+                server("HC_TERMINAL_SOCKET"),
+                format!("{of}{hc}exec \"$hc\" attach {id}"),
+                format!("{of}{hc}\"$hc\" read {id} --lines 200"),
+                format!(
+                    "[ \"$HC_TERMINAL_SOCKET\" = \"$s\" ] && herdr-app do agent.focus --terminal {id}"
+                ),
+            )
+        }
+        _ => return None,
+    };
+    Some(Screen {
+        attach: format!("{ask}{attach}"),
+        print: format!("{ask}{read}"),
+        turn: Some(format!("{ask}{turn}")),
+    })
 }
 
 // ------------------------------------------------------------- fleet machines

@@ -121,6 +121,7 @@ fleet accounts mine work             # you alone run its organization: no warnin
 fleet accounts policy personal ask   # pick may suggest it only with "ask first" (or: never, ok)
 fleet here                           # in a session: which one it is, how large it has grown, and whether to go on
 fleet handoff                        # go on in a new session, with notes the agent writes now (says what to write)
+fleet continue <session>             # open a conversation that ended again, where it was
 fleet continue <session> --as personal   # resume a conversation under another account or in another home (asks first)
 fleet continue <session> --as personal --fresh   # start over there with a short brief instead of re-sending the history
 
@@ -183,8 +184,26 @@ a folder.
 
 `fleet handoff` moves the work to a new session. The agent writes short notes while
 it still knows: the goal, what changed, what was checked, what is uncertain, what is
-next. Fleet adds the state of the repository and opens the new session in a new tab
-(herdr or tmux; elsewhere it prints the command). Nothing is handed over by itself.
+next. Fleet adds the state of the repository and opens the new session in a new tab,
+or prints the command where there are no tabs. Nothing is handed over by itself.
+
+### Where new tabs open
+
+`fleet handoff` and `fleet run <account> --detach -- "<task>"` open a tab without taking
+you away from the one you are in:
+
+| You are in | The new tab |
+|---|---|
+| [herdr](https://herdr.dev) in a terminal, or tmux | is there |
+| the Herdr app | is there, in the same space. If its window is closed, you find it when you open it again |
+| none of them | is in the Herdr app if its window is open. Otherwise `--detach` uses tmux |
+
+So several of them can be open: what you start in one stays in that one. The menu bar app
+opens its terminals in the Herdr app too while that is open, else in Terminal.
+
+`fleet show <session>` opens any running session in the terminal you are in, also one that
+runs in another of them or on another machine; both show the same screen then. Where it
+runs already, it turns to its tab.
 
 ## Other machines
 
@@ -198,7 +217,7 @@ fleet machines add build                      # a name from your ssh config, or 
 fleet account add claude:work claude:personal codex:work-codex --on build   # one sign-in after another; needs no browser there
 fleet run work --on build --in ~/shop         # start an agent there; it goes on if you disconnect
 fleet run work --on build --in ~/shop --detach -- "fix the failing tests"   # in the background
-fleet show <session>                          # open a running session's screen, if it runs in tmux (--print reads it)
+fleet show <session>                          # open a running session's screen here (--print reads it)
 fleet status                                  # one list; --on build narrows it
 ```
 

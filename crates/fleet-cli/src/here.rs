@@ -5,6 +5,7 @@
 //! Several sessions often share a folder, so the session is never guessed from
 //! the folder: it is the one the asking process runs in.
 
+use crate::tabs::{self, Tabs};
 use crate::{carry, sh_quote, tokens};
 use anyhow::{bail, Context, Result};
 use chrono::Utc;
@@ -15,7 +16,7 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::io::{IsTerminal, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 #[derive(clap::Args, Clone)]
 pub struct Handoff {
@@ -283,54 +284,6 @@ fn message(agent: &str, s: &SessionView, notes: &str, others: usize) -> String {
     b
 }
 
-/// Where a new tab can be opened, by the terminal this runs in.
-enum Tab {
-    Herdr(String),
-    Tmux,
-}
-
-fn tab() -> Option<Tab> {
-    let set = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
-    if set("TMUX").is_some() {
-        return Some(Tab::Tmux);
-    }
-    set("HERDR_WORKSPACE_ID")
-        .filter(|w| !w.starts_with('-'))
-        .map(Tab::Herdr)
-}
-
-fn said(program: &str, args: &[&str]) -> Result<String> {
-    let o = Command::new(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .output()
-        .with_context(|| format!("starting {program}"))?;
-    if !o.status.success() {
-        bail!("{program}: {}", String::from_utf8_lossy(&o.stderr).trim());
-    }
-    Ok(String::from_utf8_lossy(&o.stdout).into_owned())
-}
-
-/// Run `line` in a new tab, without taking the person away from this one.
-fn open(tab: &Tab, folder: &Path, line: &str) -> Result<()> {
-    let folder = folder.to_string_lossy();
-    match tab {
-        Tab::Tmux => {
-            let to = ["new-window", "-d", "-n", "handoff", "-c", &folder, line];
-            said("tmux", &to)?;
-        }
-        Tab::Herdr(space) => {
-            let to = ["tab", "create", "--workspace", space, "--cwd", &folder];
-            let to = [&to[..], &["--label", "handoff", "--no-focus"]].concat();
-            let new: serde_json::Value = serde_json::from_str(&said("herdr", &to)?)?;
-            let pane = new["result"]["root_pane"]["pane_id"].as_str();
-            let pane = pane.context("herdr didn't say which pane it opened")?;
-            said("herdr", &["pane", "run", pane, line])?;
-        }
-    }
-    Ok(())
-}
-
 pub fn handoff(o: &Handoff) -> Result<u8> {
     let store = Store::open_default()?;
     crate::run_sync(&store, LimitMode::Cached, true)?;
@@ -395,7 +348,7 @@ pub fn handoff(o: &Handoff) -> Result<u8> {
         crate::print_json(&serde_json::json!({
             "session_id": s.session.session_id, "as": name, "home": home.label,
             "folder": folder, "settings": settings, "message": first,
-            "opens_tab": tab().is_some(),
+            "opens_tab": tabs::here().is_some(),
         }));
         return Ok(0);
     }
@@ -419,11 +372,15 @@ pub fn handoff(o: &Handoff) -> Result<u8> {
         .map(|w| sh_quote(w))
         .collect::<Vec<_>>()
         .join(" ");
-    let opened = tab().map(|t| open(&t, &folder, &line));
+    let opened = tabs::here().map(|t| tabs::open(&t, "handoff", &folder, &line).map(|_| t));
     match opened {
-        Some(Ok(())) => println!(
-            "Handed over to a new session as {name}, in a new tab called \"handoff\".\n\
-             This session stays as it is. Stop working here, so that two don't edit one folder."
+        Some(Ok(t)) => println!(
+            "Handed over to a new session as {name}, in a new tab {}.\n\
+             This session stays as it is. Stop working here, so that two don't edit one folder.",
+            match t {
+                Tabs::App(_) => "of the Herdr app",
+                _ => "called \"handoff\"",
+            }
         ),
         other => {
             if let Some(Err(e)) = other {

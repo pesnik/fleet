@@ -1,8 +1,10 @@
 //! `fleet run <account> --detach` on this computer: start the agent in a new
 //! terminal pane without taking this one, and say which session it became.
-//! Inside herdr the pane is a new herdr tab; elsewhere a tmux session.
+//! Inside herdr or Herdr's app that is a new tab there; elsewhere a tab of the
+//! app if its window is open, else a tmux session.
 
-use anyhow::{anyhow, bail, Context, Result};
+use crate::tabs::{self, Tabs};
+use anyhow::{bail, Context, Result};
 use fleet_core::adapter::LaunchSpec;
 use fleet_core::store::{Pane, Store};
 use serde_json::{json, Value};
@@ -13,76 +15,26 @@ use std::time::{Duration, Instant};
 /// How long to look for the session the new pane runs.
 const FIND_FOR: Duration = Duration::from_secs(20);
 
-fn output(cmd: &mut Command, what: &str) -> Result<String> {
-    let o = cmd.output().with_context(|| format!("starting {what}"))?;
-    if !o.status.success() {
-        let err = String::from_utf8_lossy(&o.stderr);
-        bail!("{what} failed: {}", err.trim());
-    }
-    Ok(String::from_utf8_lossy(&o.stdout).into_owned())
-}
-
-/// A new herdr tab, not focused, with the agent running in its pane.
-fn in_herdr(line: &str, cwd: &Path, label: &str) -> Result<(Pane, Value)> {
-    let raw = output(
-        Command::new("herdr")
-            .args(["tab", "create", "--no-focus", "--label", label, "--cwd"])
-            .arg(cwd),
-        "herdr tab create",
-    )?;
-    let v: Value = serde_json::from_str(&raw).context("herdr's answer")?;
-    let pane = v["result"]["root_pane"]["pane_id"]
-        .as_str()
-        .ok_or_else(|| anyhow!("herdr didn't say which pane it made"))?
-        .to_string();
-    let tab = v["result"]["tab"]["tab_id"].clone();
-    output(
-        Command::new("herdr").args(["pane", "run", &pane, line]),
-        "herdr pane run",
-    )?;
-    Ok((
-        Pane {
-            mux: "herdr".into(),
-            id: pane,
-        },
-        json!({"tab": tab}),
-    ))
-}
-
 /// A new tmux session in the background, running the agent.
 fn in_tmux(line: &str, cwd: &Path, label: &str) -> Result<(Pane, Value)> {
     let name = crate::machines::tmux_name(label)?;
-    let pane = output(
-        Command::new("tmux")
-            .args([
-                "new-session",
-                "-d",
-                "-P",
-                "-F",
-                "#{pane_id}",
-                "-s",
-                &name,
-                "-c",
-            ])
-            .arg(cwd)
-            .arg(line),
-        "tmux new-session",
-    )?;
-    Ok((
-        Pane {
-            mux: "tmux".into(),
-            id: pane.trim().to_string(),
-        },
-        json!({"tmux": name}),
-    ))
-}
-
-fn have(program: &str) -> bool {
-    Command::new(program)
-        .arg("-V")
-        .output()
-        .or_else(|_| Command::new(program).arg("--version").output())
-        .is_ok()
+    let to = ["new-session", "-d", "-P", "-F", "#{pane_id}", "-s", &name];
+    let o = Command::new("tmux")
+        .args(to)
+        .arg("-c")
+        .arg(cwd)
+        .arg(line)
+        .output();
+    let o = o.context("starting tmux")?;
+    if !o.status.success() {
+        let err = String::from_utf8_lossy(&o.stderr);
+        bail!("tmux new-session failed: {}", err.trim());
+    }
+    let pane = Pane {
+        mux: "tmux".into(),
+        id: String::from_utf8_lossy(&o.stdout).trim().to_string(),
+    };
+    Ok((pane, json!({"tmux": name})))
 }
 
 pub fn start(spec: &LaunchSpec, label: &str, json_out: bool) -> Result<u8> {
@@ -94,15 +46,13 @@ pub fn start(spec: &LaunchSpec, label: &str, json_out: bool) -> Result<u8> {
         Some(d) => d.clone(),
         None => std::env::current_dir()?,
     };
-    let inside_herdr = std::env::var_os("HERDR_SOCKET_PATH").is_some_and(|v| !v.is_empty());
-    let (pane, extra) = if inside_herdr && have("herdr") {
-        in_herdr(&line, &cwd, label)?
-    } else if have("tmux") {
-        in_tmux(&line, &cwd, label)?
-    } else {
-        bail!(
-            "--detach needs herdr or tmux on this computer, to keep the agent in a pane of its own"
-        );
+    let (pane, extra) = match tabs::here() {
+        Some(t) if t != Tabs::Tmux => tabs::open(&t, label, &cwd, &line)?,
+        _ if Command::new("tmux").arg("-V").output().is_ok() => in_tmux(&line, &cwd, label)?,
+        _ => bail!(
+            "--detach needs herdr, the Herdr app or tmux on this computer, to keep the agent in \
+             a pane of its own"
+        ),
     };
 
     // The agent writes its session down a moment after it starts.
@@ -128,25 +78,19 @@ pub fn start(spec: &LaunchSpec, label: &str, json_out: bool) -> Result<u8> {
         crate::print_json(&v);
         return Ok(0);
     }
-    let read = match pane.mux.as_str() {
-        "herdr" => format!("herdr pane read {}", pane.id),
-        _ => format!("tmux capture-pane -p -t {}", pane.id),
-    };
+    let (place, read) = (crate::panes::words(&pane), crate::panes::reads(&pane));
     match &id {
         Some(id) => println!(
-            "Started session {} in {} pane {}.\n\
-             Wait for it:     fleet wait {}\n\
+            "Started session {0} in {place}.\n\
+             Wait for it:     fleet wait {0}\n\
              Read its screen: {read}",
-            &id[..id.len().min(8)],
-            pane.mux,
-            pane.id,
             &id[..id.len().min(8)],
         ),
         None => println!(
-            "Started in {} pane {}; its session hasn't shown itself yet.\n\
+            "Started in {place}; its session hasn't shown itself yet.\n\
              Find it:         fleet sessions --pane {}\n\
              Read its screen: {read}",
-            pane.mux, pane.id, pane.id
+            pane.id
         ),
     }
     Ok(0)

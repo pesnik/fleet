@@ -82,9 +82,15 @@ esac"#,
     }
 
     fn run_at(&self, home: &Path, bin: &str, args: &[&str]) -> Output {
+        self.run_in(home, bin, &[], args)
+    }
+
+    /// The same, in a terminal that sets `marks` in the environment.
+    fn run_in(&self, home: &Path, bin: &str, marks: &[(&str, &str)], args: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_fleet"))
             .args(args)
             .env_clear()
+            .envs(marks.iter().copied())
             .env("HOME", home)
             .env(
                 "PATH",
@@ -749,6 +755,10 @@ fn a_conversation_goes_on_on_another_computer_and_comes_back() {
         .contains("needs a yes"));
     assert!(!shop.exists() && !t.there.join(".claude/projects").exists());
 
+    // Somewhere else, nobody can guess as whom.
+    let far = t.err(&["continue", "5e55", "--on", "m"]);
+    assert!(far.contains("say which account"), "{far}");
+
     // It goes: the project, the conversation, and what the agent has to know.
     let go = ["move", "5e55", "--to", "m", "--yes", "--detach"];
     let said = t.ok(&[&go[..], &["--prompt", "Then fix it's \"a\"."]].concat());
@@ -819,6 +829,40 @@ fn a_conversation_goes_on_on_another_computer_and_comes_back() {
         t.there.join("Library/Caches/fleet/moved")
     };
     assert_eq!(std::fs::read_dir(kept).unwrap().count(), 0);
+}
+
+#[test]
+fn a_conversation_opens_again_where_it_is() {
+    let t = Two::new();
+    let told = r#"{ pwd; printf '%s\n' "$@"; echo END; } > "$HOME/told.new"; mv "$HOME/told.new" "$HOME/told""#;
+    exe(&t.here.join("bin/claude"), told);
+    let shop = t.here.join("shop");
+    std::fs::create_dir_all(&shop).unwrap();
+    let file = conversations(&t.here, &shop).join("5e55-again-1.jsonl");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let owner =
+        r#"{"type":"session-owner","accountUuid":"a-here","organizationUuid":"org-a-here"}"#;
+    let said = format!("{owner}\n{}", turn("5e55-again-1", &shop, 1));
+    std::fs::write(&file, said).unwrap();
+
+    // Nothing new to agree to, so nobody has to be there to say yes.
+    let said = t.ok(&["continue", "5e55"]);
+    assert!(
+        said.starts_with("Continue 5e55-aga as ") && !said.contains("cache"),
+        "{said}"
+    );
+    let heard = soon(&t.here.join("told"));
+    let start = format!("{}\n--resume\n5e55-again-1\n", shop.display());
+    assert!(heard.starts_with(&start), "{heard}");
+
+    // Somebody else is signed in there now: that is told, and asked.
+    let state = std::fs::read_to_string(t.here.join(".claude.json")).unwrap();
+    let state = state.replace("a-here", "a-new");
+    std::fs::write(t.here.join(".claude.json"), state).unwrap();
+    assert!(t.err(&["continue", "5e55"]).contains("needs a yes"));
+    let plan = t.json(&["continue", "5e55", "--plan"]);
+    let first = plan["notes"][0].as_str().unwrap();
+    assert!(first.starts_with("It ran as "), "{plan}");
 }
 
 /// An agent asks from inside its session, in a folder that several share.
@@ -917,4 +961,101 @@ kill $o"#,
         assert!(told.contains(part), "{part}: {told}");
     }
     assert!(!go().status.success(), "the message is read once");
+}
+
+/// Herdr's desktop app on a computer: a `herdr-core` that starts what it is
+/// told, in a session of its own as a terminal does, and writes down how.
+/// Terminal t1 is a tab of the space `sp1`; t2 is a helper that t1 started.
+fn herdr_app(home: &Path) -> PathBuf {
+    let (bin, terminals) = (home.join(".local/bin"), home.join("hc"));
+    std::fs::create_dir_all(&terminals).unwrap();
+    exe(
+        &bin.join("herdr-core"),
+        r#"case "$1" in
+get) case "$2" in
+  t1) echo '{"address":"t1","parent":null,"labels":{"herdr.space":"sp1","herdr.tab":"tb1"}}';;
+  t2) echo '{"address":"t2","parent":"t1","labels":{}}';;
+  *) echo '{"error":{"message":"no such terminal"}}'; exit 1;;
+  esac;;
+run) shift; how=
+  while [ "$1" != -- ]; do
+    case "$1" in --cwd) cwd=$2; shift 2;; --label) how="$how $2"; shift 2;; *) how="$how $1"; shift;; esac
+  done; shift
+  echo "$how" > "$HOME/hc/how"; cd "$cwd" || exit 1
+  HC_TERMINAL_ID=t9 perl -e 'use POSIX; POSIX::setsid(); exec @ARGV' "$@" </dev/null >"$HOME/hc/out" 2>&1 &
+  echo '{"address":"t9","state":"live"}';;
+read) echo "the screen of $2";;
+esac"#,
+    );
+    // The agent goes on as a program whose environment can be read: macOS hides
+    // that of its own ones, like `sleep`.
+    let agent = std::fs::read_to_string(bin.join("claude")).unwrap();
+    let lasting = "exec perl -e 'alarm 20; exec @ARGV' fleet watch >/dev/null";
+    let agent = agent.replace("exec sleep 20", lasting);
+    std::fs::write(bin.join("claude"), agent).unwrap();
+    // A login shell finds the agent as the person set it up.
+    let own = "PATH=\"$HOME/.local/bin:$PATH\"; export PATH\n";
+    std::fs::write(home.join(".profile"), own).unwrap();
+    terminals
+}
+
+#[test]
+fn work_starts_in_a_tab_of_the_herdr_app() {
+    let t = Two::new();
+    let app = herdr_app(&t.there);
+    let how = || std::fs::read_to_string(app.join("how")).unwrap();
+    let there = |marks: &[(&str, &str)], args: &[&str]| {
+        let o = t.run_in(&t.there, ".local/bin", marks, args);
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(o.status.success(), "{args:?}: {err}");
+        String::from_utf8(o.stdout).unwrap()
+    };
+    // From a helper of a tab: next to that tab, and neither its helper nor
+    // gone with it.
+    let helper = [("HC_TERMINAL_ID", "t2")];
+    let task = ["--detach", "--json", "--", "agent-test", "do it"];
+    let new = there(&helper, &[&["run", ".claude"], &task[..]].concat());
+    let new: Value = serde_json::from_str(&new).unwrap();
+    assert_eq!(new["pane"], serde_json::json!({"mux": "hc", "id": "t9"}));
+    assert_eq!(
+        (&new["space"], &new["session_id"]),
+        (&"sp1".into(), &"s-there-1".into())
+    );
+    assert_eq!(how().trim(), "--json --bg --no-parent herdr.space=sp1");
+    let asked = std::fs::read_to_string(t.there.join("screen")).unwrap();
+    assert_eq!(asked, "asked: do it\n");
+
+    // Fleet knows where it runs and reads its screen there, also from another
+    // computer.
+    for pane in ["t9", "hc:t9"] {
+        let found = t.there(&["sessions", "--pane", pane, "--json"]);
+        assert_eq!(found[0]["pane"], new["pane"]);
+    }
+    let screen = "the screen of t9\n";
+    assert_eq!(there(&[], &["show", "s-there", "--print"]), screen);
+    t.json(&["machines", "add", "box", "--json"]);
+    let far = ["show", "s-there", "--on", "box"];
+    assert_eq!(t.ok(&[&far[..], &["--print"]].concat()), screen);
+    assert!(t.err(&far).contains("no terminal is attached"));
+
+    // A handover opens a tab as well. Without a terminal of the app it goes to
+    // the open window: to the space it shows, unless that is on another machine.
+    let notes = t.there.join("notes.md");
+    std::fs::write(&notes, format!("Goal: sell. Next: tests.{:>80}", ".")).unwrap();
+    let notes = notes.display().to_string();
+    let hand = ["handoff", "--session", "s-there", "--notes", &notes];
+    let plan = |marks: &[(&str, &str)]| -> Value {
+        serde_json::from_str(&there(marks, &[&hand[..], &["--plan"]].concat())).unwrap()
+    };
+    assert_eq!(plan(&helper)["opens_tab"], true);
+    assert_eq!(plan(&[])["opens_tab"], false);
+    exe(
+        &t.there.join(".local/bin/herdr-app"),
+        r#"[ "$1" = ls ] && echo '{"spaces":[
+{"id":"far/sp7","machine":"far","active":true},{"id":"sp2","machine":null,"active":false},
+{"id":"sp3","machine":null,"active":false}]}'"#,
+    );
+    let said = there(&[], &hand);
+    assert!(said.contains("in a new tab of the Herdr app"), "{said}");
+    assert_eq!(how().trim(), "--json --bg --no-parent herdr.space=sp2");
 }
