@@ -196,16 +196,16 @@ footer{display:flex;align-items:center;gap:var(--s2);padding:6px 10px 8px 16px;f
   <footer><span id="foot"></span><span class="sp"></span><button class="ghost small" id="quit">Quit Fleet</button></footer>
 </div>
 <script>
-const S={tab:'work',pick:null,hist:{},confirm:null,status:null,sessions:null,recent:null,wview:'now',open:{},folders:{},here:null,projects:null,homes:null,usage:{},range:'7d',busy:{},err:{},edit:null,add:null,agent:null,prov:{},machines:[],found:null,mf:null};
+const S={tab:'work',pick:null,hist:{},confirm:null,status:null,sessions:null,recent:null,wview:'now',open:{},folders:{},here:null,projects:null,homes:null,usage:{},range:'7d',busy:{},err:{},edit:null,named:{},add:null,agent:null,prov:{},machines:[],found:null,mf:null};
 let seq=0;const pend={};
 function call(cmd,args={}){return new Promise(res=>{const id=++seq;pend[id]=res;window.ipc.postMessage(JSON.stringify({id,cmd,args}))})}
 window.fleet={recv(id,r){const f=pend[id];delete pend[id];f&&f(r)},
   push(kind,r){if(kind==='machines'&&r.ok){gotMachines(r.data);if(document.hasFocus()){load('status');load('sessions');load('homes');load('stuck')}render()}if(kind==='stuck'&&r.ok){S.stuck=r.data;render()}if(kind==='status'&&r.ok){S.status=r.data;S.statusAt=Date.now();load('pick');load('stuck');render()}},
-  shown(){$('#main').scrollTop=0;loadAll();load('probe')},
+  shown(){namedSeen();$('#main').scrollTop=0;loadAll();load('probe')},
   tab(t){t={sessions:'work',homes:'machines'}[t]||t;if(t==='settings')return openSettings();if(t==='new')return openNew({});go(t==='recent'?'work':t,t==='recent'?'recent':'now')}};
 // The other machines, and this computer apart from them.
 function gotMachines(all){S.here=all.find(m=>m.here)||S.here;S.machines=all.filter(m=>!m.here)}
-function go(tab,view){S.tab=tab;S.mf=null;if(view)S.wview=view;
+function go(tab,view){S.tab=tab;S.mf=null;namedSeen();if(view)S.wview=view;
   if(tab==='work'&&S.wview==='recent')load('recent');if(tab==='usage'&&!S.usage[usageKey()])load('usage');if(tab==='machines')load('found');
   render();$('#main').scrollTop=0}
 function openSettings(){
@@ -338,6 +338,19 @@ function placeRow(a,m){
   const on=(S.sessions||[]).filter(s=>s.account===a.account&&(s.machine||'')===m),t=tally(on),several=placesOf(a).length>1;
   const say=[count(on.length,'session'),...t].filter(Boolean).join(' · ')||'no sessions';
   return `<div class="row small ${several?'at':''}"><span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(a.homes_now.filter(h=>(h.machine||'')===m).map(h=>h.label).join(', '))}"><b>${esc(at(m))}</b> <span class="mut">· ${say}</span></span>${several?openBtn(a,m):''}</div>`}
+// Below a name: where a new one goes, then what became of it. That stays while
+// another computer still has the old one, else until you go on to something else.
+const namedSeen=()=>{for(const a in S.named)if(S.named[a].done)delete S.named[a]};
+function namedLine(a){
+  const line=(h,css='')=>`<div class="small mut" style="margin-top:2px;${css}">${h}</div>`,n=S.named[a.account];
+  if(S.edit===a.account){const on=placesOf(a).filter(Boolean);return on.length?line(`It gets this name on ${esc(on.join(', '))} too`):''}
+  if(!n)return '';
+  if(n.error)return line(esc(noMail(n.error)),'color:var(--bad-text)');
+  if(n.tell.length)return line(`<span class="spin"></span> Naming it on ${esc(n.tell.join(', '))} too…`);
+  const not=n.on.filter(m=>m.problem),too=n.on.filter(m=>!m.problem);
+  return (too.length?line(`Also called that on ${esc(too.map(m=>m.name).join(', '))}`):'')+
+    not.map(m=>line(`Not on <b>${esc(m.name)}</b>: ${esc(noMail(m.problem))}`)).join('')+
+    (not.length?`<button class="small" style="margin-top:4px" data-act="relabel" data-a="${esc(a.account)}">Try again</button>`:'')}
 function accountCard(a){
   const editing=S.edit===a.account;
   let h=`<div class="card"><div class="row">`+
@@ -347,7 +360,7 @@ function accountCard(a){
     (a.homes_now.length?(placesOf(a).length>1?'':openBtn(a,placesOf(a)[0]))
       :S.confirm===a.account?`<span class="small mut">Leave it out of every list?</span><button class="ghost small" data-act="nocancel">Cancel</button><button class="small" data-act="forget" data-a="${esc(a.account)}">Forget</button>`
       :`<button class="ghost" data-act="askforget" data-a="${esc(a.account)}" title="An old sign-in: leave it out of every list. It comes back if it is signed in somewhere again.">Forget</button>`)+
-    `</div><div class="row" style="margin-top:4px;flex-wrap:wrap;gap:5px">`+
+    `</div>${namedLine(a)}<div class="row" style="margin-top:4px;flex-wrap:wrap;gap:5px">`+
     (a.plan?`<span class="chip">${esc(a.plan)}</span>`:'')+
     (a.org_name&&!a.org_name.includes('@')?`<span class="chip">${esc(a.org_name)}</span>`:'')+
     `</div>${a.homes_now.length?`<div style="margin-top:6px">${placesOf(a).map(m=>placeRow(a,m)).join('')}</div>`:''}<div class="where" style="margin-top:2px">${a.homes_now.length?'':'Not signed in anywhere right now'}${(policySel(a)+(a.homes_now.length?whoSel(a):'')).replace(/^ · /,a.homes_now.length?'':' · ')}</div>`;
@@ -422,7 +435,7 @@ function vAccounts(){
         (editing?`<input class="edit" id="ed" value="${esc(a.label||'')}" placeholder="name this account">`:`<div class="name" style="font-size:12.5px;font-weight:550" title="${esc(a.name)}">${esc(aname(a))}</div>`)+
         (a.plan?`<span class="chip">${esc(a.plan)}</span>`:'')+`<span style="flex:1"></span>`+
         `<span class="small mut">${a.last_activity?'active '+ago(a.last_activity):''}</span>`+
-        (editing?`<button class="ghost" data-act="savelabel" data-a="${esc(a.account)}">Save</button>`:`<button class="ghost" data-act="label" data-a="${esc(a.account)}" title="Rename" aria-label="Rename">${I.pencil}</button>`)+`</div>`;
+        (editing?`<button class="ghost" data-act="savelabel" data-a="${esc(a.account)}">Save</button>`:`<button class="ghost" data-act="label" data-a="${esc(a.account)}" title="Rename" aria-label="Rename">${I.pencil}</button>`)+`</div>`+namedLine(a);
     }
     h+=`</div>`;
   }
@@ -924,7 +937,14 @@ function render(){
   const mi=mf&&S.mf&&$(`[data-mf="${mf}"]`);if(mi){mi.focus();if(msel!=null&&mi.setSelectionRange)mi.setSelectionRange(msel,msel)}
   const ed=$('#ed');if(ed&&document.activeElement!==ed){ed.focus();ed.select();ed.onkeydown=e=>{if(e.key==='Enter')saveLabel(S.edit);if(e.key==='Escape'){S.edit=null;render()}}}
 }
-async function saveLabel(acct){const v=$('#ed').value.trim();S.edit=null;if(v){const r=await call('label',{account:acct,label:v});if(!r.ok)S.err.status=r.error}load('status')}
+// The name shows at once. The other computers are told over ssh, which takes a
+// while: another name for the same account waits for that, so that it is the last.
+async function saveLabel(acct,name){
+  const v=(name??$('#ed').value).trim();S.edit=null;if(!v)return render();
+  const a=S.status.accounts.find(a=>a.account===acct),before=S.named[acct]?.told,n=S.named[acct]={tell:placesOf(a).filter(Boolean),on:[]};
+  a.label=a.name=v;render();
+  const r=await(n.told=Promise.resolve(before).then(()=>call('label',{account:acct,label:v})));
+  n.tell=[];n.error=r.ok?null:r.error;n.on=r.data?.machines||[];n.done=!n.on.some(m=>m.problem);load('status')}
 
 document.addEventListener('click',async e=>{
   const b=e.target.closest('button');if(!b)return;
@@ -952,6 +972,7 @@ document.addEventListener('click',async e=>{
   else if(act==='setup'||act==='datadir'||act==='repo'){const r=await call(act);if(!r.ok){S.err.settings=r.error;render()}}
   else if(act==='step'){b.disabled=true;const r=await call('step',{id:b.dataset.id,step:b.dataset.step});S.err.probe=r.ok?null:r.error;load('stuck');render()}
   else if(act==='label'){S.edit=b.dataset.a;render()}
+  else if(act==='relabel')saveLabel(b.dataset.a,aname(S.status.accounts.find(a=>a.account===b.dataset.a)));
   else if(act==='savelabel')saveLabel(b.dataset.a);
   else if(act==='run'){const r=await call('run',{account:b.dataset.a,machine:b.dataset.m});if(!r.ok){S.err.status=S.err.machines=r.error;render()}}
   else if(act==='openhome'||act==='login'||act==='reveal'){const r=await call(act,{home:b.dataset.h,machine:b.dataset.m});if(!r.ok){S.err.homes=S.err.machines=r.error;render()}}

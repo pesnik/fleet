@@ -1212,7 +1212,7 @@ impl Store {
             .optional()?
         {
             bail!(
-                "label '{label}' is already used by {}",
+                "another account is already called '{label}' ({})",
                 account_name(&other, &BTreeMap::new())
             );
         }

@@ -100,7 +100,7 @@ fleet homes unfollow <home>  # stop reading a home (nothing in it changes); `fol
 fleet homes history <home>
 
 fleet accounts                       # accounts, with labels
-fleet accounts label <account> work  # name an account
+fleet accounts label <account> work  # name an account, also on your other machines where it is signed in (--here: only on this one)
 fleet accounts forget <account>      # an old sign-in, signed in nowhere: leave it out of every list (back if it signs in again)
 fleet account add personal           # new home + Claude Code's own login; Fleet never sees the token
 fleet account add work --agent codex # a second Codex login, in its own CODEX_HOME
@@ -148,6 +148,7 @@ Fleet follows the agent's default home on its own and **proposes** others for yo
 Accounts and folders are different things: signing in again in a folder changes its account, so `~/.claude-work` may not be "work" any more.
 
 - **A name means an account.** `work` is the account you labelled "work", wherever it is signed in. Without a label Fleet calls it by its organization and the start of its id, such as "Acme · 1f3c".
+- **It is the same on your other machines.** Name an account here, in the menu bar panel or with `fleet accounts label`, and each machine where it is signed in calls it that too. Fleet says which ones took the name, and why another didn't; give the name again to try again. `--here` keeps it on this computer.
 - **A folder goes by its real name** (`.claude-work`) or path. The short form (`work`) also works while no account has that name.
 - Every name Fleet shows works in its commands. Scripts should use the account key in `--json` output, which never changes.
 

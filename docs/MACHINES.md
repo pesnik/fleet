@@ -256,7 +256,7 @@ other lists in, one state out.
 | Account | One row wherever it is signed in. Its key (provider, account, organization) is already the same everywhere |
 | Limit | The newest reading wins, whoever took it. Times are corrected for clocks that differ |
 | Asking a provider | One machine asks per account: this one if it is signed in here, else one where it is |
-| Name, rules, "yours" | From this computer. An account known only there keeps the name it has there |
+| Name, rules, "yours" | From this computer. An account known only there keeps the name it has there. A name you give here is set on every machine where the account is signed in |
 | Folder, session | Never merged. The machine id is part of the key |
 | Usage | Each machine adds up its own; Fleet adds the sums |
 
@@ -437,9 +437,10 @@ and explains. It predicts nothing.
 | This computer is taken over | Your ssh keys are the problem, as before. Fleet adds no key, port or password |
 | You want to look and never touch | A second key that can only run `fleet report` (`restrict,command="…"`) |
 
-**What leaves this computer:** which account to refresh or start, and the brief when you
-move work. Not your names for accounts, your rules, your sessions here, or your other
-machines.
+**What leaves this computer:** which account to refresh or start, the brief when you
+move work, and the name you give an account, which goes only to the machines where that
+account is signed in, only when you give it, and not with `--here`. Not your rules, your
+sessions here, or your other machines.
 
 **What arrives:** folders, sign-ins, limits, session titles and states. No emails, and
 no conversation, except a brief you asked for. The brain gets only counts for other

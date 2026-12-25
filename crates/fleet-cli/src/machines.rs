@@ -20,7 +20,7 @@ use fleet_core::store::{
 use fleet_core::{AgentAdapter, LaunchSpec, LoginModel, SessionStatus};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{IsTerminal, Read, Write};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -897,14 +897,16 @@ const SAID: &str = "fleet-said";
 
 /// What `script` prints there, without a login's own words.
 fn hear(m: &Machine, script: &str) -> Result<String> {
+    hear_or_why(m, script).map_err(|why| anyhow!("{}: {why}", m.name))
+}
+
+fn hear_or_why(m: &Machine, script: &str) -> Result<String, String> {
     let script = format!(
         "{{\n{}echo {SAID}\n{script}\n}} </dev/null\n",
         m.way.prelude()
     );
-    let said = talk(&m.way, &script, PATIENCE).map_err(|(_, why)| {
-        let why = why.strip_prefix("fleet: ").unwrap_or(&why);
-        anyhow!("{}: {why}", m.name)
-    })?;
+    let said = talk(&m.way, &script, PATIENCE)
+        .map_err(|(_, why)| why.strip_prefix("fleet: ").unwrap_or(&why).to_string())?;
     let mark = format!("{SAID}\n");
     Ok(said.split_once(&mark).map_or(String::new(), |x| x.1.into()))
 }
@@ -919,6 +921,47 @@ fn print_clean(said: &str) {
     for l in said.lines() {
         println!("{}", clean_text(l));
     }
+}
+
+/// A machine that was told an account's name.
+#[derive(Serialize)]
+pub struct Named {
+    pub name: String,
+    /// Why it keeps the name it had.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+}
+
+/// Call an account what it is called here on every machine where it is signed in.
+pub fn name_there(store: &Store, key: &str, label: &str) -> Result<Vec<Named>> {
+    let all = accounts(store, Utc::now())?;
+    let homes = all.iter().filter(|a| a.account == key);
+    let on: BTreeSet<&str> = homes
+        .flat_map(|a| &a.homes_now)
+        .filter_map(|h| h.machine.as_deref())
+        .collect();
+    let mut which = store.machines()?;
+    which.retain(|m| on.contains(m.name.as_str()));
+    Ok(tell_name(&which, key, label))
+}
+
+/// All at the same time.
+fn tell_name(which: &[Machine], key: &str, label: &str) -> Vec<Named> {
+    // Two computers that know each other would go on telling each other, so
+    // only this one tells. A Fleet from before `--here` tells nobody anyway.
+    let script = format!(
+        "here=; \"$F\" accounts label --help 2>/dev/null | grep -q -e --here && here=--here\n\
+         \"$F\" accounts label $here -- {}",
+        words(&[key.into(), label.into()])
+    );
+    let told = |m: &Machine| Named {
+        name: m.name.clone(),
+        problem: hear_or_why(m, &script).err(),
+    };
+    std::thread::scope(|s| {
+        let each: Vec<_> = which.iter().map(|m| s.spawn(|| told(m))).collect();
+        each.into_iter().filter_map(|t| t.join().ok()).collect()
+    })
 }
 
 pub(crate) fn after(store: &Store, m: &Machine) {
@@ -1084,9 +1127,10 @@ fn account_there(
     }
     let was = names(&accounts(store, Utc::now())?);
     // The agent's own folder first, if nobody is in it.
-    let own = |h: &&HomeView| of_agent(h) && h.home.layout == "default";
-    let own = r.homes.iter().find(own);
+    let is_own = |h: &&HomeView| of_agent(h) && h.home.layout == "default";
+    let own = r.homes.iter().find(is_own);
     let empty = own.filter(|h| matches!(&h.current, Some(c) if c.account.is_none()));
+    let mut told = false;
     let code = if let (Some(h), None) = (empty, home) {
         sign_in(store, &m, &h.home.id)?
     } else if r.machine.format == 0 && a.login_args(true) != a.login_args(false) {
@@ -1107,18 +1151,39 @@ fn account_there(
         if let Some(h) = home {
             args.push(format!("--home={}", h.display()));
         }
+        told = true;
         attached(&m, &args)?
     };
     after(store, &m);
-    // The name goes to an account that is new here, as it would locally.
-    let new: Vec<_> = accounts_at(store, Place::On(name), Utc::now())?
-        .into_iter()
-        .filter(|a| !was.contains_key(&a.account))
-        .collect();
-    if let [one] = new.as_slice() {
-        if store.set_label(&one.account, &w.label).is_ok() {
-            println!("Called '{}' here too.", w.label);
+    // Whom that Fleet gave the name, or who is in the agent's own folder now.
+    let r = store.machine(name)?.report.unwrap_or_default();
+    let label = w.label.trim();
+    let named = |a: &&AccountView| a.label.as_deref() == Some(label);
+    let own = || {
+        r.homes
+            .iter()
+            .find(is_own)?
+            .current
+            .as_ref()?
+            .account
+            .clone()
+    };
+    let who = match told {
+        true => r.accounts.iter().find(named).map(|a| a.account.clone()),
+        false => own(),
+    };
+    let Some(key) = who else { return Ok(code) };
+    if !told {
+        for n in tell_name(&[m], &key, label) {
+            match n.problem {
+                None => println!("Called '{label}' on {name}."),
+                Some(why) => println!("Not called '{label}' on {name}: {why}"),
+            }
         }
+    }
+    // The name goes to an account that is new here, as it would locally.
+    if !was.contains_key(&key) && store.set_label(&key, label).is_ok() {
+        println!("Called '{label}' here too.");
     }
     Ok(code)
 }

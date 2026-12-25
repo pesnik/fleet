@@ -426,11 +426,17 @@ enum Cmd {
 
 #[derive(Subcommand)]
 enum AccountsCmd {
-    /// Name an account (by its name, the code in that name, or a home it is in).
+    /// Name an account (by its name, the code in that name, or a home it is in),
+    /// also on your other machines where it is signed in.
     Label {
         #[arg(add = ArgValueCompleter::new(completions::accounts))]
         account: String,
         label: String,
+        /// Only on this computer.
+        #[arg(long)]
+        here: bool,
+        #[arg(long)]
+        json: bool,
     },
     /// Say that you alone run an account's organization, with no other admins.
     /// Fleet and your agents then stop warning about moving work there.
@@ -1820,9 +1826,17 @@ fn run(cmd: Cmd, on: Option<&str>) -> Result<u8> {
             })
         }
         Cmd::Accounts {
-            cmd: Some(AccountsCmd::Label { account, label }),
+            cmd:
+                Some(AccountsCmd::Label {
+                    account,
+                    label,
+                    here,
+                    json: j,
+                }),
+            json,
             ..
         } => {
+            let json = json || j;
             let st = Store::open_default()?;
             let key = machines::account_key(&st, &account)?;
             let known = machines::accounts(&st, Utc::now())?;
@@ -1831,7 +1845,25 @@ fn run(cmd: Cmd, on: Option<&str>) -> Result<u8> {
                 .find(|a| a.account == key)
                 .map_or_else(|| account_name(&key, &Default::default()), |a| a.name);
             st.set_label(&key, &label)?;
-            println!("{was} is now called '{}'", label.trim());
+            let label = label.trim();
+            if !json {
+                println!("{was} is now called '{label}'");
+            }
+            let there = if here {
+                vec![]
+            } else {
+                machines::name_there(&st, &key, label)?
+            };
+            if json {
+                print_json(&serde_json::json!({"account": key, "label": label, "machines": there}));
+                return Ok(0);
+            }
+            for m in there {
+                match m.problem {
+                    None => println!("Called '{label}' on {} too.", m.name),
+                    Some(why) => println!("Not on {}: {why}", m.name),
+                }
+            }
             Ok(0)
         }
         Cmd::Accounts {

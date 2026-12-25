@@ -78,17 +78,29 @@ esac"#,
     }
 
     fn run(&self, args: &[&str]) -> Output {
+        self.run_at(&self.here, "bin", args)
+    }
+
+    fn run_at(&self, home: &Path, bin: &str, args: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_fleet"))
             .args(args)
             .env_clear()
-            .env("HOME", &self.here)
+            .env("HOME", home)
             .env(
                 "PATH",
-                format!("{}:/usr/bin:/bin", self.here.join("bin").display()),
+                format!("{}:/usr/bin:/bin", home.join(bin).display()),
             )
             .stdin(std::process::Stdio::null())
             .output()
             .unwrap()
+    }
+
+    /// What Fleet says on the other computer, to somebody who sits there.
+    fn there(&self, args: &[&str]) -> Value {
+        let o = self.run_at(&self.there, ".local/bin", args);
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(o.status.success(), "{args:?}: {err}");
+        serde_json::from_slice(&o.stdout).unwrap()
     }
 
     fn ok(&self, args: &[&str]) -> String {
@@ -207,6 +219,139 @@ fn a_machine_is_added_seen_and_worked_on() {
     assert!(t.json(&["status", "--json"]).get("machines").is_none());
     let pid = std::fs::read_to_string(t.there.join("pane")).unwrap();
     let _ = Command::new("kill").arg(pid.trim()).status();
+}
+
+/// What the account signed in on the other computer is called there.
+fn called_there(t: &Two, key: &str) -> Value {
+    let all = t.there(&["accounts", "--json"]);
+    let one = all.as_array().unwrap().iter().find(|a| a["account"] == key);
+    one.unwrap()["label"].clone()
+}
+
+#[test]
+fn a_name_goes_to_the_machines_where_the_account_is_signed_in() {
+    let t = Two::new();
+    t.json(&["machines", "add", "far", "--json"]);
+    let on_far = t.json(&["status", "--on", "far", "--json"]);
+    let key = on_far["accounts"][0]["account"].as_str().unwrap();
+
+    // It arrives as it was given, whatever is in it.
+    let odd = "it's \"$HOME\" & co";
+    let said = t.ok(&["accounts", "label", key, odd]);
+    assert!(
+        said.contains(&format!("Called '{odd}' on far too.")),
+        "{said}"
+    );
+    assert_eq!(called_there(&t, key), odd);
+
+    // Not one that is only used here, and none that is meant to stay here.
+    t.ok(&["status"]);
+    let said = t.ok(&["accounts", "label", "a-here", "home"]);
+    assert!(!said.contains("far"), "{said}");
+    let said = t.ok(&["accounts", "label", key, "private", "--here"]);
+    assert!(!said.contains("far"), "{said}");
+    assert_eq!(called_there(&t, key), odd);
+
+    // The other one says no: it is called so here all the same.
+    let two = t.there.join(".claude-two");
+    std::fs::create_dir_all(&two).unwrap();
+    let state = std::fs::read_to_string(t.there.join(".claude.json")).unwrap();
+    std::fs::write(two.join(".claude.json"), state.replace("a-there", "a-two")).unwrap();
+    for args in [
+        &["homes", "follow", ".claude-two"][..],
+        &["status"],
+        &["accounts", "label", "a-two", "taken"],
+    ] {
+        let o = t.run_at(&t.there, ".local/bin", args);
+        assert!(o.status.success(), "{args:?} {o:?}");
+    }
+    let said = t.ok(&["accounts", "label", key, "taken"]);
+    assert!(
+        said.contains("is now called 'taken'")
+            && said.contains("Not on far: another account is already called 'taken'"),
+        "{said}"
+    );
+    assert_eq!(called_there(&t, key), odd);
+
+    // For the menu bar app.
+    let said = t.json(&["accounts", "label", key, "far one", "--json"]);
+    assert_eq!(said["label"], "far one");
+    assert_eq!(said["machines"], serde_json::json!([{"name": "far"}]));
+
+    // It went away: the name is kept here, and why it isn't there is said.
+    exe(
+        &t.here.join("bin/ssh"),
+        "echo 'ssh: connect to host far port 22: Operation timed out' >&2; exit 255",
+    );
+    let said = t.json(&["accounts", "label", key, "later", "--json"]);
+    let why = said["machines"][0]["problem"].as_str().unwrap();
+    assert!(why.contains("Operation timed out"), "{why}");
+    assert!(t.ok(&["accounts"]).contains("later"));
+    assert_eq!(called_there(&t, key), "far one");
+}
+
+#[test]
+fn two_computers_that_know_each_other_do_not_go_on_telling_names() {
+    let t = Two::new();
+    // The same account on both, and each has the other as a machine.
+    std::fs::copy(t.there.join(".claude.json"), t.here.join(".claude.json")).unwrap();
+    let fleet = t.here.join(".local/bin/fleet");
+    std::fs::create_dir_all(fleet.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_fleet"), fleet).unwrap();
+    let log = t.there.join("asked");
+    exe(
+        &t.there.join(".local/bin/ssh"),
+        &format!(
+            r#"[ "$1" = -G ] && exit 0
+for a; do last=$a; done
+echo x >> '{}'
+exec env -i HOME='{}' PATH='{}:/usr/bin:/bin' sh -c "$last""#,
+            log.display(),
+            t.here.display(),
+            t.here.join("bin").display()
+        ),
+    );
+    t.there(&["machines", "add", "back", "--json"]);
+    t.json(&["machines", "add", "far", "--json"]);
+    let asked = || std::fs::read_to_string(&log).unwrap().len();
+    let before = asked();
+    let said = t.ok(&["accounts", "label", "a-there", "both"]);
+    assert!(said.contains("Called 'both' on far too."), "{said}");
+    assert_eq!(asked(), before, "the other one told this one again");
+
+    // Named there by hand, it comes here the same way.
+    let o = t.run_at(
+        &t.there,
+        ".local/bin",
+        &["accounts", "label", "a-there", "from there"],
+    );
+    let said = String::from_utf8(o.stdout).unwrap();
+    assert!(said.contains("Called 'from there' on back too."), "{said}");
+    assert!(t.ok(&["accounts"]).contains("from there"));
+}
+
+#[test]
+fn a_fleet_that_only_names_its_own_accounts_is_told_too() {
+    let t = Two::new();
+    let fleet = t.there.join(".local/bin/fleet");
+    std::fs::remove_file(&fleet).unwrap();
+    exe(
+        &fleet,
+        &format!(
+            r#"case "$*" in
+  "accounts label --help") echo "Usage: fleet accounts label <ACCOUNT> <LABEL>"; exit 0;;
+  *--here*) echo "error: unexpected argument '--here' found" >&2; exit 2;;
+esac
+exec '{}' "$@""#,
+            env!("CARGO_BIN_EXE_fleet")
+        ),
+    );
+    t.json(&["machines", "add", "old", "--json"]);
+    let on_old = t.json(&["status", "--on", "old", "--json"]);
+    let key = on_old["accounts"][0]["account"].as_str().unwrap();
+    let said = t.ok(&["accounts", "label", key, "work"]);
+    assert!(said.contains("Called 'work' on old too."), "{said}");
+    assert_eq!(called_there(&t, key), "work");
 }
 
 #[test]

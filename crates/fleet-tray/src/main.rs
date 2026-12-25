@@ -245,8 +245,10 @@ fn command_for(cmd: &str, args: &Value) -> Result<Vec<String>, String> {
             need("home")?,
             "--json".into(),
         ],
+        // `--json` in this place, where an older Fleet takes it too.
         "label" => vec![
             "accounts".into(),
+            "--json".into(),
             "label".into(),
             need("account")?,
             need("label")?,
@@ -1300,6 +1302,8 @@ mod tests {
         assert!(command_for("rm", &json!({})).is_err());
         assert!(command_for("adopt", &json!({"home": "--all"})).is_err());
         assert!(command_for("label", &json!({"account": "a", "label": "-x"})).is_err());
+        let label = command_for("label", &json!({"account": "a", "label": "my job"})).unwrap();
+        assert_eq!(label, ["accounts", "--json", "label", "a", "my job"]);
         let u = command_for("usage", &json!({"since": "; rm", "by": "x"})).unwrap();
         assert_eq!(u, ["usage", "--json", "--since", "7d", "--by", "account"]);
         let add = json!({"name": "build", "via": "gate", "first": ". /x; y", "fleet": "-x"});
