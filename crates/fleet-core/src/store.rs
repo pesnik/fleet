@@ -114,6 +114,19 @@ CREATE TABLE IF NOT EXISTS cursors(
 );
 ";
 
+/// Which limit a stored reading is of: its account, normalized kind and scope,
+/// as one text. SQLite can jump from one limit to the next in an index on a
+/// single expression, not in one on three. NULL when the account is unknown.
+const LIMIT_OF: &str = "json_extract(data,'$.data.account') || char(31)
+    || CASE json_extract(data,'$.data.kind')
+         WHEN 'other' THEN 'other:' || json_extract(data,'$.data.native_kind')
+         ELSE json_extract(data,'$.data.kind') END
+    || char(31) || COALESCE(json_extract(data,'$.data.scope'),'')";
+/// When it was observed, as text that sorts by time (all are UTC; without the Z
+/// a whole second comes before its fractions). Not `julianday`: SQLite versions
+/// round it differently, and an index made by one is damaged to the next.
+const LIMIT_AT: &str = "rtrim(json_extract(data,'$.data.observed_at'),'Z')";
+
 pub struct Store {
     pub(crate) conn: Connection,
 }
@@ -608,6 +621,10 @@ impl Store {
         conn.query_row("PRAGMA journal_mode=WAL", [], |_| Ok(()))?;
         conn.execute_batch("PRAGMA synchronous=NORMAL;")?;
         conn.execute_batch(SCHEMA)?;
+        conn.execute_batch(&format!(
+            "CREATE INDEX IF NOT EXISTS events_limit_newest
+               ON events({LIMIT_OF}, {LIMIT_AT} DESC, id DESC) WHERE kind='limit';"
+        ))?;
         conn.execute_batch(crate::machine::SCHEMA)?;
         conn.execute_batch(&format!("PRAGMA user_version={SCHEMA_VERSION};"))?;
         Ok(Self { conn })
@@ -1219,8 +1236,19 @@ impl Store {
                UNION ALL
                SELECT (SELECT MIN(account) FROM requests WHERE account > a.x) FROM a WHERE a.x IS NOT NULL
              ) SELECT x FROM a WHERE x IS NOT NULL",
-            "SELECT DISTINCT json_extract(data,'$.data.account') FROM events
-             WHERE kind='limit' AND json_extract(data,'$.data.account') IS NOT NULL",
+            // The same for limits. The index is named because SQLite would pick
+            // `events_kind_home` and read every limit ever recorded: a tenth of a
+            // second each time, and one command asks for the names dozens of times.
+            "WITH RECURSIVE a(x) AS (
+               SELECT MIN(json_extract(data,'$.data.account'))
+                 FROM events INDEXED BY events_limit_account
+                 WHERE kind='limit' AND json_extract(data,'$.data.account') IS NOT NULL
+               UNION ALL
+               SELECT (SELECT MIN(json_extract(data,'$.data.account'))
+                 FROM events INDEXED BY events_limit_account
+                 WHERE kind='limit' AND json_extract(data,'$.data.account') > a.x)
+               FROM a WHERE a.x IS NOT NULL
+             ) SELECT x FROM a WHERE x IS NOT NULL",
         ] {
             let mut stmt = self.conn.prepare(sql)?;
             for a in stmt.query_map([], |r| r.get::<_, String>(0))? {
@@ -1496,17 +1524,28 @@ impl Store {
     }
 
     /// Per account, the newest observation of each (normalized kind, scope).
+    /// Jumps from limit to limit in an index that has the newest reading of each
+    /// first: Fleet keeps every reading, so going through them all took longer
+    /// by the day.
     fn latest_limits(&self) -> Result<Vec<LimitWindow>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT data FROM (
-               SELECT data, ROW_NUMBER() OVER (
-                 PARTITION BY json_extract(data,'$.data.account'),
-                   CASE json_extract(data,'$.data.kind') WHEN 'other' THEN 'other:' || json_extract(data,'$.data.native_kind') ELSE json_extract(data,'$.data.kind') END,
-                   COALESCE(json_extract(data,'$.data.scope'),'')
-                 ORDER BY julianday(json_extract(data,'$.data.observed_at')) DESC, id DESC) AS rn
-               FROM events WHERE kind='limit' AND json_extract(data,'$.data.account') IS NOT NULL
-             ) WHERE rn = 1",
-        )?;
+        let first_after = |limit: &str| {
+            format!(
+                "(SELECT id FROM events INDEXED BY events_limit_newest
+                  WHERE kind='limit' AND {LIMIT_OF} > {limit}
+                  ORDER BY {LIMIT_OF}, {LIMIT_AT} DESC, id DESC LIMIT 1)"
+            )
+        };
+        let mut stmt = self.conn.prepare(&format!(
+            "WITH RECURSIVE newest(id) AS (
+               SELECT {}
+               UNION ALL
+               SELECT {} FROM newest WHERE newest.id IS NOT NULL
+             ) SELECT data FROM newest JOIN events USING (id)",
+            first_after("''"),
+            first_after(&format!(
+                "(SELECT {LIMIT_OF} FROM events WHERE id=newest.id)"
+            )),
+        ))?;
         let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
         let mut out = Vec::new();
         for d in rows {
@@ -2362,6 +2401,76 @@ mod tests {
         let c = s.conversations(None, 5).unwrap().remove(0);
         assert_eq!(c.account, None);
         assert_eq!(c.account_name.as_deref(), Some("via router"));
+    }
+
+    #[test]
+    fn known_accounts_are_those_of_logins_requests_and_limits() {
+        let s = Store::open_in_memory().unwrap();
+        let now = t(NOW);
+        assert!(s.known_accounts().unwrap().is_empty());
+        s.observe_login(&obs("h1", Some("v:login:"), "2026-03-01T00:00:00Z"), now)
+            .unwrap();
+        for (id, account) in [("r1", Some("v:request:")), ("r2", None)] {
+            let r = req("h1", id, 1, "2026-03-01T01:00:00Z", account);
+            s.append(&Event::Request(r), now).unwrap();
+        }
+        for (account, at) in [
+            (Some("v:limit2:"), "2026-03-01T01:00:00Z"),
+            (Some("v:limit1:"), "2026-03-01T02:00:00Z"),
+            (Some("v:limit1:"), "2026-03-01T03:00:00Z"),
+            (Some("v:login:"), "2026-03-01T04:00:00Z"),
+            (None, "2026-03-01T05:00:00Z"),
+        ] {
+            s.append(&limit("h1", account, "five_hour", 1.0, at, None), now)
+                .unwrap();
+        }
+        assert_eq!(
+            s.known_accounts().unwrap().into_iter().collect::<Vec<_>>(),
+            ["v:limit1:", "v:limit2:", "v:login:", "v:request:"]
+        );
+    }
+
+    #[test]
+    fn the_newest_reading_of_each_limit_counts() {
+        let s = Store::open_in_memory().unwrap();
+        let now = t(NOW);
+        assert!(s.latest_limits().unwrap().is_empty());
+        let (a, b) = (Some("v:A:"), Some("v:B:"));
+        use LimitKind::{Other, Rolling, Weekly};
+        for (account, kind, native, scope, percent, at) in [
+            (a, Rolling, "five_hour", None, 1.0, "2026-03-01T09:00:00Z"),
+            // Newer, but recorded first: when it was observed decides, not the order.
+            (a, Rolling, "session", None, 2.0, "2026-03-01T11:00:00.5Z"),
+            (a, Rolling, "five_hour", None, 3.0, "2026-03-01T11:00:00Z"),
+            // A model's own week is another limit than the week.
+            (a, Weekly, "week", None, 4.0, "2026-03-01T08:00:00Z"),
+            (a, Weekly, "week", Some("opus"), 5.0, "2026-03-01T07:00:00Z"),
+            // Of two unknown kinds, each is its own.
+            (a, Other, "x", None, 6.0, "2026-03-01T07:00:00Z"),
+            (a, Other, "y", None, 7.0, "2026-03-01T07:00:00Z"),
+            // Read twice at the same moment: the later record.
+            (b, Rolling, "session", None, 8.0, "2026-03-01T10:00:00Z"),
+            (b, Rolling, "session", None, 9.0, "2026-03-01T10:00:00Z"),
+            (None, Rolling, "session", None, 99.0, "2026-03-01T11:30:00Z"),
+        ] {
+            let Event::Limit(l) = limit("h1", account, native, percent, at, None) else {
+                unreachable!()
+            };
+            let l = LimitWindow {
+                kind,
+                scope: scope.map(Into::into),
+                ..l
+            };
+            s.append(&Event::Limit(l), now).unwrap();
+        }
+        let mut got: Vec<f64> = s
+            .latest_limits()
+            .unwrap()
+            .iter()
+            .filter_map(|l| l.percent)
+            .collect();
+        got.sort_by(f64::total_cmp);
+        assert_eq!(got, [2.0, 4.0, 5.0, 6.0, 7.0, 9.0]);
     }
 
     #[test]

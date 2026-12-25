@@ -1807,10 +1807,10 @@ fn run(cmd: Cmd, on: Option<&str>) -> Result<u8> {
             } else {
                 run_sync(&st, LimitMode::Cached, false)?
             };
-            let data = status_data(&st)?;
             if json {
                 print_json(&status_json(&st, &report.errors)?);
             } else {
+                let data = status_data(&st)?;
                 print!("{}", render::status(&data, show_email, Utc::now()));
             }
             Ok(if check {
