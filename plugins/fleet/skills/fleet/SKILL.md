@@ -92,7 +92,9 @@ accounts has room, or the person wants another agent on it.
    folder and branch, what is done, what is left, how to check it.
 4. `fleet run <account> --in <folder> --detach --json -- <arguments>` starts it in a
    pane of its own (a new tab in herdr or the Herdr app, else tmux) and gives back
-   its `pane` and `session_id`. `--plan` instead prints how to start it. The arguments
+   its `pane` and `session_id`. With `"state": "waiting"` it asks something before it
+   begins, such as whether to trust the folder: `screen` says what. Tell the person, and
+   never answer it for them. `--plan` instead prints how to start it. The arguments
    are that agent's own: see its `--help` for passing a first message.
 5. `fleet wait <session_id>` returns when it stops working. Read what it did in its
    files or its screen then, once, and tell the person if it asks something.

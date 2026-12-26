@@ -55,15 +55,21 @@ pub fn start(spec: &LaunchSpec, label: &str, json_out: bool) -> Result<u8> {
         ),
     };
 
-    // The agent writes its session down a moment after it starts.
+    // The agent writes its session down a moment after it starts, unless it asks
+    // something first, such as whether to trust the folder. That is the person's
+    // to answer, so waiting longer for the session is of no use.
     let store = Store::open_default()?;
     let since = Instant::now();
+    let mut asks = None;
     let session = loop {
         crate::run_sync(&store, fleet_core::LimitMode::Cached, false)?;
         let found = crate::machines::sessions(&store, true, false)?
             .into_iter()
             .find(|s| s.machine.is_none() && s.pane.as_ref() == Some(&pane));
-        if found.is_some() || since.elapsed() >= FIND_FOR {
+        if found.is_none() {
+            asks = tabs::asks(&pane);
+        }
+        if found.is_some() || asks.is_some() || since.elapsed() >= FIND_FOR {
             break found;
         }
         std::thread::sleep(Duration::from_secs(2));
@@ -75,10 +81,22 @@ pub fn start(spec: &LaunchSpec, label: &str, json_out: bool) -> Result<u8> {
         if let (Some(o), Value::Object(e)) = (v.as_object_mut(), extra) {
             o.extend(e);
         }
+        if let Some(screen) = &asks {
+            v["state"] = json!("waiting");
+            v["screen"] = json!(screen);
+        }
         crate::print_json(&v);
         return Ok(0);
     }
     let (place, read) = (crate::panes::words(&pane), crate::panes::reads(&pane));
+    if let Some(screen) = asks {
+        println!(
+            "Started in {place}. It asks something before it begins:\n\n  {}\n\n\
+             That is yours to answer, there.",
+            screen.replace('\n', "\n  ")
+        );
+        return Ok(0);
+    }
     match &id {
         Some(id) => println!(
             "Started session {0} in {place}.\n\

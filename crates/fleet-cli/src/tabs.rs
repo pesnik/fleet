@@ -136,6 +136,42 @@ pub fn open(tabs: &Tabs, label: &str, folder: &Path, line: &str) -> Result<(Pane
     Ok((pane, more))
 }
 
+/// What is on the screen of a pane whose agent waits for the person. herdr and
+/// the app are told so by the agent or see it themselves; tmux can't tell.
+pub fn asks(pane: &Pane) -> Option<String> {
+    let (program, status) = match pane.mux.as_str() {
+        "hc" => {
+            let t = asked("herdr-core", &["get", &pane.id, "--json"])?;
+            let t = t.get("terminal").unwrap_or(&t);
+            ("herdr-core", t["status"]["state"].clone())
+        }
+        "herdr" => {
+            let all = asked("herdr", &["pane", "list"])?;
+            let all = all["result"]["panes"].as_array()?;
+            let one = all.iter().find(|p| p["pane_id"] == pane.id.as_str())?;
+            ("herdr", one["agent_status"].clone())
+        }
+        _ => return None,
+    };
+    if status != "blocked" {
+        return None;
+    }
+    let read = match program {
+        "herdr" => vec!["pane", "read", &pane.id],
+        _ => vec!["read", &pane.id],
+    };
+    // It waits, also when its screen can't be read.
+    let screen = find(program).and_then(|p| said(&p, &read).ok());
+    Some(tidy(&screen.unwrap_or_default()))
+}
+
+/// The last lines of a screen, without the empty ones and those that only draw.
+fn tidy(screen: &str) -> String {
+    let says = |l: &&str| l.chars().any(char::is_alphanumeric);
+    let lines: Vec<&str> = screen.lines().map(str::trim).filter(says).collect();
+    lines[lines.len().saturating_sub(12)..].join("\n")
+}
+
 /// The app starts an agent in the person's own shell, with all that it sets up,
 /// and leaves them that shell when the agent ends. So does this.
 fn in_shell(shell: Option<String>, line: &str) -> Vec<String> {
@@ -151,6 +187,18 @@ fn in_shell(shell: Option<String>, line: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_question_is_what_the_screen_says_last() {
+        let screen = "\n───────\n Trust this folder?\n\n /src/shop\n\n ❯ No, exit\n   Yes\n\n";
+        assert_eq!(
+            tidy(screen),
+            "Trust this folder?\n/src/shop\n❯ No, exit\nYes"
+        );
+        let long: String = (0..40).map(|i| format!("line {i}\n")).collect();
+        assert!(tidy(&long).starts_with("line 28\n"));
+        assert_eq!(tidy(""), "");
+    }
 
     #[test]
     fn a_line_runs_in_the_persons_shell_and_leaves_it_to_them() {

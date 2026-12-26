@@ -975,6 +975,7 @@ fn herdr_app(home: &Path) -> PathBuf {
 get) case "$2" in
   t1) echo '{"address":"t1","parent":null,"labels":{"herdr.space":"sp1","herdr.tab":"tb1"}}';;
   t2) echo '{"address":"t2","parent":"t1","labels":{}}';;
+  t9) echo "{\"address\":\"t9\",\"status\":$(cat "$HOME/hc/status" 2>/dev/null || echo null)}";;
   *) echo '{"error":{"message":"no such terminal"}}'; exit 1;;
   esac;;
 run) shift; how=
@@ -1058,4 +1059,34 @@ fn work_starts_in_a_tab_of_the_herdr_app() {
     let said = there(&[], &hand);
     assert!(said.contains("in a new tab of the Herdr app"), "{said}");
     assert_eq!(how().trim(), "--json --bg --no-parent herdr.space=sp2");
+}
+
+#[test]
+fn an_agent_that_asks_before_it_begins_is_reported() {
+    let t = Two::new();
+    let app = herdr_app(&t.there);
+    let status =
+        r#"{"app":"claude-code","kind":"permission","msg":"trust this folder","state":"blocked"}"#;
+    std::fs::write(app.join("status"), status).unwrap();
+    // Without `agent-test` the agent writes no session down.
+    let run = |more: &[&str]| {
+        let args = [&["run", ".claude", "--detach"], more].concat();
+        let marks = [("HC_TERMINAL_ID", "t1")];
+        let o = t.run_in(&t.there, ".local/bin", &marks, &args);
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8(o.stdout).unwrap()
+    };
+    let since = std::time::Instant::now();
+    let new: Value = serde_json::from_str(&run(&["--json"])).unwrap();
+    // It doesn't look for the session until its time is up.
+    assert!(since.elapsed().as_secs() < 15, "{:?}", since.elapsed());
+    assert_eq!(new["session_id"], Value::Null);
+    assert_eq!(new["state"], "waiting");
+    assert_eq!(new["screen"], "the screen of t9");
+    let said = run(&[]);
+    assert!(
+        said.contains("It asks something before it begins"),
+        "{said}"
+    );
+    assert!(said.contains("the screen of t9"), "{said}");
 }
