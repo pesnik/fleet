@@ -76,6 +76,11 @@ fn load_done() -> Done {
         .unwrap_or_default()
 }
 
+/// Are the agents' instructions from an earlier Fleet? `fleet setup` renews them.
+pub fn is_old(store: &Store) -> bool {
+    teach::is_old(&crate::registry(store, None), &load_done().taught())
+}
+
 fn save_done(d: &Done) -> Result<()> {
     std::fs::create_dir_all(data_dir())?;
     std::fs::write(state_path(), serde_json::to_string_pretty(d)?)?;

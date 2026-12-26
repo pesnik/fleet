@@ -38,6 +38,21 @@ fn same(file: &Path, text: &str) -> bool {
     std::fs::read_to_string(file).is_ok_and(|t| t == text)
 }
 
+/// Did an earlier Fleet write what the agents read about it? Only looks at files
+/// setup wrote, so it is quick; one that somebody removed is not old.
+pub fn is_old(reg: &Registry, taught: &Taught) -> bool {
+    let skill = |f: &PathBuf| f.exists() && !same(f, SKILL);
+    let plugin = |dir: &PathBuf| {
+        let of = |a: &Arc<dyn AgentAdapter>| {
+            let p = a.plugins().filter(|p| dir.ends_with(p.folder()))?;
+            let mut files = p.files(SKILL).into_iter();
+            Some(files.any(|(rel, text)| !same(&dir.join(rel), text)))
+        };
+        dir.exists() && reg.adapters().iter().filter_map(of).any(|old| old)
+    };
+    taught.skills.iter().any(skill) || taught.sources.iter().any(plugin)
+}
+
 /// `ours`: skill files an earlier setup wrote.
 fn skill_fit(file: &Path, ours: &[PathBuf]) -> Fit {
     if same(file, SKILL) {
@@ -319,6 +334,34 @@ mod tests {
             let can = a.plugins().is_some() || a.skills_dir(&h).is_some();
             assert!(can, "{} has no way to learn", m.name);
         }
+    }
+
+    #[test]
+    fn notices_what_an_earlier_fleet_wrote() {
+        let store = fleet_core::store::Store::open_in_memory().unwrap();
+        let reg = crate::registry(&store, None);
+        let d = tempfile::tempdir().unwrap();
+        let skill = d.path().join("fleet/SKILL.md");
+        let all = reg.adapters();
+        let host = all.iter().find_map(|a| a.plugins()).unwrap();
+        let source = d.path().join(host.folder());
+        let t = Taught {
+            skills: vec![skill.clone()],
+            sources: vec![source.clone()],
+            ..Taught::default()
+        };
+        assert!(!is_old(&reg, &t), "nothing there");
+        write(&skill, SKILL).unwrap();
+        for (rel, text) in host.files(SKILL) {
+            write(&source.join(rel), text).unwrap();
+        }
+        assert!(!is_old(&reg, &t), "all of it is this one's");
+        write(&skill, "before").unwrap();
+        assert!(is_old(&reg, &t));
+        std::fs::remove_file(&skill).unwrap();
+        assert!(!is_old(&reg, &t));
+        write(&source.join(host.files(SKILL)[0].0), "before").unwrap();
+        assert!(is_old(&reg, &t));
     }
 
     #[test]

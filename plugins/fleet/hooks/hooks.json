@@ -1,5 +1,5 @@
 {
-  "description": "Fleet: one line of context when this account is near a limit, and a desktop notification naming the account with room when a turn stops at a limit. Silent otherwise, and silent if fleet is not installed.",
+  "description": "Fleet: one line of context when this account is near a limit or the skill is from an earlier version, and a desktop notification naming the account with room when a turn stops at a limit. Silent otherwise, and silent if fleet is not installed.",
   "hooks": {
     "SessionStart": [
       {

@@ -5,7 +5,8 @@
 //!
 //! - `session-start`: adds one line of context when it matters (this account is
 //!   near or at a limit; a resumed conversation is large and its cache is cold),
-//!   naming the account with room and the command that moves work there.
+//!   naming the account with room and the command that moves work there. Another
+//!   when the skill the agent was given is from an earlier Fleet.
 //! - `stop-failure`: when a turn ends on a usage limit, a desktop notification
 //!   (terminal escape) naming the next account. Claude Code shows nothing else
 //!   from this event.
@@ -228,6 +229,32 @@ fn stop_failure_text(h: Option<&Here>, input: &Value) -> Option<String> {
     Some(msg)
 }
 
+/// For an agent whose skill is from an earlier Fleet, and for the person.
+const OLD_SKILL: &str = "Fleet: the fleet skill you were given is from an earlier version. Before you use fleet, read the current one: `fleet setup --print skill`.";
+const OLD_SKILL_NOTE: &str =
+    "Fleet: your agents' instructions are from an earlier version; `fleet setup` renews them.";
+
+/// What a hook prints when a session starts, if there is something to say.
+fn session_start(h: Option<&Here>, input: &Value, old: bool) -> Option<Value> {
+    let join = |all: [Option<String>; 2]| {
+        let all: Vec<String> = all.into_iter().flatten().collect();
+        (!all.is_empty()).then(|| all.join(" "))
+    };
+    let when_old = |s: &str| old.then(|| s.to_string());
+    let text = join([
+        h.and_then(|h| session_start_text(h, input)),
+        when_old(OLD_SKILL),
+    ])?;
+    let mut out =
+        json!({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}});
+    // The context reaches the agent only; agents seldom pass it on, so the
+    // person gets one short line of their own.
+    if let Some(note) = join([h.and_then(person_note), when_old(OLD_SKILL_NOTE)]) {
+        out["systemMessage"] = json!(note);
+    }
+    Some(out)
+}
+
 pub fn run(event: &str) -> u8 {
     let mut raw = String::new();
     let _ = std::io::stdin().read_to_string(&mut raw);
@@ -239,13 +266,7 @@ pub fn run(event: &str) -> u8 {
     let h = here(&store).ok().flatten();
     match event {
         "session-start" => {
-            if let Some(text) = h.as_ref().and_then(|h| session_start_text(h, &input)) {
-                let mut out = json!({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}});
-                // The context reaches the agent only; agents seldom pass it on,
-                // so the person gets one short line of their own.
-                if let Some(note) = h.as_ref().and_then(person_note) {
-                    out["systemMessage"] = json!(note);
-                }
+            if let Some(out) = session_start(h.as_ref(), &input, crate::setup::is_old(&store)) {
                 println!("{out}");
             }
         }
@@ -312,6 +333,29 @@ mod tests {
         assert_eq!(
             person_note(&here(vec![("seven_day".into(), 40.0, None)])),
             None
+        );
+    }
+
+    #[test]
+    fn an_old_skill_is_mentioned_to_both() {
+        let input = json!({"source": "startup"});
+        let quiet = here(vec![("seven_day".into(), 40.0, None)]);
+        assert_eq!(session_start(Some(&quiet), &input, false), None);
+        for h in [Some(&quiet), None] {
+            let out = session_start(h, &input, true).unwrap();
+            assert_eq!(
+                out["hookSpecificOutput"]["additionalContext"], OLD_SKILL,
+                "{out}"
+            );
+            assert_eq!(out["systemMessage"], OLD_SKILL_NOTE);
+        }
+        // Next to a limit, not instead of it.
+        let hot = here(vec![("seven_day".into(), 97.0, None)]);
+        let out = session_start(Some(&hot), &input, true).unwrap();
+        let note = out["systemMessage"].as_str().unwrap();
+        assert!(
+            note.contains("97%") && note.contains("fleet setup"),
+            "{note}"
         );
     }
 

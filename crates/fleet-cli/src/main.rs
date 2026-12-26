@@ -1840,6 +1840,9 @@ fn run(cmd: Cmd, on: Option<&str>) -> Result<u8> {
             } else {
                 let data = status_data(&st)?;
                 print!("{}", render::status(&data, show_email, Utc::now()));
+                if setup::is_old(&st) {
+                    println!("\nYour agents' instructions are from an earlier Fleet: `fleet setup` renews them.");
+                }
             }
             Ok(if check {
                 render::check_code(&accounts(&st, Utc::now())?)
