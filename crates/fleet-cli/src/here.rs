@@ -6,11 +6,11 @@
 //! the folder: it is the one the asking process runs in.
 
 use crate::tabs::{self, Tabs};
-use crate::{carry, sh_quote, tokens};
+use crate::{carry, panes, sh_quote, tokens};
 use anyhow::{bail, Context, Result};
 use chrono::Utc;
 use fleet_core::pick::Verdict;
-use fleet_core::store::{HomeStatus, SessionView, Store};
+use fleet_core::store::{HomeStatus, Pane, SessionView, Store};
 use fleet_core::{Host, LimitMode, SessionStatus};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -117,6 +117,8 @@ pub struct Here {
     name: Option<String>,
     account: Option<String>,
     folder: Option<PathBuf>,
+    /// The terminal it runs in: herdr's, tmux's or the Herdr app's (`hc`).
+    pane: Option<Pane>,
     /// What the last request sent along; None while Fleet hasn't seen one.
     context_tokens: Option<i64>,
     /// How often the agent replaced older parts by a summary.
@@ -158,6 +160,7 @@ pub fn look(store: &Store, said: Option<&str>) -> Result<Here> {
         .filter(|o| o.session.session_id != *id && o.session.status == SessionStatus::Working)
         .filter(|o| o.session.cwd.is_some() && o.session.cwd == s.session.cwd)
         .count();
+    let pane = s.session.pid.and_then(|p| panes::of(&[p]).remove(&p));
     let advice = advise(context, mine.map(|p| p.verdict), other.is_some());
     let mut why = vec![];
     if advice == Do::HandOverNow {
@@ -189,6 +192,7 @@ pub fn look(store: &Store, said: Option<&str>) -> Result<Here> {
         name: s.session.name.clone(),
         account: s.account_name.clone(),
         folder: s.session.cwd.clone(),
+        pane,
         context_tokens: context,
         summarized,
         room: mine.map(|p| p.reason.clone()),
@@ -212,6 +216,9 @@ pub fn text(h: &Here) -> String {
     if let Some(a) = &h.account {
         let room = h.room.as_deref().map(|r| format!(" ({r})"));
         out += &format!("Account  {a}{}\n", room.unwrap_or_default());
+    }
+    if let Some(p) = &h.pane {
+        out += &format!("Runs in  {}\n", panes::words(p));
     }
     out += match h.advice {
         Do::GoOn => "\nGo on here.\n",

@@ -15,7 +15,7 @@ use crate::teach::{self, Taught, SKILL};
 use anyhow::{bail, Context, Result};
 use chrono::Utc;
 use fleet_core::store::{org_of, HomeStatus, Store};
-use fleet_core::{Host, LimitMode};
+use fleet_core::{Fit, Host, LimitMode};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::BTreeSet;
@@ -76,7 +76,7 @@ fn load_done() -> Done {
         .unwrap_or_default()
 }
 
-/// Are the agents' instructions from an earlier Fleet? `fleet setup` renews them.
+/// Are the agents' instructions from an earlier Fleet? `fleet setup --renew` updates them.
 pub fn is_old(store: &Store) -> bool {
     teach::is_old(&crate::registry(store, None), &load_done().taught())
 }
@@ -180,6 +180,8 @@ pub fn autostart(action: Option<&str>, json_out: bool) -> Result<u8> {
 pub struct Opts {
     pub yes: bool,
     pub plan: bool,
+    /// Only what an earlier setup wrote.
+    pub renew: bool,
     pub undo: bool,
     pub tray: bool,
     pub no_agents: bool,
@@ -202,7 +204,10 @@ pub fn run(o: &Opts) -> Result<u8> {
     let store = Store::open_default()?;
     crate::run_sync(&store, LimitMode::Cached, false)?;
     // What would change.
-    let mut follow = store.home_records(Some(HomeStatus::Proposed))?;
+    let mut follow = match o.renew {
+        true => vec![],
+        false => store.home_records(Some(HomeStatus::Proposed))?,
+    };
     let reg = crate::registry(&store, None);
     let host = Host::new();
     let mut done = load_done();
@@ -220,6 +225,9 @@ pub fn run(o: &Opts) -> Result<u8> {
         homes.extend(follow.iter().cloned());
         teach::plan(&reg, &host, &homes, &data_dir(), &taught.skills)
     };
+    if o.renew {
+        lessons.retain(|l| l.fit == Fit::Old);
+    }
     let autostart = if o.tray {
         match (autostart_path(), tray_bin()) {
             (Some(p), Some(b)) if !p.exists() => Some((p, b)),
@@ -246,14 +254,14 @@ pub fn run(o: &Opts) -> Result<u8> {
         None
     };
 
-    let completions = crate::completions::target().filter(|t| !t.is_on());
+    let completions = crate::completions::target().filter(|t| !o.renew && !t.is_on());
 
     // Organizations only the person can tell about. It matters once there are two.
     let accounts = crate::accounts(&store, Utc::now())?;
     let used = || accounts.iter().filter(|a| !a.homes_now.is_empty());
     let orgs: BTreeSet<&str> = used().map(|a| org_of(&a.account)).collect();
     let untold: Vec<_> = used()
-        .filter(|a| orgs.len() > 1 && a.yours.is_none())
+        .filter(|a| !o.renew && orgs.len() > 1 && a.yours.is_none())
         .collect();
     let untold_names: Vec<&str> = untold.iter().map(|a| a.name.as_str()).collect();
 

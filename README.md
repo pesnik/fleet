@@ -152,6 +152,7 @@ fleet serve                          # http://127.0.0.1:7878/v1/{status,accounts
 fleet mcp                            # stdio MCP server (read-only)
 fleet watch --json                   # a stream of changes, for orchestrators
 fleet setup                          # wire Fleet into your agents (asks first; --undo)
+fleet setup --renew                  # after an upgrade: update what your agents know about Fleet
 fleet autostart on                   # start the menu bar app at login (off to stop)
 ```
 
@@ -181,7 +182,7 @@ Accounts and folders are different things: signing in again in a folder changes 
 Agents use Fleet through its CLI, which costs no context until they need it. Reads take `--json`, errors go to stderr with a non-zero exit, and nothing waits for a yes when no terminal is attached.
 
 - **Skill.** [`plugins/fleet/skills/fleet/SKILL.md`](plugins/fleet/skills/fleet/SKILL.md) follows the [Agent Skills](https://agentskills.io) format, so Claude Code, Codex, Gemini CLI, OpenCode, Cursor and others can read it. It tells an agent when to reach for Fleet and its rules: which agents and accounts there are, how to give new work to another agent; recommend, never switch accounts on its own, and ask before moving work to another organization. `fleet setup` adds it for every agent you use: once in `~/.agents/skills`, which Codex, Grok Build and OpenCode all read, and through its own plugin for Claude Code. For any other agent that reads skills: `fleet setup --print skill`, or `npx skills add pesnik/fleet -g`.
-- **Claude Code plugin.** It bundles the skill and two hooks, both silent unless there is something to say. **SessionStart** adds one line of context when the session's account is at 80% or more of a limit, or a large resumed conversation's cache has gone cold, and names the account with room. It also says when the skill is from an earlier Fleet, so that the agent reads the current one and you run `fleet setup`. **StopFailure** sends a desktop notification when a turn stops at a usage limit, with the command that moves the work. `fleet setup` installs it from a copy matching your `fleet`; to install from GitHub instead, run `/plugin marketplace add pesnik/fleet`, then `/plugin install fleet@fleet`.
+- **Claude Code plugin.** It bundles the skill and two hooks, both silent unless there is something to say. **SessionStart** adds one line of context when the session's account is at 80% or more of a limit, or a large resumed conversation's cache has gone cold, and names the account with room. It also says when the skill is from an earlier Fleet, so that the agent reads the current one and you run `fleet setup --renew`, which updates what is there and adds nothing. In the Herdr app it tells the agent which terminal it is in and how to start a worker there, again after a compaction: the `herdr` command belongs to the other Herdr and would say that nothing runs. **StopFailure** sends a desktop notification when a turn stops at a usage limit, with the command that moves the work. `fleet setup` installs it from a copy matching your `fleet`; to install from GitHub instead, run `/plugin marketplace add pesnik/fleet`, then `/plugin install fleet@fleet`.
 - **AGENTS.md / CLAUDE.md.** For a manager agent that runs workers, `fleet setup --print agents-md` prints a short block to paste: pick an account, move a stopped worker, follow `fleet watch`.
 - **Orchestrators.** These commands give orchestrators what they need:
   - `fleet pick --json` says which accounts have room, for every agent; `--agent <id>` narrows it to one.
@@ -195,7 +196,7 @@ Fleet is the capacity layer, not the orchestrator: it says which account has roo
 
 Every reply sends the whole conversation along, and agents miss more in long ones.
 `fleet here` tells an agent (or you, in its shell) which session it is in, how large
-that is, how often it was summarized, how much room its account has, and whether to
+that is, which terminal it runs in, how often it was summarized, how much room its account has, and whether to
 hand over. It goes by the process that asks, so it is right when ten sessions share
 a folder.
 

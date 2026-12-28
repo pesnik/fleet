@@ -1,6 +1,6 @@
 ---
 name: fleet
-description: See every coding agent and account on this machine and on others the person added, their usage limits and their sessions, with the fleet CLI. Use when a session hit or is near a usage limit, when choosing which account or which agent should do new work, when a conversation must continue under another account, when asked which agents are available or which sessions are waiting, stuck or running, when work should run on another machine or server, when your own conversation has grown long or its account is running out and the work should be handed to a new session, or when reporting token usage per account, agent, project or model.
+description: See every coding agent and account on this machine and on others the person added, their usage limits and their sessions, and start workers, with the fleet CLI. Use when asked to start a worker, a helper or another agent, also "in Herdr" or in the Herdr app, when a session hit or is near a usage limit, when choosing which account or which agent should do new work, when a conversation must continue under another account, when asked which agents are available or which sessions are waiting, stuck or running, when work should run on another machine or server, when your own conversation has grown long or its account is running out and the work should be handed to a new session, or when reporting token usage per account, agent, project or model.
 ---
 
 # Fleet
@@ -10,9 +10,19 @@ to, their usage limits and their sessions. An account is signed in in a config
 folder of its agent (a "home"). Fleet never makes a model call for you and never
 switches accounts by itself.
 
-Add `--json` to any read command; parse that instead of the text output.
+## Which terminal you are in
 
-## Read
+`fleet here --json` says it in `pane`; its `mux` is `hc` for the Herdr desktop app,
+`herdr` for Herdr in a terminal, or `tmux`. Those are two Herdrs: the `herdr`
+command knows only its own, so its "server is not running" and an unset `HERDR_ENV`
+say nothing about the app. In the app, `hc read <id>` prints a terminal's screen.
+
+`fleet run … --detach` and `fleet handoff` find the right one themselves and open a
+tab there. Prefer them to `hc run`: what that starts has no tab, and ends with you.
+
+## Reading
+
+Add `--json` to any read command; parse that instead of the text output.
 
 | Need | Command |
 |---|---|
@@ -87,7 +97,8 @@ piece of work can go to any of them, and that helps when none of your agent's
 accounts has room, or the person wants another agent on it.
 
 1. Find an account with room: `fleet pick --json`, and look at `agent`.
-2. Propose it, with the agent, the account and the reason. Start only after a yes.
+2. Propose it, with the agent, the account and the reason. Start only after a yes;
+   being asked for a worker is that yes.
 3. Write what the other agent needs, since it has seen nothing: the goal, the
    folder and branch, what is done, what is left, how to check it.
 4. `fleet run <account> --in <folder> --detach --json -- <arguments>` starts it in a

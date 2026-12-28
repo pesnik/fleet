@@ -991,7 +991,7 @@ esac"#,
     // The agent goes on as a program whose environment can be read: macOS hides
     // that of its own ones, like `sleep`.
     let agent = std::fs::read_to_string(bin.join("claude")).unwrap();
-    let lasting = "exec perl -e 'alarm 20; exec @ARGV' fleet watch >/dev/null";
+    let lasting = "exec perl -e 'alarm 90; exec @ARGV' fleet watch >/dev/null";
     let agent = agent.replace("exec sleep 20", lasting);
     std::fs::write(bin.join("claude"), agent).unwrap();
     // A login shell finds the agent as the person set it up.

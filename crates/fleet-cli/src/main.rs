@@ -319,6 +319,9 @@ enum Cmd {
         /// Print what would change, as JSON, and change nothing.
         #[arg(long)]
         plan: bool,
+        /// Only bring up to date what an earlier setup gave the agents; add nothing.
+        #[arg(long, conflicts_with_all = ["undo", "tray", "no_agents"])]
+        renew: bool,
         /// Remove what fleet setup added.
         #[arg(long)]
         undo: bool,
@@ -330,7 +333,7 @@ enum Cmd {
         no_agents: bool,
         /// Print a bundled text and stop: skill (SKILL.md), agents-md (a block for
         /// AGENTS.md / CLAUDE.md).
-        #[arg(long, value_parser = ["skill", "agents-md"], conflicts_with_all = ["yes", "plan", "undo", "tray", "no_agents"])]
+        #[arg(long, value_parser = ["skill", "agents-md"], conflicts_with_all = ["yes", "plan", "renew", "undo", "tray", "no_agents"])]
         print: Option<String>,
     },
     /// Start the menu bar app at login (on), stop that (off), or show which.
@@ -1841,7 +1844,7 @@ fn run(cmd: Cmd, on: Option<&str>) -> Result<u8> {
                 let data = status_data(&st)?;
                 print!("{}", render::status(&data, show_email, Utc::now()));
                 if setup::is_old(&st) {
-                    println!("\nYour agents' instructions are from an earlier Fleet: `fleet setup` renews them.");
+                    println!("\nYour agents' instructions are from an earlier Fleet: `fleet setup --renew` updates them.");
                 }
             }
             Ok(if check {
@@ -1976,6 +1979,7 @@ fn run(cmd: Cmd, on: Option<&str>) -> Result<u8> {
         Cmd::Setup {
             yes,
             plan,
+            renew,
             undo,
             tray,
             no_agents,
@@ -1985,6 +1989,7 @@ fn run(cmd: Cmd, on: Option<&str>) -> Result<u8> {
             None => setup::run(&setup::Opts {
                 yes,
                 plan,
+                renew,
                 undo,
                 tray,
                 no_agents,

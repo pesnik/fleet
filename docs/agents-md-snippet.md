@@ -8,6 +8,14 @@ makes a model call for you and never switches accounts by itself.
   `fleet pick --agent <its agent> --json` (ids: `agents` in `fleet status --json`).
   Use the first entry whose `verdict` is `use`. Ask the person before using any
   other.
+- To start a worker when the person asks for one: `fleet where --json` says as which
+  account and in which folder, then
+  `fleet run <account> --in <folder> --detach --json -- "<task>"` opens it in a tab
+  of its own and gives back its `pane` and `session_id`. `fleet wait <session_id>`
+  returns when it stops working.
+- `fleet here --json` says which terminal you are in (`pane`). `hc` is the Herdr
+  desktop app. The `herdr` command belongs to Herdr for the terminal, another
+  program: "not running" and an unset `HERDR_ENV` say nothing about the app.
 - Agents can't resume each other's conversations. To give new work to another
   agent, choose from `fleet pick --json`, ask first, and write it a full brief.
 - To move a stopped conversation, run
