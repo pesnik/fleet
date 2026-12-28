@@ -6,7 +6,9 @@
 //! - `session-start`: adds one line of context when it matters (this account is
 //!   near or at a limit; a resumed conversation is large and its cache is cold),
 //!   naming the account with room and the command that moves work there. Another
-//!   when the skill the agent was given is from an earlier Fleet.
+//!   when the skill the agent was given is from an earlier Fleet, and one when it
+//!   runs in the Herdr app, which it would not find out by itself. It is said again
+//!   after a compaction, whose summary may have lost it or got it wrong.
 //! - `stop-failure`: when a turn ends on a usage limit, a desktop notification
 //!   (terminal escape) naming the next account. Claude Code shows nothing else
 //!   from this event.
@@ -232,24 +234,31 @@ fn stop_failure_text(h: Option<&Here>, input: &Value) -> Option<String> {
 /// For an agent whose skill is from an earlier Fleet, and for the person.
 const OLD_SKILL: &str = "Fleet: the fleet skill you were given is from an earlier version. Before you use fleet, read the current one: `fleet setup --print skill`.";
 const OLD_SKILL_NOTE: &str =
-    "Fleet: your agents' instructions are from an earlier version; `fleet setup` renews them.";
+    "Fleet: your agents' instructions are from an earlier version; `fleet setup --renew` updates them.";
 
 /// What a hook prints when a session starts, if there is something to say.
-fn session_start(h: Option<&Here>, input: &Value, old: bool) -> Option<Value> {
-    let join = |all: [Option<String>; 2]| {
+fn session_start(
+    h: Option<&Here>,
+    input: &Value,
+    old: bool,
+    place: Option<String>,
+) -> Option<Value> {
+    let join = |all: Vec<Option<String>>| {
         let all: Vec<String> = all.into_iter().flatten().collect();
         (!all.is_empty()).then(|| all.join(" "))
     };
     let when_old = |s: &str| old.then(|| s.to_string());
-    let text = join([
+    let text = join(vec![
+        place,
         h.and_then(|h| session_start_text(h, input)),
         when_old(OLD_SKILL),
     ])?;
     let mut out =
         json!({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}});
     // The context reaches the agent only; agents seldom pass it on, so the
-    // person gets one short line of their own.
-    if let Some(note) = join([h.and_then(person_note), when_old(OLD_SKILL_NOTE)]) {
+    // person gets one short line of their own. After a compaction they had it.
+    let note = join(vec![h.and_then(person_note), when_old(OLD_SKILL_NOTE)]);
+    if let Some(note) = note.filter(|_| input["source"] != "compact") {
         out["systemMessage"] = json!(note);
     }
     Some(out)
@@ -266,7 +275,9 @@ pub fn run(event: &str) -> u8 {
     let h = here(&store).ok().flatten();
     match event {
         "session-start" => {
-            if let Some(out) = session_start(h.as_ref(), &input, crate::setup::is_old(&store)) {
+            let place = crate::panes::mine().and_then(|p| crate::panes::told(&p));
+            let old = crate::setup::is_old(&store);
+            if let Some(out) = session_start(h.as_ref(), &input, old, place) {
                 println!("{out}");
             }
         }
@@ -340,9 +351,9 @@ mod tests {
     fn an_old_skill_is_mentioned_to_both() {
         let input = json!({"source": "startup"});
         let quiet = here(vec![("seven_day".into(), 40.0, None)]);
-        assert_eq!(session_start(Some(&quiet), &input, false), None);
+        assert_eq!(session_start(Some(&quiet), &input, false, None), None);
         for h in [Some(&quiet), None] {
-            let out = session_start(h, &input, true).unwrap();
+            let out = session_start(h, &input, true, None).unwrap();
             assert_eq!(
                 out["hookSpecificOutput"]["additionalContext"], OLD_SKILL,
                 "{out}"
@@ -351,12 +362,28 @@ mod tests {
         }
         // Next to a limit, not instead of it.
         let hot = here(vec![("seven_day".into(), 97.0, None)]);
-        let out = session_start(Some(&hot), &input, true).unwrap();
+        let out = session_start(Some(&hot), &input, true, None).unwrap();
         let note = out["systemMessage"].as_str().unwrap();
         assert!(
             note.contains("97%") && note.contains("fleet setup"),
             "{note}"
         );
+    }
+
+    #[test]
+    fn an_agent_hears_where_it_runs_and_the_person_does_not() {
+        let place = || Some("in the app".to_string());
+        let input = json!({"source": "startup"});
+        let out = session_start(None, &input, false, place()).unwrap();
+        assert_eq!(out["hookSpecificOutput"]["additionalContext"], "in the app");
+        assert_eq!(out.get("systemMessage"), None);
+        // Again after a compaction, without repeating the person's line.
+        let hot = here(vec![("seven_day".into(), 97.0, None)]);
+        let input = json!({"source": "compact"});
+        let out = session_start(Some(&hot), &input, true, place()).unwrap();
+        let text = out["hookSpecificOutput"]["additionalContext"].as_str();
+        assert!(text.unwrap().starts_with("in the app Fleet: "), "{out}");
+        assert_eq!(out.get("systemMessage"), None);
     }
 
     #[test]

@@ -155,6 +155,22 @@ pub fn words(p: &Pane) -> String {
     }
 }
 
+/// For an agent in the Herdr app, which can't see that by itself: it knows of a
+/// `herdr` command, and that belongs to the other Herdr, which then says that
+/// nothing runs. None elsewhere: herdr and tmux are what their commands say.
+pub fn told(p: &Pane) -> Option<String> {
+    (p.mux == "hc").then(|| {
+        format!(
+            "Fleet: you run in the Herdr desktop app, in its terminal {}. The `herdr` command is \
+             another program (Herdr for the terminal) and doesn't see this one; `hc` does. When the \
+             person wants a worker, `fleet run <account> --in <folder> --detach --json -- \"<task>\"` \
+             opens it in a tab of the app, where it goes on without you; `fleet handoff` does that \
+             for your own work.",
+            p.id
+        )
+    })
+}
+
 /// The command that prints what is on a pane's screen.
 pub fn reads(p: &Pane) -> String {
     match p.mux.as_str() {
@@ -216,6 +232,14 @@ mod tests {
         let two = vec![pane("tmux", "%3"), pane("hc", "t6")];
         assert_eq!(nearest(two, &Processes::new(), 5), Some(pane("tmux", "%3")));
         assert_eq!(nearest(vec![], &all, 720), None);
+    }
+
+    #[test]
+    fn only_an_agent_in_the_app_is_told_where_it_is() {
+        let t = told(&pane("hc", "t6")).unwrap();
+        assert!(t.contains("terminal t6") && t.contains("--detach"), "{t}");
+        assert_eq!(told(&pane("herdr", "w1:p1")), None);
+        assert_eq!(told(&pane("tmux", "%3")), None);
     }
 
     #[test]
