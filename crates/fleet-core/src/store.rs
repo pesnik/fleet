@@ -335,8 +335,11 @@ pub struct Pane {
 }
 
 /// A conversation seen in the request history, alive or not.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Conversation {
+    /// Which other machine it is on; absent for this computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
     pub agent: String,
     pub session_id: String,
     /// The home of its latest request (a continued conversation moves).
@@ -1977,6 +1980,7 @@ impl Store {
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(params![since, limit as i64], |r| {
             Ok(Conversation {
+                machine: None,
                 agent: r.get(0)?,
                 session_id: r.get(1)?,
                 first_ts: r.get(2)?,

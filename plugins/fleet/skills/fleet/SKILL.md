@@ -36,7 +36,7 @@ Add `--json` to any read command; parse that instead of the text output.
 | Sessions running, waiting on a person, or stopped by a limit | `fleet sessions --json` (`--waiting`, `--limited`). Each has `pane` (its `mux`: `herdr`, `tmux`, or `hc` for the Herdr app) and `context_tokens` when Fleet knows them |
 | Which session runs in a terminal pane | `fleet sessions --pane <id> --json` (herdr's pane id, tmux's `%3`, or `t7` in the Herdr app) |
 | When a session is done | `fleet wait <session> --json`: returns once it is idle, waiting on the person, at a limit or ended (`state`). Use it instead of reading its screen again and again |
-| Recent conversations with titles, to find an id | `fleet sessions --recent --json` |
+| Recent conversations with titles, to find an id | `fleet sessions --recent --json`; with `--anywhere` on the other machines too |
 | Token usage | `fleet usage --since 7d --by account\|agent\|project\|model\|day --json` |
 | A stream of changes (JSON lines) | `fleet watch --json` |
 

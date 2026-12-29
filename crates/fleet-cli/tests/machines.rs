@@ -693,6 +693,96 @@ fn soon(file: &Path) -> String {
 }
 
 #[test]
+fn a_machine_tells_its_room_how_long_conversations_are_and_the_recent_ones() {
+    let t = Two::new();
+    let added = t.json(&["machines", "add", "far", "--json"]);
+    let disk = &added["disk"];
+    assert!(disk["total"].as_u64() > disk["free"].as_u64(), "{added}");
+    for (home, id) in [
+        (&t.here, "c-here"),
+        (&t.there, "s-there-1"),
+        (&t.there, "c-over"),
+    ] {
+        let folder = home.join("work");
+        std::fs::create_dir_all(conversations(home, &folder)).unwrap();
+        let file = conversations(home, &folder).join(format!("{id}.jsonl"));
+        std::fs::write(
+            file,
+            turn(id, &folder, 1)
+                .replace("\"r1\"", &format!("\"{id}\""))
+                .replace("\"m1\"", &format!("\"m-{id}\"")),
+        )
+        .unwrap();
+    }
+    // One of them still runs there, under a name.
+    let running = t.there.join(".claude/sessions");
+    std::fs::create_dir_all(&running).unwrap();
+    let claude = t.there.join(".local/bin/claude");
+    let mut child = Command::new(&claude)
+        .args(["agent-test", "x"])
+        .env("HOME", &t.there)
+        .current_dir(t.there.join("work"))
+        .spawn()
+        .unwrap();
+    let wait = |ok: &dyn Fn() -> bool| {
+        for _ in 0..40 {
+            if ok() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    };
+    wait(&|| t.there.join("screen").exists());
+    t.ok(&["machines", "check", "far"]);
+    let sessions = t.json(&["sessions", "--json"]);
+    assert_eq!(sessions[0]["context_tokens"], 5, "{sessions}");
+
+    // Only this computer's, unless asked for all.
+    let ids = |list: &Value| -> std::collections::BTreeSet<String> {
+        let list = list.as_array().unwrap().iter();
+        list.map(|c| {
+            format!(
+                "{}@{}",
+                c["session_id"].as_str().unwrap(),
+                c["machine"].as_str().unwrap_or("")
+            )
+        })
+        .collect()
+    };
+    let here = t.json(&["sessions", "--recent", "--json"]);
+    assert_eq!(ids(&here), ["c-here@".to_string()].into());
+    let all = ["sessions", "--recent", "--anywhere"];
+    let list = t.json(&[&all[..], &["--json"]].concat());
+    let want = ["c-here@", "c-over@far", "s-there-1@far"].map(String::from);
+    assert_eq!(ids(&list), want.into());
+    let named = list.as_array().unwrap().iter().find(|c| c["alive"] == true);
+    assert_eq!(named.unwrap()["title"], "Fix[31m it");
+    assert!(t.ok(&all).contains("work on far"));
+    assert_eq!(
+        t.json(&[&all[..], &["--limit", "1", "--json"]].concat())
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let _ = child.kill();
+    let _ = child.wait();
+
+    // One that can't be asked is named, and the others are still there.
+    std::fs::remove_file(t.there.join(".local/bin/fleet")).unwrap();
+    let o = t.run(&all);
+    assert!(o.status.success());
+    let (out, err) = (
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr),
+    );
+    assert!(
+        out.contains("c-here") && err.contains("without far: "),
+        "{out}{err}"
+    );
+}
+
+#[test]
 fn a_conversation_goes_on_on_another_computer_and_comes_back() {
     let t = Two::new();
     let id = "5e55-move-1";

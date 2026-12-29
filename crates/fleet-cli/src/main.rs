@@ -247,6 +247,9 @@ enum Cmd {
         /// With --recent: how many.
         #[arg(long, default_value_t = 30, requires = "recent")]
         limit: usize,
+        /// With --recent: on your other machines too, which are asked now.
+        #[arg(long, requires = "recent")]
+        anywhere: bool,
         #[arg(long)]
         json: bool,
     },
@@ -2067,9 +2070,9 @@ fn run(cmd: Cmd, on: Option<&str>) -> Result<u8> {
             let st = Store::open_default()?;
             if probe {
                 run_sync_fresh(&st, max_age)?;
-            } else {
-                run_sync(&st, LimitMode::Cached, false)?;
             }
+            // With the conversations, to say how large each one is now.
+            run_sync(&st, LimitMode::Cached, true)?;
             machines::report(&st)?;
             Ok(0)
         }
@@ -2234,12 +2237,19 @@ fn run(cmd: Cmd, on: Option<&str>) -> Result<u8> {
             recent: true,
             since,
             limit,
+            anywhere,
             json,
             ..
         } => {
             let st = Store::open_default()?;
             run_sync(&st, LimitMode::Cached, true)?;
-            let list = recent_conversations(&st, &since, limit)?;
+            let list = if anywhere {
+                let (list, missing) = machines::recent(&st, &since, limit)?;
+                missing.iter().for_each(|m| eprintln!("fleet: without {m}"));
+                list
+            } else {
+                recent_conversations(&st, &since, limit)?
+            };
             if json {
                 print_json(&serde_json::to_value(&list)?);
             } else {
