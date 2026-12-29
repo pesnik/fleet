@@ -7,9 +7,11 @@
 //! machine and never are.
 
 use crate::project::Checkout;
-use crate::store::{account_name, AccountView, HomeRef, HomeStatus, HomeView, SessionView, Store};
+use crate::store::{
+    account_name, AccountView, Conversation, HomeRef, HomeStatus, HomeView, SessionView, Store,
+};
 use anyhow::{bail, Context, Result};
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use rusqlite::{params, OptionalExtension};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -165,6 +167,22 @@ printf '\n{MARK}0\n{{"clock":"%s","machine":{{"fleet":"%s","system":"%s","cores"
             programs = programs.join(" "),
         )
     }
+
+    /// The same for its recent conversations, which take longer to read than
+    /// belongs in every report. Any Fleet that lists them can answer.
+    pub fn recent_script(&self, since: &str, limit: usize) -> String {
+        format!(
+            r#"{{
+{prelude}command -v "$F" >/dev/null 2>&1 || {{ echo {MISSING}; exit 0; }}
+printf '\n{MARK}0\n{{"clock":"%s"}}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+"$F" sessions --recent --json --since {since} --limit {limit} 2>/dev/null
+exit 0
+}} </dev/null
+"#,
+            prelude = self.prelude(),
+            since = quote(since),
+        )
+    }
 }
 
 /// `ssh -t inner` as somebody's `RemoteCommand`: their name for one machine
@@ -221,6 +239,26 @@ fn clean(v: &mut Value) {
     }
 }
 
+/// Room in memory or on a disk, in bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Room {
+    pub total: u64,
+    /// What programs can still take of it.
+    pub free: u64,
+}
+
+impl Room {
+    /// Only if the numbers can be true.
+    pub fn new(total: u64, free: u64) -> Option<Self> {
+        (total > 0 && free <= total).then_some(Self { total, free })
+    }
+
+    /// How much is taken, in percent.
+    pub fn used(&self) -> f64 {
+        100.0 * (self.total - self.free) as f64 / self.total as f64
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct About {
     /// A random number Fleet keeps there, to know the machine under any name.
@@ -235,6 +273,11 @@ pub struct About {
     pub cores: Option<u32>,
     #[serde(default)]
     pub load: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<Room>,
+    /// The disk its home folder is on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk: Option<Room>,
     /// The report's format: 0 means a Fleet older than this feature.
     #[serde(default)]
     pub format: u32,
@@ -266,9 +309,9 @@ fn items<T: DeserializeOwned>(v: &Value) -> Vec<T> {
         .collect()
 }
 
-/// Read what came back, received at `now`. Anything before the marker is a
-/// login's own output.
-pub fn read_report(said: &str, now: DateTime<Utc>) -> Result<Report> {
+/// Where Fleet's own words begin, with their format and the programs that are
+/// there. Anything before is a login's own output.
+fn start(said: &str) -> Result<(u32, usize, Option<Vec<String>>)> {
     let mut at = None;
     let mut has = None;
     let mut from = 0;
@@ -286,6 +329,49 @@ pub fn read_report(said: &str, now: DateTime<Utc>) -> Result<Report> {
         }
     }
     let (format, from) = at.context("it didn't answer like Fleet does")?;
+    Ok((format, from, has))
+}
+
+/// How far the clock there is behind this one.
+fn behind(head: &Value, now: DateTime<Utc>) -> Duration {
+    let clock = head["clock"].as_str().and_then(|c| c.parse().ok());
+    let off = clock.map_or(Duration::zero(), |c: DateTime<Utc>| now - c);
+    // The way here takes a few seconds; that is no difference in clocks.
+    if off.num_seconds().abs() > 10 {
+        off
+    } else {
+        Duration::zero()
+    }
+}
+
+/// Read the recent conversations a machine told, received at `now`.
+pub fn read_recent(said: &str, now: DateTime<Utc>) -> Result<Vec<Conversation>> {
+    let (_, from, _) = start(said)?;
+    let mut docs = serde_json::Deserializer::from_str(&said[from..]).into_iter::<Value>();
+    let mut next = || {
+        docs.next()
+            .context("its answer was cut short")?
+            .map_err(anyhow::Error::from)
+    };
+    let (head, mut list) = (next()?, next()?);
+    clean(&mut list);
+    let off = behind(&head, now);
+    let mut list: Vec<Conversation> = items(&list);
+    for c in &mut list {
+        c.machine = None;
+        for t in [&mut c.first_ts, &mut c.last_ts].into_iter().flatten() {
+            if let Ok(at) = t.parse::<DateTime<Utc>>() {
+                let at = at.checked_add_signed(off).unwrap_or(now).min(now);
+                *t = at.to_rfc3339_opts(SecondsFormat::Millis, true);
+            }
+        }
+    }
+    Ok(list)
+}
+
+/// Read what came back, received at `now`.
+pub fn read_report(said: &str, now: DateTime<Utc>) -> Result<Report> {
+    let (format, from, has) = start(said)?;
     let mut docs = serde_json::Deserializer::from_str(&said[from..]).into_iter::<Value>();
     let mut next = || -> Result<Value> {
         let mut v = docs.next().context("its answer was cut short")??;
@@ -306,6 +392,7 @@ pub fn read_report(said: &str, now: DateTime<Utc>) -> Result<Report> {
         Value::String(s) => s.parse::<f64>().ok(),
         v => v.as_f64(),
     };
+    let room = |k: &str| Room::new(about[k]["total"].as_u64()?, about[k]["free"].as_u64()?);
     let mut r = Report {
         machine: About {
             id: Some(text("id")).filter(|i| !i.is_empty()),
@@ -313,6 +400,8 @@ pub fn read_report(said: &str, now: DateTime<Utc>) -> Result<Report> {
             system: text("system"),
             cores: number("cores").filter(|n| *n >= 1.0).map(|n| n as u32),
             load: number("load"),
+            memory: room("memory"),
+            disk: room("disk"),
             format,
             moves: about["moves"] == true,
             has,
@@ -322,23 +411,13 @@ pub fn read_report(said: &str, now: DateTime<Utc>) -> Result<Report> {
         sessions: items(&sessions),
         checkouts: head.get("checkouts").map(items),
     };
-    let off = head["clock"]
-        .as_str()
-        .and_then(|c| c.parse::<DateTime<Utc>>().ok())
-        .map_or(Duration::zero(), |c| now - c);
-    r.settle(off, now);
+    r.settle(behind(&head, now), now);
     Ok(r)
 }
 
 impl Report {
     /// Its times on our clock, and nothing we don't want from elsewhere.
     fn settle(&mut self, off: Duration, now: DateTime<Utc>) {
-        // The way here takes a few seconds; that is no difference in clocks.
-        let off = if off.num_seconds().abs() > 10 {
-            off
-        } else {
-            Duration::zero()
-        };
         let fix = |t: &mut DateTime<Utc>| {
             *t = t.checked_add_signed(off).unwrap_or(now).min(now);
         };
@@ -739,6 +818,41 @@ mod tests {
             trouble: None,
             report: Some(r),
         }
+    }
+
+    #[test]
+    fn a_machine_says_how_much_room_it_has_if_that_can_be_true() {
+        let said = |m: Value| {
+            let head = json!({"clock": "2026-03-01T12:00:00Z", "machine": m,
+                "accounts": [], "homes": [], "sessions": []});
+            let said = format!("{MARK}1\n{head}\n");
+            read_report(&said, now()).unwrap().machine
+        };
+        let m =
+            said(json!({"memory": {"total": 200, "free": 50}, "disk": {"total": 5, "free": 9}}));
+        assert_eq!(m.memory.unwrap().used(), 75.0);
+        assert_eq!(m.disk, None);
+        // From a Fleet that doesn't say.
+        assert_eq!(said(json!({"cores": 4})).memory, None);
+    }
+
+    #[test]
+    fn recent_conversations_come_cleaned_and_on_our_clock() {
+        let c = json!({"agent": "a", "session_id": "s1", "home_id": "a:/h", "home_label": ".a",
+            "account": null, "account_name": null, "project": "/w/shop", "git_branch": null,
+            "first_ts": null, "last_ts": "2026-03-01T12:30:00.000Z", "requests": 1,
+            "output_tokens": 2, "title": "Fix\u{1b}[31m it", "alive": false,
+            "machine": "somewhere", "newer": 1});
+        let said = |list: &str| {
+            let said = format!("hello\n{MARK}0\n{{\"clock\":\"2026-03-01T13:00:00Z\"}}\n{list}");
+            read_recent(&said, now())
+        };
+        let got = said(&json!([c, {"odd": true}]).to_string()).unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].title.as_deref(), Some("Fix[31m it"));
+        assert_eq!(got[0].last_ts.as_deref(), Some("2026-03-01T11:30:00.000Z"));
+        assert_eq!(got[0].machine, None);
+        assert!(said("").is_err() && read_recent(MISSING, now()).is_err());
     }
 
     #[test]

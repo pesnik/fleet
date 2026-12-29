@@ -29,6 +29,7 @@ database) and `fleet-cli/src/machines.rs` (ssh, commands). The two-computer test
 | | `fleet machines install X` brings Fleet there to this version; one put there by Homebrew or an admin is left alone. `--file` sends a given one |
 | | An agent that isn't there is offered with its maker's own installer, never without a yes: `fleet machines install X --agent codex`, or while adding an account |
 | | `fleet account add claude:work claude:personal codex:work-codex --on X` signs several in, one after another |
+| Recent conversations when you look at them | `fleet sessions --recent --anywhere` asks every machine at that moment, for at most 20 seconds, and says which ones are missing. `--on X` lists one machine's. A report has none, but says how large each running conversation is |
 | | A report says whether tmux is there. Without it Fleet doesn't promise that work stays, and refuses `--detach` |
 
 Not built: `report --follow`, and adding up token usage over machines.
@@ -202,7 +203,7 @@ A start marker with a version number, then one JSON object:
 
 | Part | Says |
 |---|---|
-| `machine` | Its id, Fleet's version, system, clock, cores, memory, load |
+| `machine` | Its id, Fleet's version, system, clock, cores, load, and the room in memory and on the disk with the home folder (`total` and `free`, in bytes; no memory or disk from Windows) |
 | `accounts`, `folders`, `sessions` | What `fleet accounts` and `fleet sessions` know there |
 | `usage` | Tokens by account and hour, since the last report |
 

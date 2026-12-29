@@ -11,11 +11,12 @@ use chrono::{DateTime, Utc};
 use clap::Subcommand;
 use fleet_core::adapter::Program;
 use fleet_core::machine::{
-    clean_text, homes_there, merge_accounts, next_hop, quote, read_report, sessions_there,
-    trouble_in, About, Machine, Report, Trouble, Way, MARK,
+    clean_text, homes_there, merge_accounts, next_hop, quote, read_recent, read_report,
+    sessions_there, trouble_in, About, Machine, Report, Room, Trouble, Way, MARK,
 };
 use fleet_core::store::{
-    default_db_path, AccountView, HomeRef, HomeStatus, HomeView, Pane, SessionView, Store,
+    default_db_path, AccountView, Conversation, HomeRef, HomeStatus, HomeView, Pane, SessionView,
+    Store,
 };
 use fleet_core::{AgentAdapter, LaunchSpec, LoginModel, SessionStatus};
 use serde::{Deserialize, Serialize};
@@ -27,6 +28,8 @@ use std::time::{Duration, Instant};
 
 /// The longest a report may take, with agents asked for their limits.
 const PATIENCE: Duration = Duration::from_secs(45);
+/// The longest somebody who looks at a list waits for the other machines.
+const RECENT_PATIENCE: Duration = Duration::from_secs(20);
 /// More than any report; whatever sends more isn't one.
 const MOST: u64 = 16 * 1024 * 1024;
 
@@ -137,6 +140,11 @@ pub struct MachineView {
     pub system: Option<String>,
     pub cores: Option<u32>,
     pub load: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<Room>,
+    /// The disk with the home folder there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk: Option<Room>,
     pub working: usize,
     pub waiting: usize,
     pub stopped: usize,
@@ -208,6 +216,8 @@ fn view(m: &Machine, now: DateTime<Utc>) -> MachineView {
         system: text(&r.machine.system),
         cores: r.machine.cores,
         load: r.machine.load,
+        memory: r.machine.memory,
+        disk: r.machine.disk,
         working: count(SessionStatus::Working),
         waiting: count(SessionStatus::Waiting),
         stopped: count(SessionStatus::Limited),
@@ -243,13 +253,7 @@ fn view(m: &Machine, now: DateTime<Utc>) -> MachineView {
 /// This computer, told like the others.
 fn this_one(store: &Store) -> Result<MachineView> {
     let report = Report {
-        machine: About {
-            fleet: env!("CARGO_PKG_VERSION").into(),
-            system: std::env::consts::OS.into(),
-            cores: cores(),
-            load: load(),
-            ..About::default()
-        },
+        machine: about(),
         accounts: crate::accounts(store, Utc::now())?
             .into_iter()
             .filter(|a| !a.homes_now.is_empty())
@@ -300,6 +304,11 @@ pub fn line(v: &MachineView, now: DateTime<Utc>) -> String {
             }
             if let (Some(l), Some(c)) = (v.load, v.cores) {
                 s.push_str(&format!(" · load {l:.1} on {c} cores"));
+            }
+            for (r, what) in [(v.memory, "memory"), (v.disk, "disk")] {
+                if let Some(r) = r {
+                    s.push_str(&format!(" · {what} {:.0}% used", r.used()));
+                }
             }
             s
         }
@@ -554,6 +563,70 @@ pub fn load() -> Option<f64> {
     number[..end].trim().parse().ok()
 }
 
+/// What `/proc/meminfo` says.
+fn meminfo(text: &str) -> Option<Room> {
+    let kb = |key: &str| -> Option<u64> {
+        let l = text.lines().find_map(|l| l.strip_prefix(key))?;
+        l.split_whitespace().next()?.parse().ok()
+    };
+    Room::new(kb("MemTotal:")? * 1024, kb("MemAvailable:")? * 1024)
+}
+
+/// What macOS says to `sysctl -n hw.memsize kern.memorystatus_level`: its
+/// memory, and the percentage of it that is free, as `memory_pressure` has it.
+fn memsize(text: &str) -> Option<Room> {
+    let mut n = text.split_whitespace().map(|n| n.parse::<u64>().ok());
+    let (total, free) = (n.next()??, n.next()??);
+    Room::new(total, total / 100 * free.min(100))
+}
+
+/// What `df -Pk <folder>` says: size, used and available before the percentage,
+/// in kilobytes. Names around them may have spaces.
+fn df(text: &str) -> Option<Room> {
+    let words: Vec<&str> = text.lines().last()?.split_whitespace().collect();
+    let at = words.iter().position(|w| {
+        let n = w.strip_suffix('%');
+        n.is_some_and(|n| n.parse::<u32>().is_ok())
+    })?;
+    let kb = |back: usize| words.get(at.checked_sub(back)?)?.parse::<u64>().ok();
+    Room::new(kb(3)? * 1024, kb(1)? * 1024)
+}
+
+fn said_by(program: &str, args: &[&str]) -> Option<String> {
+    let o = Command::new(program).args(args).output().ok()?;
+    Some(String::from_utf8_lossy(&o.stdout).into_owned())
+}
+
+fn memory() -> Option<Room> {
+    if cfg!(target_os = "macos") {
+        // Its folder isn't in every PATH.
+        let asked = ["-n", "hw.memsize", "kern.memorystatus_level"];
+        return memsize(&said_by("/usr/sbin/sysctl", &asked)?);
+    }
+    meminfo(&std::fs::read_to_string("/proc/meminfo").ok()?)
+}
+
+fn disk() -> Option<Room> {
+    if cfg!(windows) {
+        return None;
+    }
+    df(&said_by("df", &["-Pk", dirs::home_dir()?.to_str()?])?)
+}
+
+/// This computer as it is now.
+fn about() -> About {
+    About {
+        fleet: env!("CARGO_PKG_VERSION").into(),
+        system: std::env::consts::OS.into(),
+        cores: cores(),
+        load: load(),
+        memory: memory(),
+        disk: disk(),
+        moves: true,
+        ..About::default()
+    }
+}
+
 /// `fleet report`: what this computer tells another one's Fleet, once.
 pub fn report(store: &Store) -> Result<()> {
     let mut accounts = crate::accounts(store, Utc::now())?;
@@ -568,17 +641,10 @@ pub fn report(store: &Store) -> Result<()> {
     }
     let doc = json!({
         "clock": Utc::now(),
-        "machine": {
-            "id": machine_id()?,
-            "fleet": env!("CARGO_PKG_VERSION"),
-            "system": std::env::consts::OS,
-            "cores": cores(),
-            "load": load(),
-            "moves": true,
-        },
+        "machine": About { id: Some(machine_id()?), ..about() },
         "accounts": accounts,
         "homes": homes,
-        "sessions": in_panes(store.sessions(true, false)?),
+        "sessions": sized(store, in_panes(store.sessions(true, false)?)),
         "checkouts": store.checkouts(Utc::now() - chrono::Duration::days(14))?,
     });
     let mut out = std::io::stdout().lock();
@@ -631,16 +697,83 @@ fn in_panes(mut all: Vec<SessionView>) -> Vec<SessionView> {
     all
 }
 
-/// Every session on every machine; this computer's first.
-pub fn sessions(store: &Store, alive: bool, waiting: bool) -> Result<Vec<SessionView>> {
-    let mut all = in_panes(store.sessions(alive, waiting)?);
-    // How large the conversation of each one here is.
+/// This computer's sessions, each with how large its conversation is.
+fn sized(store: &Store, mut all: Vec<SessionView>) -> Vec<SessionView> {
     for s in &mut all {
         s.context_tokens = store
             .session_context_tokens(&s.session.agent, &s.session.session_id)
             .ok()
             .flatten();
     }
+    all
+}
+
+/// Recent conversations on every machine, newest first, and why some machines
+/// aren't in it. They are asked now, at the same time; one that didn't answer
+/// the last time is left out, so that nothing waits for it.
+pub fn recent(
+    store: &Store,
+    since: &str,
+    limit: usize,
+) -> Result<(Vec<Conversation>, Vec<String>)> {
+    let mut all = crate::recent_conversations(store, since, limit)?;
+    let mut missing = vec![];
+    let (tx, rx) = std::sync::mpsc::channel();
+    for m in store.machines()?.into_iter().filter(|m| !m.paused) {
+        if let Some((_, why)) = &m.trouble {
+            missing.push(format!("{}: {why}", m.name));
+            continue;
+        }
+        let (tx, script) = (tx.clone(), m.way.recent_script(since, limit));
+        std::thread::spawn(move || {
+            let said = talk(&m.way, &script, RECENT_PATIENCE).map_err(|(_, why)| why);
+            let got = said.and_then(|s| read_recent(&s, Utc::now()).map_err(|e| e.to_string()));
+            let _ = tx.send((m.name, got));
+        });
+    }
+    drop(tx);
+    let mut there = vec![];
+    for (name, got) in rx {
+        match got {
+            Ok(list) => there.extend(list.into_iter().map(|c| Conversation {
+                machine: Some(name.clone()),
+                ..c
+            })),
+            Err(why) => missing.push(format!("{name}: {why}")),
+        }
+    }
+    if !there.is_empty() {
+        let names = names(&accounts(store, Utc::now())?);
+        for c in &mut there {
+            if let Some(n) = c.account.as_ref().and_then(|a| names.get(a)) {
+                c.account_name = Some(n.clone());
+            }
+        }
+        all.extend(there);
+    }
+    // Work started without a window never gets a title, but it has a name.
+    if all.iter().any(|c| c.alive && c.title.is_none()) {
+        let running = sessions(store, true, false)?;
+        let named = running.iter().filter_map(|s| {
+            let s_id = (s.machine.as_deref(), s.session.session_id.as_str());
+            Some((s_id, s.session.name.as_deref()?))
+        });
+        let named: BTreeMap<_, _> = named.collect();
+        for c in all.iter_mut().filter(|c| c.title.is_none()) {
+            let name = named.get(&(c.machine.as_deref(), c.session_id.as_str()));
+            c.title = name.map(|n| n.to_string());
+        }
+    }
+    let at = |c: &Conversation| c.last_ts.as_ref()?.parse::<DateTime<Utc>>().ok();
+    all.sort_by_key(|c| std::cmp::Reverse(at(c)));
+    all.truncate(limit);
+    missing.sort();
+    Ok((all, missing))
+}
+
+/// Every session on every machine; this computer's first.
+pub fn sessions(store: &Store, alive: bool, waiting: bool) -> Result<Vec<SessionView>> {
+    let mut all = sized(store, in_panes(store.sessions(alive, waiting)?));
     let machines = store.machines()?;
     let any = |m: &Machine| m.report.as_ref().is_some_and(|r| !r.sessions.is_empty());
     if machines.iter().any(any) {
@@ -2106,6 +2239,20 @@ mod tests {
         assert_eq!(args("homes login .codex --on build"), "homes login .codex");
         assert_eq!(args("--on=build usage --json"), "usage --json");
         assert_eq!(args("run a --on b -- --on c"), "run a -- --on c");
+    }
+
+    #[test]
+    fn room_is_read_from_what_each_system_says() {
+        let gb = 1024 * 1024 * 1024;
+        let linux = "MemTotal:       33554432 kB\nMemFree:  1 kB\nMemAvailable:    8388608 kB\n";
+        assert_eq!(meminfo(linux), Room::new(32 * gb, 8 * gb));
+        assert_eq!(meminfo("MemTotal: 5 kB"), None);
+        assert_eq!(memsize("1000\n31\n"), Room::new(1000, 310));
+        assert_eq!(memsize("1000\n"), None);
+        let said = "Filesystem 1024-blocks Used Available Capacity Mounted on\n\
+                    my server:/a 1000 600 300 67% /home/some one\n";
+        assert_eq!(df(said), Room::new(1000 * 1024, 300 * 1024));
+        assert_eq!(df("df: no such file"), None);
     }
 
     #[test]

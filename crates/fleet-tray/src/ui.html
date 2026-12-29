@@ -804,7 +804,7 @@ function machineCard(m,id){
   const n=esc(at(id)),more=!!S.open['x:'+id],ok=m.state==='ok'||m.state==='late',busy=S.busy['m:'+id],mine=S.mf?.is==='signin'&&(S.mf.m||'')===id,off=m.state==='paused';
   const accts=(S.status?.accounts||[]).filter(a=>placesOf(a).includes(id)),homes=(S.homes||[]).filter(x=>(x.machine||'')===id);
   const on=(S.sessions||[]).filter(s=>(s.machine||'')===id),full=m.cores&&m.load!=null?m.load/m.cores:null;
-  const load=full==null?'':`${full<.25?'idle':full<.6?'has room':full<1?'busy':'overloaded'}, load ${m.load.toFixed(1)} on ${m.cores} cores`;
+  const load=full==null?'':`${full<.25?'idle':full<.6?'has room':full<1?'busy':'overloaded'}, load ${m.load.toFixed(1)} on ${m.cores} cores`+['memory','disk'].map(k=>m[k]?.total?`, ${k} ${Math.round(100-100*m[k].free/m[k].total)}% used`:'').join('');
   let h=`<div class="card"><div class="row"><span class="dot ${ok?'busy':off||m.state==='never'?'idle':'limited'}" style="margin:0 2px"></span><div class="name" style="flex:1">${n}</div>`+
     (!id?'':off?`<button class="small" data-act="mresume" data-m="${n}">${busy?'<span class="spin"></span>':'Resume'}</button>`:`<button class="ghost small" data-act="mcheck" data-m="${n}">${busy?'<span class="spin"></span>':ok?'Check':'Try again'}</button>`)+
     (off?'':`<button class="small" data-act="new" data-on="${id?n:'here'}"${id?onM(id):''}>New work…</button>`)+`</div>`+

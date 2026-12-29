@@ -361,6 +361,10 @@ pub fn conversations(list: &[Conversation], now: DateTime<Utc>) -> String {
             .as_deref()
             .and_then(|p| p.rsplit('/').next())
             .unwrap_or("-");
+        let project = match &c.machine {
+            Some(m) => format!("{project} on {m}"),
+            None => project.to_string(),
+        };
         let title = c.title.as_deref().unwrap_or("(untitled)");
         let title: String = if title.chars().count() > 60 {
             title.chars().take(59).chain(['…']).collect()
@@ -378,6 +382,9 @@ pub fn conversations(list: &[Conversation], now: DateTime<Utc>) -> String {
         .ok();
     }
     o.push_str("Continue one elsewhere: fleet continue <id> --as <account or folder>\n");
+    if list.iter().any(|c| c.machine.is_some()) {
+        o.push_str("For one on another machine, add: --on <machine>\n");
+    }
     o
 }
 

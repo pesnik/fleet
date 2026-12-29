@@ -146,6 +146,7 @@ fleet run .claude-work               # or name a folder: start there, as whoever
 fleet homes login .claude-work                # sign in or switch account in a home (the agent's own login)
 fleet sessions --waiting             # sessions waiting on you
 fleet sessions --recent              # recent conversations, running or ended, with titles and ids to continue
+fleet sessions --recent --anywhere   # … on your other machines too (asks them now)
 fleet sessions --limited             # sessions stopped by a usage limit, with when it resets
 fleet usage --since 7d --by account  # or home | project | model | day | session | provider
 fleet serve                          # http://127.0.0.1:7878/v1/{status,accounts,homes,sessions,usage}
